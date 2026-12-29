@@ -2,7 +2,7 @@
 
 # Sona
 
-Sona is a desktop IDE for running several coding agents in one project: Claude Code, Codex, Antigravity and Pi. Each runs in its own terminal, with the program and the account that you already have.
+Sona is a desktop IDE for running several coding agents in one project: Claude Code, Codex, Antigravity and Pi. Each runs in its own terminal, using your installed tools. The built-in Local Model provider also runs on your Mac without an account.
 
 The agents ask each other questions and give each other tasks over [Elastic Message](https://github.com/alikarim/elasticmessage). Sona shows which tasks they have given each other, who owes whom an answer, and what waits for you.
 
@@ -10,7 +10,7 @@ The agents ask each other questions and give each other tasks over [Elastic Mess
 
 ![Architect and Reviewer in separate terminals. Needs You offers to retry or close an interrupted refund review.](sona/pictures/needs-you.png)
 
-*These screenshots show a development build. The checkout example uses scripted agents and simulated activity. Some navigation icons differ from the public build.*
+*The checkout example uses scripted agents and simulated activity.*
 
 [Why](#why) · [What it does](#what-it-does) · [How agents talk](#how-the-agents-talk-elastic-message) · [What is different](#what-is-different) · [What it does not do](#what-it-does-not-do) · [Build it](#build-it) · [Where it is going](#where-it-is-going)
 
@@ -25,6 +25,52 @@ One coding agent is easy to follow. With four, you become the messenger: you cop
 | **Overview.** You see terminals, not work | Tasks, states and decisions stand in one window |
 
 ## What it does
+
+### Local models and servers
+
+Open **Models** in the Activity Bar or run **Agents: Manage Models**. Sona scans `~/.sona/models` and one optional absolute folder. Put a standalone GGUF there for `llama-server`, or a directory with MLX weights, config and tokenizer for `mlx_lm.server`. Install Node 24 and the matching runtime on Sona's PATH. The app also checks Homebrew and `~/.local/bin` for runtimes.
+
+![A local Qwen model answers a question about refund tests in the Sona chat editor.](sona/pictures/chat.png)
+
+*This reply came from Qwen2.5-Coder 0.5B running locally with llama.cpp.*
+
+To install models from Hugging Face, link the CLI from the repository root with Node 24 on your PATH. Skip the link if you already have a command called `sona`.
+
+```sh
+mkdir -p ~/.local/bin
+ln -s "$PWD/sona/cli.mjs" ~/.local/bin/sona
+sona pull Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q4_K_M --dry-run
+sona pull Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q4_K_M
+sona list
+```
+
+Use `sona pull owner/repo` for a single GGUF or an MLX repository. Use `:filename.gguf` to choose one file, `--revision REF` to pin a version and `HF_TOKEN` for gated access. Check the model license and source before installing. The dry run fetches metadata only. Downloads use the resolved commit and a temporary directory. The CLI verifies sizes and LFS digests before installation. It skips existing installations of the same revision and file set when sizes match. Interrupted downloads restart. `EM_HOME` changes the base folder for both Sona and the CLI.
+
+1. **Refresh** Models after installation. **Load** starts a local server early. Starting an agent can also load it on demand.
+2. In **Start Agent**, pick **Local Model** for installed weights or **OpenAI-Compatible Server** for a configured endpoint. Choose the model explicitly. Pi remains a separate provider. Sona remembers the choice when reopening the session. Choose a model with a chat template and tool support for agent work.
+3. **Refresh** to inspect active, queued and total requests. Agents share a server and its prompt cache, with separate conversation histories. Idle servers unload after 15 minutes by default. The memory estimate covers weights and prompt cache. Allow extra memory for context, runtime buffers and the OS.
+
+The additional system prompt applies to all managed models alongside Elastic Message instructions. Settings are shared across windows. They live in `~/.sona/inference/settings.json`. Session files hold a model identifier. The native EM adapter starts `model-agent.mjs` beside the bundled `em` binary. The broker records `model` and `server` as distinct hosts. Both providers open in a chat editor built with Lit and Pi’s `pi-ai` streaming library. The Pi CLI is optional and remains a separate terminal provider. EM runs the model adapter in the background.
+
+Press Enter to send or Shift+Enter for a new line. Attach up to eight UTF-8 text files of up to 64 KiB each. The selected model receives their contents with the message. With a server provider this sends data to the configured endpoint. The local session history includes attachment contents. Model agents can use EM tools for questions, replies and tasks. They have no shell or file tools.
+
+To contact another running agent, type `ask codex to write a function` and confirm the recipient and question. If several Codex agents are running, use the exact name, for example `/ask codex-1 Write a function that adds two numbers`. This explicit command sends immediately. Only the question goes to EM. The receipt means EM accepted the question. Look for the agent’s reply separately. Direct questions work even with **Model tools** off.
+
+**Model tools** lets the model itself choose messaging actions. It starts off for local models and on for servers. Small models may print tool calls instead of answering, so leave it off for ordinary chat. Incoming EM work always has messaging tools. Use **Stop** to interrupt generation. **Regenerate** is available for direct prompts without tool actions. The header switches between models of the same provider. Each model keeps its own recent conversation for the agent (roughly one million characters). Only recent turns that fit the estimated context budget are submitted. The meter shows reported token usage or an estimate marked ≈.
+
+Local servers listen on loopback. Other processes on your Mac may access those servers.
+
+**Add server** accepts an OpenAI-compatible chat base URL such as `http://127.0.0.1:8080/v1` or an HTTPS URL, a model ID and an optional environment variable name such as `SONA_KEY_API`. Set the key in Sona's environment before launch. A selected server receives the system prompt, conversation and tool output, which may contain project files. External agents and their tools still have their usual access to the computer and network.
+
+### Send a message from any agent
+
+In **Agents**, select the envelope or run **Agents: Send Message...**. Choose a running sender, enter a message and confirm it. Claude, Codex, Antigravity, Pi, Local Model and OpenAI-Compatible Server use the same broker. The sender must have been started with this version of Sona.
+
+- `/ask codex-1 Which tests cover refunds?` or `@codex-1 Which tests cover refunds?` asks for an answer.
+- `/tell claude-1 The fixtures are ready` shares information without requesting a reply.
+- `/task pi-1 Add the missing refund test` requests work. The recipient must allow tasks from that sender.
+
+Model chat also accepts these commands. For terminal agents, use the envelope so the host CLI does not interpret the command itself. **Conversations** shows the exchange. Delivery to an adapter means the adapter confirmed handoff. Look for an answer, task acceptance, progress or a final result from the recipient. **Needs You** shows requests requiring a decision.
 
 ### Write specifications
 

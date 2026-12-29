@@ -37,12 +37,15 @@ import { AgentGoals, IAgentGoals } from './agentGoals.js';
 import { AgentRoles, IAgentRoles } from './agentRoles.js';
 import { AgentSessions, IAgentSessions } from './agentSessions.js';
 import { AskBeforeAgentsStop, ContinueAgents, OneTerminalWhenNarrow, StartAgentAction } from './agentTerminals.js';
+import { SendMessageAction } from './sendMessage.js';
 import { AgentsContainer } from './agentsContainer.js';
 import { ConversationView, DecisionsView } from './conversationViews.js';
 import { ElasticMessageModel, IElasticMessageModel } from './elasticMessageModel.js';
 import { AgentsView, ConversationsView, NeedsYouView, OpenView } from './elasticMessageViews.js';
 import { MonitorAction, MonitorEditor, MonitorInput } from './monitorEditor.js';
 import { CandidateEditor, CandidateInput, ModelsAction, ModelsEditor, ModelsInput, PreviewAction, PreviewEditor, PreviewInput } from './designEditor.js';
+import { ModelChatEditor, ModelChatInput } from './modelChat.js';
+import { InferenceAction, InferenceEditor, InferenceInput } from './inferenceEditor.js';
 import { SpecsAction, SpecsEditor, SpecsInput } from './specsEditor.js';
 import { PlanAction, PlanEditor, PlanInput } from './planEditor.js';
 import { RolesAction, RolesEditor, RolesInput } from './rolesEditor.js';
@@ -75,10 +78,12 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 }]);
 
 registerAction2(StartAgentAction);
+registerAction2(SendMessageAction);
 registerAction2(NewSessionAction);
 registerAction2(ContinueSessionAction);
 registerAction2(RolesAction);
 registerAction2(SpecsAction);
+registerAction2(InferenceAction);
 registerAction2(ModelsAction);
 registerAction2(PreviewAction);
 registerAction2(PlanAction);
@@ -91,6 +96,8 @@ registerSingleton(IAgentGoals, AgentGoals, InstantiationType.Eager);
 registerSingleton(IAgentActivity, AgentActivity, InstantiationType.Eager);
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(SpecsEditor, SpecsEditor.ID, localize('specs', "Specs")), [new SyncDescriptor(SpecsInput)]);
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(InferenceEditor, InferenceEditor.ID, localize('inference', "Models")), [new SyncDescriptor(InferenceInput)]);
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(ModelChatEditor, ModelChatEditor.ID, localize('modelChat', "Model Chat")), [new SyncDescriptor(ModelChatInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(ModelsEditor, ModelsEditor.ID, localize('models', "Data Models")), [new SyncDescriptor(ModelsInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(PreviewEditor, PreviewEditor.ID, localize('preview', "Preview")), [new SyncDescriptor(PreviewInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(CandidateEditor, CandidateEditor.ID, localize('candidate', "Candidate")), [new SyncDescriptor(CandidateInput)]);
@@ -175,6 +182,8 @@ CompositeBar.shortcuts = services => ({
 			n => localize('nav.tasks.count', "Unfinished tasks: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.tasks'))),
 		new NavigationAction('elasticMessage.monitor', localize('nav.monitor', "Monitor"), Codicon.pulse, 'monitor',
 			n => localize('nav.monitor.count', "Worth a look: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.monitor'))),
+		new NavigationAction('elasticMessage.inference', localize('nav.inference', "Models"), Codicon.chip, undefined,
+			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.inference'))),
 		new NavigationAction(DecisionsView.ID, localize('nav.decisions', "Needs You"), Codicon.bell, 'decisions',
 			n => localize('nav.decisions.count', "Pending decisions: {0}", n), () => services.invokeFunction(a => a.get(IViewsService).openView(DecisionsView.ID, true))),
 	],

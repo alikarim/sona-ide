@@ -17,7 +17,7 @@ import { testWorkspace } from '../../../../../platform/workspace/test/common/tes
 import { IAgentGoals } from '../../browser/agentGoals.js';
 import { navigationCounts } from '../../browser/navigation.js';
 import { IAgentSessions, ISessionRecord } from '../../browser/agentSessions.js';
-import { ElasticMessageModel, decisionArguments, firstLine, hostLabel, plainText, shellWord, whatWasFound, whyStopped } from '../../browser/elasticMessageModel.js';
+import { ElasticMessageModel, decisionArguments, deliveryLabel, firstLine, hostLabel, plainText, shellWord, whatWasFound, whyStopped } from '../../browser/elasticMessageModel.js';
 
 function message(seq: number, thread: string, reply_to?: string): IEmMessage {
 	return { id: `msg_${seq}`, seq, thread, from: 'a', to: ['b'], kind: 'inform', parts: [{ type: 'text', text: `${seq}` }], reply_to, created_at: '' };
@@ -41,6 +41,15 @@ class TestSessions extends mock<IAgentSessions>() {
 }
 
 suite('ElasticMessageModel', () => {
+	test('delivery uses only evidence from the current attempt', () => {
+		const label = (state: string, ...events: string[]) => deliveryLabel({ ...request('r', state), history: events.map(event => ({ event, cause: '', at: 0 })) });
+		assert.strictEqual(label('open', 'asked'), 'sent');
+		assert.strictEqual(label('open', 'handed'), 'delivered to adapter');
+		assert.strictEqual(label('accepted', 'handed', 'accepted'), 'accepted');
+		assert.strictEqual(label('accepted', 'progress'), 'progress reported');
+		assert.strictEqual(label('open', 'handed', 'progress', 'retried'), 'sent');
+	});
+
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -52,6 +61,12 @@ suite('ElasticMessageModel', () => {
 			onDynamicDidChangeState: () => state.event,
 			onDynamicDidReceiveMessages: () => messages.event,
 			getCandidateDesign: async () => ({}),
+			getInferenceCatalog: async () => { throw new Error('Unavailable'); },
+			saveInferenceSettings: async () => {},
+			setInferenceLoaded: async () => {},
+			prepareComposer: async () => '',
+			sendDraft: async () => '',
+			launchInference: async () => [],
 			agentWorktree: async () => { throw new Error('No repository'); },
 			getMergeBuild: async () => { throw new Error('No build'); },
 			getCommands: async () => ({}),

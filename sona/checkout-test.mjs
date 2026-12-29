@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { agentWorktree } from '../src/vs/platform/elasticMessage/node/agentWorktree.ts';
-import { buildRefs, mergeBuild } from '../src/vs/platform/elasticMessage/node/mergeBuild.ts';
+import { buildRefs, mergeBuild, validBranch } from '../src/vs/platform/elasticMessage/node/mergeBuild.ts';
 
 test('missing check option values print usage before touching Git', () => {
 	for (const flag of ['--protect', '--verify-with']) {
@@ -160,5 +160,14 @@ test('branch prefixes coexist with legacy reviews and failed rebuilds retire onl
 		assert.equal(git('rev-parse', buildRefs(renamed).candidate), second.candidate);
 		build(original);
 		assert.equal((await mergeBuild(cwd, original, 'main')).merged, false);
+	}
+});
+
+test('release branches allow version dots without accepting invalid or reserved refs', () => {
+	for (const name of ['release/1.2', 'feature/next', 'build-5', 'x.2.0']) {
+		assert.equal(validBranch(name), true, name);
+	}
+	for (const name of ['topic//sub', 'topic/', '.hidden', 'topic/.hidden', 'topic..sub', 'a/b.lock', 'topic.', 'a/+/b', '-option']) {
+		assert.equal(validBranch(name), false, name);
 	}
 });

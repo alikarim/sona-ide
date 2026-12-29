@@ -33,6 +33,8 @@ export interface IStartAgentForm {
 	/** As it was started before. The person sees it and can change it. */
 	readonly folder?: string;
 	readonly isolated?: boolean;
+	readonly inference?: string;
+	readonly models?: readonly { id: string; server: boolean; label: string }[];
 	readonly tasksFrom?: readonly string[];
 	/** What the other agents of the session are there for. */
 	readonly others: readonly IAgentWork[];
@@ -48,6 +50,7 @@ export interface IStartAgentAnswer extends IGoalForm {
 	readonly tasksFrom: readonly string[];
 	readonly folder: IWorkspaceFolder;
 	readonly isolated: boolean;
+	readonly inference?: string;
 }
 
 export async function askHowToStart(accessor: ServicesAccessor, form: IStartAgentForm): Promise<IStartAgentAnswer | undefined> {
@@ -62,6 +65,7 @@ export async function askHowToStart(accessor: ServicesAccessor, form: IStartAgen
 	let read!: () => IGoalForm;
 	let goalFits = true;
 	let isolated = !!form.isolated;
+	let inference = form.inference;
 
 	const renderBody = (body: HTMLElement) => {
 		const field = (label: string) => {
@@ -78,11 +82,27 @@ export async function askHowToStart(accessor: ServicesAccessor, form: IStartAgen
 		select(localize('provider', "Provider"), HOSTS.map(host => host.label), host, index => {
 			host = index;
 			checkout.hidden = HOSTS[host].id !== 'codex';
+			selectModel();
+			check();
 			if (!ownName) {
 				input.value = freeName(HOSTS[host].id, form.allAgents);
 				ownName = false;
 			}
 		});
+		const modelChoice = field(localize('inference.model', "Model"));
+		const isModel = () => ['model', 'server'].includes(HOSTS[host].id);
+		const choice = store.add(new SelectBox([], 0, contextViewService, defaultSelectBoxStyles, { ariaLabel: localize('inference.model', "Model") }));
+		choice.render(append(modelChoice, $('div')));
+		let models: IStartAgentForm['models'];
+		const selectModel = () => {
+			modelChoice.hidden = !isModel();
+			models = (form.models ?? []).filter(m => m.server === (HOSTS[host].id === 'server'));
+			inference = models.find(m => m.id === form.inference)?.id;
+			const prompt = models.length ? localize('chooseModel', "Choose a model…") : localize('addModel', "Add a model on the Models page first");
+			choice.setOptions([{ text: prompt }, ...models.map(m => ({ text: m.label }))], 1 + models.findIndex(m => m.id === inference));
+		};
+		selectModel();
+		store.add(choice.onDidSelect(({ index }) => { inference = models?.[index - 1]?.id; check(); }));
 		const checkout = append(body, $('div'));
 		checkout.hidden = HOSTS[host].id !== 'codex';
 		const label = append(checkout, $('label'));
@@ -105,7 +125,7 @@ export async function askHowToStart(accessor: ServicesAccessor, form: IStartAgen
 			const problem = nameProblem(id, form.allAgents);
 			hint.textContent = problem ?? (id === typed ? localize('name.hint', "With the name of an earlier agent, it continues that conversation.") : localize('name.becomes', "Agents and commands use the name {0}.", id));
 			hint.classList.toggle('problem', !!problem);
-			dialog.setValid(!problem && goalFits);
+			dialog.setValid(!problem && goalFits && (!isModel() || !!inference));
 			return id;
 		};
 		store.add(input.onDidChange(value => {
@@ -156,7 +176,7 @@ export async function askHowToStart(accessor: ServicesAccessor, form: IStartAgen
 			}
 		});
 		const name = started ? form.name ?? nameFrom(typed) : undefined;
-		return name && !nameProblem(name, form.allAgents) ? { ...read(), isolated: HOSTS[host].id === 'codex' && isolated, host: HOSTS[host].id, name, tasksFrom: [...tasksFrom], folder: form.folders[folder].folder } : undefined;
+		return name && !nameProblem(name, form.allAgents) ? { ...read(), inference: ['model', 'server'].includes(HOSTS[host].id) ? inference : undefined, isolated: HOSTS[host].id === 'codex' && isolated, host: HOSTS[host].id, name, tasksFrom: [...tasksFrom], folder: form.folders[folder].folder } : undefined;
 	} finally {
 		store.dispose();
 	}

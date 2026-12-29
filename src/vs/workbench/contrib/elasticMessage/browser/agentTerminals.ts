@@ -35,14 +35,15 @@ import { displayName, IElasticMessageModel } from './elasticMessageModel.js';
 import { IAgentGoals } from './agentGoals.js';
 import { IAgentSessions, IKnownAgent, isPlainFolder } from './agentSessions.js';
 import { rolesToChoose } from './goalFields.js';
+import { openModelChat } from './modelChat.js';
 import { askHowToStart } from './startAgentDialog.js';
 
 export const START_AGENT = 'elasticMessage.startAgent';
 const AGENTS_CONTAINER = 'workbench.view.elasticMessage';
 
 /** The same command starts the agent again when Sona brings its terminal back, so it continues its conversation if it has one. */
-export function startArguments(home: string, host: string, name: string, tasksFrom: readonly string[], checkout?: string): string[] {
-	return ['--home', home, 'run', host, '--name', name, '--brief', join(home, 'briefs', name), ...tasksFrom.length ? ['--tasks-from', tasksFrom.join(',')] : [], '--resume-or-new', ...checkout ? ['--', '--cd', checkout] : []];
+export function startArguments(home: string, host: string, name: string, tasksFrom: readonly string[], checkout?: string, inference?: string[]): string[] {
+	return ['--home', home, 'run', host, '--name', name, '--brief', join(home, 'briefs', name), ...tasksFrom.length ? ['--tasks-from', tasksFrom.join(',')] : [], '--resume-or-new', ...checkout ? ['--', '--cd', checkout] : (host === 'model' || host === 'server') && inference ? ['--', ...inference] : []];
 }
 
 /** The engine names the process of each agent; a terminal of ours runs exactly that one. */
@@ -64,6 +65,7 @@ export async function revealAgent(accessor: ServicesAccessor, name: string): Pro
 	}
 	const terminal = terminalOf(agent, terminalService);
 	if (terminal) {
+		if (agent.host === 'model' || agent.host === 'server') { return openModelChat(terminal, editorGroupsService); }
 		// Its group may be hidden behind a maximized one: focusing the terminal alone would not show it.
 		for (const group of editorGroupsService.groups) {
 			const editor = group.getEditors(EditorsOrder.SEQUENTIAL).find(editor => editor instanceof TerminalEditorInput && editor.terminalInstance === terminal);
@@ -128,6 +130,7 @@ export async function startAgent(accessor: ServicesAccessor, known: { readonly h
 	const goals = accessor.get(IAgentGoals);
 	const engine = accessor.get(IElasticMessageService);
 	const trust = accessor.get(IWorkspaceTrustManagementService);
+	const log = accessor.get(ILogService);
 	const all = accessor.get(IWorkspaceContextService).getWorkspace().folders.filter(folder => folder.uri.scheme === Schemas.file);
 	const folders = all.filter(folder => isPlainFolder(folder.uri));
 	if (all.length && !folders.length) {
@@ -144,6 +147,8 @@ export async function startAgent(accessor: ServicesAccessor, known: { readonly h
 		host: before?.host,
 		folder: before?.folder,
 		isolated: before?.isolated,
+		inference: before?.inference,
+		models: await engine.getInferenceCatalog().then(c => c.models.map(m => ({ id: m.id, server: m.runtime === 'API', label: m.runtime + ' · ' + m.name + (m.runtime === 'API' ? ' · ' + m.path : '') })), () => []),
 		tasksFrom: before?.tasksFrom,
 		...known,
 		others: (sessions.record?.agents ?? []).filter(({ name, work }) => work && name !== known.name).map(({ work }) => work!),
@@ -157,15 +162,16 @@ export async function startAgent(accessor: ServicesAccessor, known: { readonly h
 	if (!answer) {
 		return;
 	}
-	const agent = { isolated: answer.isolated, name: answer.name, host: answer.host, tasksFrom: answer.tasksFrom, folder: answer.folder.uri.toString() };
+	const agent = { inference: answer.inference, isolated: answer.isolated, name: answer.name, host: answer.host, tasksFrom: answer.tasksFrom, folder: answer.folder.uri.toString() };
 	await sessions.ready;
 	const session = sessions.id;
 	const checkout = await checkoutFor(agent, session, createCheckout(agent, sessions.record?.agents ?? []), engine, trust);
+	const inference = await inferenceFor(agent, engine);
 	if (session !== sessions.id) { throw new Error('Session changed. Start the agent again.'); }
 	// Before it runs, so that the session is there when the engine names it as running.
 	await sessions.remember(agent);
 	await goals.set(agent.name, answer.goal, answer.work);
-	await openTerminal(agent, sessions, terminalService, editorGroupsService, model.allAgents.some(agent => terminalOf(agent, terminalService)), checkout);
+	await openTerminal(agent, sessions, engine, terminalService, editorGroupsService, log, model.allAgents.some(agent => terminalOf(agent, terminalService)), checkout, inference);
 }
 
 /** The + dialog supplies the name only when submitted. Removed agents keep their checkout. */
@@ -186,20 +192,39 @@ async function checkoutFor(agent: IKnownAgent, session: string, create: boolean,
 	return engine.agentWorktree(URI.parse(agent.folder).fsPath, session, agent.name, create);
 }
 
-async function openTerminal(agent: IKnownAgent, sessions: IAgentSessions, terminalService: ITerminalService, editorGroupsService: IEditorGroupsService, others: boolean, checkout?: string): Promise<void> {
+async function inferenceFor(agent: IKnownAgent, engine: IElasticMessageService): Promise<string[] | undefined> {
+	if (agent.host === 'pi' && agent.inference) {
+		throw new Error('This preview session used a Pi model override. Start a Local Model or OpenAI-Compatible Server agent to continue with a managed model.');
+	}
+	if (agent.host !== 'model' && agent.host !== 'server') { return undefined; }
+	if (!agent.inference) { throw new Error('Choose a model before starting.'); }
+	return engine.launchInference(agent.inference, agent.host === 'server');
+}
+
+async function openTerminal(agent: IKnownAgent, sessions: IAgentSessions, engine: IElasticMessageService, terminalService: ITerminalService, editorGroupsService: IEditorGroupsService, log: ILogService, others: boolean, checkout?: string, inference?: string[]): Promise<void> {
 	const { mainPart } = editorGroupsService;
 	const beside = others && mainPart.contentDimension.width / (mainPart.count + 1) >= LEAST_WIDTH;
+	const session = sessions.id;
+	const composer = await engine.prepareComposer(session, agent.name).catch(error => {
+		log.warn('[elasticMessage] Starting without Send Message', error);
+		return null;
+	});
+	if (session !== sessions.id) { throw new Error('Session changed while starting the agent.'); }
 	const terminal = await terminalService.createTerminal({
 		config: {
 			name: displayName(agent.name),
 			icon: Codicon.hubot,
 			executable: engineProgram(),
-			args: startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout),
+			args: startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout, inference),
 			cwd: URI.parse(agent.folder),
-			waitOnExit: localize('ended', "This agent has ended. Press any key to close its terminal."),
+			hideFromUser: !!inference,
+			isFeatureTerminal: !!inference,
+			env: { EM_COMPOSER: composer, SONA_CHAT: inference ? '1' : null },
+			waitOnExit: inference ? false : localize('ended', "This agent has ended. Press any key to close its terminal."),
 		},
 		location: { viewColumn: beside ? SIDE_GROUP : ACTIVE_GROUP },
 	});
+	if (inference) { return openModelChat(terminal, editorGroupsService, agent, sessions); }
 	await terminalService.focusInstance(terminal);
 }
 
@@ -248,9 +273,10 @@ export class ContinueAgents extends Disposable implements IWorkbenchContribution
 				try {
 					const session = this.sessions.id;
 					const checkout = await checkoutFor(agent, session, false, this.engine, this.trust);
+					const inference = await inferenceFor(agent, this.engine);
 					if (this.sessions.id !== session) { return; }
 					await this.goals.prepare(agent.name);
-					await openTerminal(agent, this.sessions, this.terminalService, this.editorGroupsService, i > 0, checkout);
+					await openTerminal(agent, this.sessions, this.engine, this.terminalService, this.editorGroupsService, this.logService, i > 0, checkout, inference);
 				} catch (error) {
 					this.notifications.error(error);
 				}

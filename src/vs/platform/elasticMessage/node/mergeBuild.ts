@@ -7,6 +7,11 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
+export function validBranch(value: unknown): value is string {
+	return typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(value)
+		&& !value.includes('..') && !value.endsWith('.') && value.split('/').every(part => !!part && !part.startsWith('.') && !part.endsWith('.lock'));
+}
+
 // '+' is outside the supported branch alphabet. The first marker separates legacy
 // records and the last keeps a branch's result distinct from its sub-branches.
 export function buildRefs(source: string) {
@@ -19,7 +24,7 @@ export function buildRefs(source: string) {
 
 /** Local Git reads only. Never use a command or a path from a review message. */
 export async function mergeBuild(cwd: string, source: string, target: string): Promise<{ candidate: string; merged: boolean }> {
-	if (source === target || ![source, target].every(v => typeof v === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_/-]*$/.test(v))) {
+	if (source === target || ![source, target].every(validBranch)) {
 		throw new Error('Invalid branch pair.');
 	}
 	const git = async (...args: string[]) => (await promisify(execFile)('git', ['--no-replace-objects', ...args], {

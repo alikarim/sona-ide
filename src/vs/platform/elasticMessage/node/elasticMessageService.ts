@@ -3,8 +3,12 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+import { Composer } from './composer.js';
+import type { IEmDraft } from '../common/elasticMessage.js';
 import { candidateDesign } from './candidateDesign.js';
 import { agentWorktree } from './agentWorktree.js';
+import { InferencePool } from './inference.js';
+import type { IModelSettings } from '../common/inference.js';
 import { mergeBuild } from './mergeBuild.js';
 import { spawn } from 'child_process';
 import { promises } from 'fs';
@@ -32,6 +36,7 @@ export class BrokerConnection extends Disposable {
 	private readonly calls = new Map<number, DeferredPromise<unknown>>();
 	private lastId = 0;
 	private rest = '';
+	private buffered = 0;
 	private closed: Error | undefined;
 
 	private constructor(private readonly socket: Socket) {
@@ -67,10 +72,19 @@ export class BrokerConnection extends Disposable {
 	}
 
 	private read(data: string): void {
-		const lines = (this.rest + data).split('\n');
-		this.rest = lines.pop()!;
-		for (const line of lines) {
-			let answer: { id: number; result?: unknown; error?: { message: string } } | null;
+		if (this.closed) { return; }
+		const lines = data.split('\n');
+		for (let i = 0; i < lines.length; i++) {
+			this.buffered += Buffer.byteLength(lines[i]);
+			if (this.buffered > 16 * 1024 * 1024) {
+				return this.fail(new Error('Broker reply exceeds 16 MiB.'));
+			}
+			this.rest += lines[i];
+			if (i === lines.length - 1) { return; }
+			const line = this.rest;
+			this.rest = '';
+			this.buffered = 0;
+			let answer: { id: number; result?: unknown; error?: { message?: string; code?: number; data?: { name?: string } } } | null;
 			try {
 				answer = JSON.parse(line);
 			} catch {
@@ -82,7 +96,9 @@ export class BrokerConnection extends Disposable {
 			const call = this.calls.get(answer.id);
 			this.calls.delete(answer.id);
 			if (answer.error) {
-				call?.error(new Error(answer.error.message));
+				const { message, code, data } = answer.error;
+				const detail = typeof message === 'string' && message.trim() ? message : JSON.stringify({ code, data: data ?? answer.error });
+				call?.error(new Error(detail.slice(0, 2048)));
 			} else {
 				call?.complete(answer.result);
 			}
@@ -94,6 +110,8 @@ export class BrokerConnection extends Disposable {
 			return;
 		}
 		this.closed = error;
+		this.rest = '';
+		this.buffered = 0;
 		this.socket.destroy();
 		for (const call of this.calls.values()) {
 			call.error(error);
@@ -172,8 +190,9 @@ export class BrokerWatch extends Disposable {
 		if (this.connection) {
 			return Promise.resolve(this.connection);
 		}
+		const generation = this.generation;
 		this.connecting ??= BrokerConnection.open(join(this.home, 'broker.sock')).then(connection => {
-			if (this._store.isDisposed) {
+			if (this._store.isDisposed || this.generation !== generation) {
 				connection.dispose();
 				throw new Error('Closed.');
 			}
@@ -182,27 +201,36 @@ export class BrokerWatch extends Disposable {
 		return this.connecting;
 	}
 
+	private generation = 0;
+
 	private async update(): Promise<void> {
+		const generation = this.generation;
+		const current = () => generation === this.generation && this.watched && !this._store.isDisposed;
 		try {
 			const broker = await this.connect();
+			if (!current()) { return; }
 			const [agents, requests] = await Promise.all([broker.call<IEmAgent[]>('participants.list', {}), broker.call<IEmRequest[]>('requests.list', {})]);
-			if (!this.watched) {
-				return this.rest(); // the last one left meanwhile
-			}
+			if (!current()) { return; }
 			this.setState({ connected: true, agents, requests });
-			for (let more = this.seq !== undefined; more;) {
+			for (let more = this.seq !== undefined; more && current();) {
 				const page = await broker.call<IEmPage>('messages.list', { after: this.seq, limit: 200 });
+				if (!current()) { return; }
 				more = page.more && !!page.messages.length;
+				if (more && !(page.messages.at(-1)!.seq > this.seq!)) { throw new Error('The broker repeated a page.'); }
 				if (page.messages.length) {
 					this.seq = page.messages.at(-1)!.seq;
 					this._onDidReceiveMessages.fire(page.messages);
 				}
 			}
 		} catch (error) {
+			if (!current()) { return; }
 			this.disconnect();
 			// The first agent makes the folder. Until then there is nothing to ask, and no broker to start.
 			const empty = !await promises.access(this.home).then(() => true, () => false);
-			this.setState(empty ? { connected: true, agents: [], requests: [] } : { connected: false, problem: await this.start(error), agents: [], requests: [] });
+			if (!current()) { return; }
+			const problem = empty ? undefined : await this.start(error);
+			if (!current()) { return; }
+			this.setState({ connected: empty, problem, agents: [], requests: [] });
 		}
 		if (this._onDidChangeState.hasListeners() && !this._store.isDisposed) {
 			this.poll.schedule();
@@ -222,7 +250,7 @@ export class BrokerWatch extends Disposable {
 		if (version && version !== STORE) {
 			return localize('oldStore', "This session was made with another version of Elastic Message and cannot be opened by this one. Nothing in it was changed.");
 		}
-		if (Date.now() - this.started > START_AGAIN_AFTER) {
+		if (this.watched && !this._store.isDisposed && Date.now() - this.started > START_AGAIN_AFTER) {
 			this.started = Date.now();
 			// It belongs to the agents and not to this window, so it outlives Sona. A second one leaves by itself.
 			const broker = spawn(this.program, ['--home', this.home, 'broker'], { detached: true, stdio: 'ignore' });
@@ -246,6 +274,7 @@ export class BrokerWatch extends Disposable {
 
 	/** Nobody watches. An open connection would keep the broker alive, and what was seen last will not be true later. */
 	private rest(): void {
+		this.generation++;
 		this.state = NOTHING;
 		this.poll.cancel();
 		this.disconnect();
@@ -261,6 +290,8 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 
 	declare readonly _serviceBrand: undefined;
 
+	private readonly composer = this._register(new Composer());
+	private readonly inference: InferencePool;
 	private readonly watches = this._register(new DisposableMap<string, BrokerWatch>());
 
 	constructor(
@@ -269,7 +300,24 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		@ILogService private readonly logService: ILogService,
 	) {
 		super();
+		this.inference = this._register(new InferencePool(join(this.home, '..')));
 	}
+
+	getInferenceCatalog() { return this.inference.catalog(); }
+	saveInferenceSettings(settings: IModelSettings) { return this.inference.save(settings); }
+	setInferenceLoaded(id: string, loaded: boolean) { return this.inference.power(id, loaded); }
+	prepareComposer(session: string, name: string) { return this.composer.prepare(session, name); }
+
+	async sendDraft(session: string, from: string, pid: number, draft: IEmDraft): Promise<string> {
+		const { agents } = await this.getState(session);
+		if (!agents.some(a => a.name === from && a.pid === pid && a.state !== 'gone') ||
+			!agents.some(a => a.name === draft.to && a.state !== 'gone')) {
+			throw new Error('The sender or recipient is no longer active.');
+		}
+		return this.composer.send(session, from, pid, draft);
+	}
+
+	launchInference(id: string, server: boolean) { return this.inference.launch(id, server); }
 
 	onDynamicDidChangeState(session: string): Event<IEmState> {
 		return this.watch(session).onDidChangeState;
@@ -314,7 +362,7 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 	}
 
 	private watch(session: string): BrokerWatch {
-		if (!SESSION_ID.test(session)) {
+		if (typeof session !== 'string' || !SESSION_ID.test(session)) {
 			throw new Error('Not a session.');
 		}
 		let watch = this.watches.get(session);

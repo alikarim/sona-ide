@@ -3,6 +3,7 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+import type { IModelCatalog, IModelSettings } from './inference.js';
 import { Event } from '../../../base/common/event.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 
@@ -10,6 +11,12 @@ export const IElasticMessageService = createDecorator<IElasticMessageService>('e
 export const ELASTIC_MESSAGE_CHANNEL = 'elasticMessage';
 
 /** What the broker of Elastic Message answers (em/0.3, `specs/02-protocol.md` there). Names are those on the wire. */
+export interface IEmDraft {
+	readonly kind: 'ask' | 'tell' | 'task';
+	readonly to: string;
+	readonly text: string;
+}
+
 export interface IEmMessage {
 	readonly id: string;
 	readonly seq: number;
@@ -121,6 +128,12 @@ export interface IElasticMessageService {
 	getMergeBuild(folder: string, source: string, target: string): Promise<{ candidate: string; merged: boolean }>;
 	/** The folder with a folder for each session. */
 	getHome(): Promise<string>;
+	getInferenceCatalog(): Promise<IModelCatalog>;
+	saveInferenceSettings(settings: IModelSettings): Promise<void>;
+	setInferenceLoaded(id: string, loaded: boolean): Promise<void>;
+	prepareComposer(session: string, name: string): Promise<string>;
+	sendDraft(session: string, from: string, pid: number, draft: IEmDraft): Promise<string>;
+	launchInference(id: string, server: boolean): Promise<string[]>;
 	/** The sessions that a window shows now. */
 	getOpen(): Promise<string[]>;
 }

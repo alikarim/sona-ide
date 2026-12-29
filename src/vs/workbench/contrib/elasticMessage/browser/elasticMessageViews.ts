@@ -31,7 +31,7 @@ import { IAgentGoals } from './agentGoals.js';
 import { removeAgent, revealAgent, startAgent } from './agentTerminals.js';
 import { editGoal } from './goalFields.js';
 import { showConversation, showDecision } from './conversationViews.js';
-import { agentStateLabel, displayName, firstLine, hostLabel, IElasticMessageModel, kindLabel, stopLabel } from './elasticMessageModel.js';
+import { agentStateLabel, deliveryLabel, displayName, firstLine, hostLabel, IElasticMessageModel, kindLabel, stopLabel } from './elasticMessageModel.js';
 
 interface IRow {
 	readonly id: string;
@@ -340,7 +340,7 @@ export class OpenView extends ElasticMessageView {
 				label: firstLine(request.parts),
 				description: [
 					between(request.from, request.to),
-					waits ? localize('open.waits', "waits for {0}", displayName(waits.to)) : request.state === 'accepted' ? localize('open.accepted', "accepted") : '',
+					waits ? localize('open.waits', "waits for {0}", displayName(waits.to)) : deliveryLabel(request),
 					fromNow(request.history[0].at * 1000, true),
 				].filter(Boolean).join(' · '),
 				thread: request.thread,
@@ -355,9 +355,11 @@ export class ConversationsView extends ElasticMessageView {
 	override get takesRest(): boolean { return true; }
 
 	protected getRows(): IRow[] {
+		const requests = new Map(this.model.state.requests.map(request => [request.id, request]));
 		return this.model.threads.map(thread => {
 			const last = thread.messages.at(-1)!;
-			return { id: thread.id, icon: Codicon.commentDiscussion, label: firstLine(thread.messages[0].parts), description: localize('conversation.last', "{0}: {1} · {2}", displayName(last.from), kindLabel(last.kind), fromNow(new Date(last.created_at), true)), thread: thread.id };
+			const request = requests.get(last.id);
+			return { id: thread.id, icon: Codicon.commentDiscussion, label: firstLine(thread.messages[0].parts), description: localize('conversation.last', "{0}: {1} · {2}", displayName(last.from), request ? deliveryLabel(request) : kindLabel(last.kind), fromNow(new Date(last.created_at), true)), thread: thread.id };
 		});
 	}
 }

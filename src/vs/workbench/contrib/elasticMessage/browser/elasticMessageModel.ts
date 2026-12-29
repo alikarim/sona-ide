@@ -258,6 +258,18 @@ export function firstLine(parts: readonly IEmPart[]): string {
 	return plainText(parts).trim().split('\n', 1)[0].trim().slice(0, 200);
 }
 
+export function deliveryLabel(request: IEmRequest): string {
+	if (needsPerson(request)) { return stopLabel(request); }
+	for (let i = request.history.length - 1; i >= 0; i--) {
+		const event = request.history[i].event;
+		if (event === 'retried') { break; }
+		if (event === 'progress') { return localize('delivery.progress', "progress reported"); }
+		if (request.state === 'accepted') { return kindLabel('accept'); }
+		if (event === 'handed') { return localize('delivery.handed', "delivered to adapter"); }
+	}
+	return localize('delivery.sent', "sent");
+}
+
 export function kindLabel(kind: string): string {
 	switch (kind) {
 		case 'ask': return localize('kind.ask', "question");
