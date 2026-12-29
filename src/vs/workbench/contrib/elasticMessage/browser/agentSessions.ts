@@ -205,7 +205,7 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		if (file && own) {
 			this.workspacesService.removeRecentlyOpened([file]).catch(error => this.logService.warn('[elasticMessage]', error));
 		}
-		await this.use([kept, own].find(id => id && SESSION_ID.test(id)) ?? generateUuid().slice(0, 8), !reloaded);
+		await this.use([own, kept].find(id => id && SESSION_ID.test(id)) ?? generateUuid().slice(0, 8), !reloaded);
 	}
 
 	private get windows(): URI {
@@ -387,7 +387,9 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		await this.ready;
 		await this.writes.whenIdle();
 		const here = this.folders();
-		if (here.length && !this._record && equals([...here].sort(), [...session.folders].sort())) {
+		const file = this.workspaceContextService.getWorkspace().configuration;
+		const managed = file && isEqual(dirname(dirname(file)), this.windows);
+		if (!managed && here.length && !this._record && equals([...here].sort(), [...session.folders].sort())) {
 			await this.writes.queue(async () => {
 				if (this._record || this.ending) { throw new Error('The current session changed. Try again.'); }
 				await this.use(session.id, true);

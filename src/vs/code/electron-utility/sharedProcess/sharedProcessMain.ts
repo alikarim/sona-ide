@@ -499,7 +499,7 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		const host = accessor.get(INativeHostService);
 		const messaging = accessor.get(IElasticMessageService);
 		this.server.registerChannel(ELASTIC_MESSAGE_CHANNEL, new ElasticMessageChannel(
-			ProxyChannel.fromService(messaging, this._store), id => windowFolders(host, id), () => messaging.getHome()));
+			ProxyChannel.fromService(messaging, this._store), (id, binding) => windowFolders(host, id, binding), () => messaging.getHome()));
 
 		// Profiling
 		const profilingChannel = ProxyChannel.fromService(accessor.get(IV8InspectProfilingService), this._store);

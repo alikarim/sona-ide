@@ -13,7 +13,9 @@ import { join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { IEmMessage, IEmState } from '../../common/elasticMessage.js';
-import { ElasticMessageChannel } from '../../node/elasticMessageChannel.js';
+import { URI } from '../../../../base/common/uri.js';
+import type { INativeHostService } from '../../../native/common/native.js';
+import { ElasticMessageChannel, windowFolders } from '../../node/elasticMessageChannel.js';
 import { BrokerConnection, BrokerWatch, ElasticMessageService } from '../../node/elasticMessageService.js';
 
 /** Speaks the broker's side of the socket, with messages that the test adds. */
@@ -124,9 +126,21 @@ suite('ElasticMessageService', () => {
 		assert.strictEqual(broker.asked.filter(method => method === 'messages.list').length, 2);
 	});
 
+	test('a managed workspace only authorizes its own session even with identical roots', async () => {
+		const dir = join(home, 'windows', 'abcd');
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, 'shop.code-workspace');
+		writeFileSync(file, JSON.stringify({ folders: [{ path: '/shop' }] }));
+		const host = { getWindows: async () => [{ id: 1, workspace: { id: 'shop', configPath: URI.file(file) } }] } as unknown as INativeHostService;
+		const root = join(home, 'sessions');
+		assert.deepStrictEqual(await windowFolders(host, 1, { root, session: 'abcd' }), ['/shop']);
+		await assert.rejects(windowFolders(host, 1, { root, session: 'ef01' }), /outside/);
+		await assert.rejects(windowFolders(host, 2, { root, session: 'abcd' }), /Unknown/);
+	});
+
 	test('rejects a session saved for another window root before forwarding events', async () => {
 		mkdirSync(join(home, 'abcd'));
-		writeFileSync(join(home, 'abcd', 'sona.json'), JSON.stringify({ folders: ['file:///private'] }));
+		writeFileSync(join(home, 'abcd', 'sona.json'), JSON.stringify({ folders: ['file:///public', 'file:///private'] }));
 		let count = 0;
 		const channel = new ElasticMessageChannel({
 			listen: () => { count++; return Event.None; },

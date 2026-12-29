@@ -3,7 +3,7 @@ import { constants, promises } from 'fs';
 import { Event } from '../../../base/common/event.js';
 import { parse } from '../../../base/common/json.js';
 import { toDisposable } from '../../../base/common/lifecycle.js';
-import { isAbsolute, join } from '../../../base/common/path.js';
+import { basename, dirname, isAbsolute, join } from '../../../base/common/path.js';
 import { extUri } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import type { IServerChannel } from '../../../base/parts/ipc/common/ipc.js';
@@ -18,7 +18,7 @@ const agent = (s: unknown) => typeof s === 'string' && /^[a-z][a-z0-9-]{0,31}$/.
 const model = (s: unknown) => typeof s === 'string' && /^[a-f0-9]{24}$/.test(s);
 
 /** The renderer supplies arguments, never the list of allowed project roots. */
-export async function windowFolders(native: INativeHostService, id: number): Promise<string[]> {
+export async function windowFolders(native: INativeHostService, id: number, binding?: { root: string; session: string }): Promise<string[]> {
 	const windows = await native.getWindows({ includeAuxiliaryWindows: false });
 	const window = windows.find(w => w.id === id);
 	if (!window) { throw new Error('Unknown Sona window.'); }
@@ -27,6 +27,11 @@ export async function windowFolders(native: INativeHostService, id: number): Pro
 	if (isSingleFolderWorkspaceIdentifier(workspace) && local(workspace.uri)) { return [workspace.uri.fsPath]; }
 	if (!isWorkspaceIdentifier(workspace) || !local(workspace.configPath)) { return []; }
 	const path = workspace.configPath.fsPath;
+	// Sona creates one workspace per continued session. Check the path
+	// supplied by the main process before trusting any renderer-selected id.
+	if (binding && dirname(dirname(path)) === join(dirname(binding.root), 'windows') && basename(dirname(path)) !== binding.session) {
+		throw new Error('Session outside this window.');
+	}
 	const stat = await promises.stat(path);
 	if (!stat.isFile() || stat.size > 4 * 1024 * 1024) { return []; }
 	const folders = parse(await promises.readFile(path, 'utf8'))?.folders;
@@ -55,7 +60,8 @@ export class ElasticMessageChannel implements IServerChannel {
 	// Read session metadata independently of the requesting renderer. A new
 	// session may have no record yet, but cannot inherit an existing broker.
 	private async matchesWindow(id: number, session: string): Promise<boolean> {
-		const [root, folders] = await Promise.all([this.home(), this.roots(id)]);
+		const root = await this.home();
+		const folders = await this.roots(id, { root, session });
 		const dir = join(root, session);
 		try {
 			if (!(await promises.lstat(dir)).isDirectory()) { return false; }
@@ -64,7 +70,7 @@ export class ElasticMessageChannel implements IServerChannel {
 				const stat = await file.stat();
 				if (!stat.isFile() || stat.size > 16 * 1024 * 1024) { return false; }
 				const record = JSON.parse(await file.readFile('utf8'));
-				return Array.isArray(record.folders) && record.folders.some((uri: unknown) =>
+				return Array.isArray(record.folders) && record.folders.length > 0 && record.folders.every((uri: unknown) =>
 					typeof uri === 'string' && folders.some(folder => URI.file(folder).toString() === uri));
 			} finally {
 				await file.close();
@@ -75,7 +81,7 @@ export class ElasticMessageChannel implements IServerChannel {
 			return !files.includes('em.db') && !files.includes('broker.sock') && !files.includes('sona.json');
 		}
 	}
-	constructor(private readonly service: IServerChannel, private readonly roots: (id: number) => Promise<string[]>, private readonly home: () => Promise<string>) { }
+	constructor(private readonly service: IServerChannel, private readonly roots: (id: number, binding?: { root: string; session: string }) => Promise<string[]>, private readonly home: () => Promise<string>) { }
 
 	listen<T>(ctx: string, event: string, session: unknown): Event<T> {
 		if (typeof ctx !== 'string' || !windowId.test(ctx) || !validSession(session) ||

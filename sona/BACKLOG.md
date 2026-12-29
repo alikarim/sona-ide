@@ -74,7 +74,7 @@ Built first on 2026-12-27; see "Monitor" in the README. Left out for now:
 ## Before a finished app is given to others
 
 - Exercise the opt-in Developer ID build and notarization with a distribution certificate on a release Mac. See [release checks](RELEASE.md).
-- Session subscriptions check project folders reported by the main process, reject mismatched stored sessions and limit calls per window. A compromised renderer with access to the same project may still select another inactive session of that project. A stronger boundary would require main-process ownership of session selection.
+- Session subscriptions check project folders reported by the main process, reject mismatched stored sessions and limit calls per window. Sona-managed workspace windows are bound to their session by the workspace path reported by the main process. In ordinary folder windows a compromised renderer with access to the same project may still select another inactive session of that project. A stronger boundary would require main-process ownership of session selection.
 
 ## An agent that proposes a plan
 
