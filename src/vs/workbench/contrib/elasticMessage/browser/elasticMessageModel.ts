@@ -299,6 +299,7 @@ export function agentStateLabel(state: string): string {
 
 /** `code-reviewer` is what agents and commands use; a person reads "Code Reviewer". */
 export function displayName(name: string): string {
+	name = name.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, '');
 	return name === 'broker' ? localize('notice', "Elastic Message") : name.split('-').filter(word => word).map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
 }
 
@@ -354,14 +355,15 @@ export function whatWasFound(request: IEmRequest): string[] {
 
 /** For a shell, so that a path or an id is one word and nothing more. */
 export function shellWord(word: string): string {
-	const control = (char: string) => char < ' ' || char === '\x7f';
+	const control = (char: string) => /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(char);
 	if ([...word].some(control)) { // a line break would run what stands before it
-		return `$'${[...word].map(char => control(char) || char === `'` || char === '\\' ? `\\${char.charCodeAt(0).toString(8).padStart(3, '0')}` : char).join('')}'`;
+		return `$'${[...word].map(char => control(char) || char === `'` || char === '\\' ? Array.from(new TextEncoder().encode(char), byte => `\\${byte.toString(8).padStart(3, '0')}`).join('') : char).join('')}'`;
 	}
 	return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll(`'`, `'\\''`)}'`;
 }
 
 /** The engine refuses a decision about another attempt, or one that was made before the last finding. */
 export function decisionArguments(request: IEmRequest): string {
+	if (!/^[a-zA-Z0-9_-]+$/.test(request.id) || request.id.startsWith('-')) { throw new Error('Invalid request ID.'); }
 	return [shellWord(request.id), ...request.attempt > 1 || request.findings_total ? [Number(request.attempt)] : [], ...request.findings_total ? [Number(request.findings_total)] : []].join(' ');
 }

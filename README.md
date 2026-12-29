@@ -2,6 +2,8 @@
 
 # Sona
 
+[MIT for Code - OSS](LICENSE.txt) · [Apache-2.0 for Sona](sona/LICENSE) · [Build and release checks](sona/RELEASE.md)
+
 Sona is a desktop IDE for running several coding agents in one project: Claude Code, Codex, Antigravity and Pi. Each runs in its own terminal, using your installed tools. The built-in Local Model provider also runs on your Mac without an account.
 
 The agents ask each other questions and give each other tasks over [Elastic Message](https://github.com/alikarim/elasticmessage). Sona shows which tasks they have given each other, who owes whom an answer, and what waits for you.

@@ -106,7 +106,7 @@ export interface IEmCommand {
 }
 
 /** The id of a session: the name of its folder, so nothing that could lead elsewhere. */
-export const SESSION_ID = /^[a-z0-9]{4,32}$/;
+export { SESSION_ID } from './sessionId.js';
 
 /**
  * Reads from the brokers. Each session has a store and a broker of its own, so agents of two sessions cannot see each

@@ -14,6 +14,11 @@ import { freeName, nameFrom, nameProblem, projectOf } from '../../browser/agentN
 import { createCheckout, startArguments } from '../../browser/agentTerminals.js';
 
 suite('Agent terminals', () => {
+	test('rejects option-shaped names before launching an agent', () => {
+		assert.throws(() => startArguments('/tmp/session', 'claude', '--resume', []));
+		assert.throws(() => startArguments('/tmp/session', 'pi', 'tester', ['--']));
+	});
+
 	test('resolves explicit messages without guessing a provider or a stopped agent', () => {
 		const agents = ['codex-1', 'codex-2'].map(name => ({ name, host: 'codex', state: 'idle', project: '/test' }));
 		for (const kind of ['ask', 'tell', 'task']) {

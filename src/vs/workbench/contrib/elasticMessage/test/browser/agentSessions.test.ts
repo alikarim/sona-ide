@@ -269,6 +269,22 @@ suite('Agent sessions', () => {
 		assert.strictEqual(situation(plan, plan.tasks[3], state, undefined).status, 'Waiting');
 	});
 
+	test('shutdown waits for checkout preparation and persists the original session', async () => {
+		const { window } = computer();
+		const first = await window(testWorkspace(shop));
+		let finish!: () => void;
+		const checkout = new Promise<void>(resolve => finish = resolve);
+		const save = first.sessions.remember({ ...agent('a'), host: 'codex', isolated: true }, () => checkout);
+		let ended = false;
+		const closing = first.close().then(() => ended = true);
+		await Promise.resolve();
+		assert.strictEqual(ended, false);
+		finish();
+		await Promise.all([save, closing]);
+		const restored = await window(testWorkspace(shop), { reloaded: true, storage: first.storage });
+		assert.strictEqual(restored.sessions.record?.agents[0]?.isolated, true);
+	});
+
 	test('a project that is opened begins anew, a reload does not, and an earlier session continues with what ran', async () => {
 		const { window } = computer();
 		const first = await window(testWorkspace(shop));

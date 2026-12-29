@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { createServer, Server, Socket } from 'net';
 import { tmpdir } from 'os';
 import { Event } from '../../../../base/common/event.js';
@@ -124,11 +124,28 @@ suite('ElasticMessageService', () => {
 		assert.strictEqual(broker.asked.filter(method => method === 'messages.list').length, 2);
 	});
 
+	test('rejects a session saved for another window root before forwarding events', async () => {
+		mkdirSync(join(home, 'abcd'));
+		writeFileSync(join(home, 'abcd', 'sona.json'), JSON.stringify({ folders: ['file:///private'] }));
+		let count = 0;
+		const channel = new ElasticMessageChannel({
+			listen: () => { count++; return Event.None; },
+			async call<T>() { return true as T; }
+		}, async () => ['/public'], async () => home);
+		const active = channel.listen('window:1', 'onDynamicDidChangeState', 'abcd')(() => {});
+		try {
+			await assert.rejects(channel.call('window:1', 'getState', ['abcd']), /outside/);
+			assert.strictEqual(count, 0);
+			for (let i = 0; i < 100; i++) { await channel.call('window:2', 'getHome', []); }
+			await assert.rejects(channel.call('window:2', 'getHome', []), /Too many/);
+		} finally { active.dispose(); }
+	});
+
 	test('IPC requires the subscribed window, valid arguments and an open project root', async () => {
 		const channel = new ElasticMessageChannel({
 			listen: () => Event.None,
 			async call<T>() { return true as T; }
-		}, async id => id === 1 ? ['/shop'] : []);
+		}, async id => id === 1 ? ['/shop'] : [], async () => home);
 		const active = channel.listen('window:1', 'onDynamicDidChangeState', 'abcd')(() => {});
 		assert.strictEqual(await channel.call('window:1', 'getState', ['abcd']), true);
 		assert.strictEqual(await channel.call('window:1', 'getMergeBuild', ['/shop', 'release/1.2', 'main']), true);
@@ -182,8 +199,27 @@ suite('ElasticMessageService', () => {
 		assert.deepStrictEqual(states, [false, true, false]);
 	});
 
+	test('rejects a symlink or forged store even while the socket is listening', async () => {
+		await broker.start();
+		const db = join(home, 'em.db');
+		const data = Buffer.alloc(100);
+		data.writeUInt32BE(3, 60);
+		writeFileSync(db, data);
+		await assert.rejects(service.getMessages(), /invalid session store/);
+		rmSync(db);
+		data.write('SQLite format 3\0');
+		writeFileSync(join(home, 'real'), data);
+		symlinkSync('real', db);
+		await assert.rejects(service.getMessages(), /invalid session store/);
+		rmSync(db);
+		data.writeUInt32BE(2, 60);
+		writeFileSync(db, data);
+		await assert.rejects(service.getMessages(), /another version/);
+	});
+
 	test('says that a session is of another version, and leaves it as it is', async () => {
 		const store2 = Buffer.alloc(100);
+		store2.write('SQLite format 3\0');
 		store2.writeUInt32BE(2, 60);
 		writeFileSync(join(home, 'em.db'), store2);
 		const program = join(home, 'em');

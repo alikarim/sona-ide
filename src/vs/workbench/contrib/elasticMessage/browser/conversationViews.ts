@@ -173,7 +173,9 @@ export class ConversationView extends PanelView {
 		append(head, $('span.from', undefined, displayName(message.from)));
 		append(head, $('span', undefined, localize('to', "to {0}", message.to.map(displayName).join(', '))));
 		if (!notice) {
-			append(head, $(`span.kind.${message.kind}`, undefined, kindLabel(message.kind)));
+			const kind = /^(ask|task|inform|accept|progress|reply|done|failed|decline|cancel)$/.test(message.kind) ? message.kind : 'unknown';
+			const badge = append(head, $('span.kind', undefined, kindLabel(kind)));
+			badge.classList.add(kind);
 		}
 		append(head, $('time', { datetime: message.created_at, title: new Date(message.created_at).toLocaleString() }, time(new Date(message.created_at))));
 		append(element, $('.text', undefined, plainText(message.parts)));
@@ -235,8 +237,8 @@ export class DecisionsView extends PanelView {
 		const choices = append(card, $('.choices'));
 		this.choice(choices, localize('retry', "Retry {0}", kind), request.state === 'uncertain'
 			? localize('retry.uncertain', "{0} checks what is already done and continues.", displayName(request.to))
-			: localize('retry.escalated', "{0} gets it again.", displayName(request.to)), localize('retry.copy', "Copy Retry Command"), `${engine} retry ${decisionArguments(request)}`);
-		this.choice(choices, localize('close', "Close {0}", kind), localize('close.means', "It is not attempted again, and both agents are told."), localize('close.copy', "Copy Close Command"), `${engine} close ${decisionArguments(request)}`);
+			: localize('retry.escalated', "{0} gets it again.", displayName(request.to)), localize('retry.copy', "Copy Retry Command"), `${engine} retry -- ${decisionArguments(request)}`);
+		this.choice(choices, localize('close', "Close {0}", kind), localize('close.means', "It is not attempted again, and both agents are told."), localize('close.copy', "Copy Close Command"), `${engine} close -- ${decisionArguments(request)}`);
 		append(card, $('p.detail', undefined, localize('where', "Paste the command into a terminal of your own, not into an agent's.")));
 
 		const details = append(card, $('details'));

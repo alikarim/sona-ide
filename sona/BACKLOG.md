@@ -73,10 +73,8 @@ Built first on 2026-12-27; see "Monitor" in the README. Left out for now:
 
 ## Before a finished app is given to others
 
-- The notices of all Rust packages in the engine. The build takes along only the license and notice of Elastic Message itself.
-- A Developer ID and notarization.
-- Window IPC has an explicit command list, session subscription checks, project root checks for Git and a 16 MiB broker reply cap. Bind session selection to trusted main-process state and add per-window rate limits. A compromised renderer could still claim an unopened session.
-- Removing an agent finds its terminal by the process number alone.
+- Exercise the opt-in Developer ID build and notarization with a distribution certificate on a release Mac. See [release checks](RELEASE.md).
+- Session subscriptions check project folders reported by the main process, reject mismatched stored sessions and limit calls per window. A compromised renderer with access to the same project may still select another inactive session of that project. A stronger boundary would require main-process ownership of session selection.
 
 ## An agent that proposes a plan
 

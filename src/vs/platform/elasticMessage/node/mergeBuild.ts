@@ -4,8 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { localGit } from './gitSafety.js';
 
 export function validBranch(value: unknown): value is string {
 	return typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(value)
@@ -27,9 +26,7 @@ export async function mergeBuild(cwd: string, source: string, target: string): P
 	if (source === target || ![source, target].every(validBranch)) {
 		throw new Error('Invalid branch pair.');
 	}
-	const git = async (...args: string[]) => (await promisify(execFile)('git', ['--no-replace-objects', ...args], {
-		cwd, timeout: 5000, encoding: 'utf8', env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' }
-	})).stdout.trim();
+	const git = async (...args: string[]) => (await localGit(cwd, ...args)).trim();
 	const names = buildRefs(source);
 	const current = await git('for-each-ref', '--format=%(refname)', names.candidate);
 	const refs = [current === names.candidate ? names.candidate : names.legacy, 'refs/heads/' + source, 'refs/heads/' + target];

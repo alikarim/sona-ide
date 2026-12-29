@@ -67,7 +67,7 @@ if ! [ -x "$binary" ] || ! verify_pnpm "$binary"; then
 fi
 pnpm install --frozen-lockfile --store-dir "$root/.tools/pnpm-store"
 
-(cd "$em" && cargo build --release -q -p em)
+(cd "$em" && cargo build --locked --release -q -p em)
 rm -rf extensions/*/out # left by development; the packaged extensions use dist
 check
 pnpm run gulp vscode-darwin-arm64-min
@@ -83,14 +83,18 @@ cp "$em/target/release/em" "$app/Contents/Resources/app/bin/em"
 npm ci --prefix sona/chat --ignore-scripts --no-audit --no-fund
 node sona/chat/build.mjs "$app/Contents/Resources/app/bin"
 cp sona/model-agent.mjs "$app/Contents/Resources/app/bin/model-agent.mjs"
+python3 "$em/scripts/notices.py" > "$app/Contents/Resources/app/ThirdPartyNotices-ElasticMessage.txt"
 cp "$em/LICENSE" "$app/Contents/Resources/app/LICENSE-ElasticMessage.txt"; cp "$em/NOTICE" "$app/Contents/Resources/app/NOTICE-ElasticMessage.txt"
 cp sona/LICENSE "$app/Contents/Resources/app/LICENSE-Sona.txt"; cp sona/NOTICE "$app/Contents/Resources/app/NOTICE-Sona.txt"
 rm -r "$app/Contents/Resources/app/extensions/microsoft-authentication" "$app/Contents/Resources/app/extensions/tunnel-forwarding"
 if [ -n "$SONA_PREVIEW" ]; then python3 sona/preview.py "$app" "$SONA_PREVIEW"; fi
 python3 sona/names.py "$app/Contents/Resources/app"
 find "$app/Contents/Resources/app" -name "*.map" -delete # 322 MB that only help to debug upstream
-# Signed for this computer only. Distribution needs a Developer ID and notarization.
-codesign --force --deep --sign - "$app"
+if [ -n "$SONA_SIGN_IDENTITY" ]; then
+	node sona/sign.mjs "$app"
+else
+	codesign --force --deep --sign - "$app"
+fi
 codesign --verify --deep --strict "$app"
 
 # Finish the new bundle before moving the previous build aside. Stage on the
