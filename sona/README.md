@@ -71,7 +71,7 @@ Only the built-in ones run. An extension can open a terminal and type into it, a
 
 **Left: who is working. Middle: what they do. Below: what they say to each other, and what needs you.**
 
-**+** in the Agents view and the cards of the welcome start Claude Code, Codex, Antigravity or Pi through `em run` in a terminal beside the editors. A click on an agent shows its terminal; the engine names the process of each agent, and Sona looks for the terminal with that process.
+Select **+** in the Agents view or choose a provider on the welcome screen. Claude Code, Codex, Antigravity and Pi each open in a separate terminal. **Local Model** and **OpenAI-Compatible Server** open in a chat editor. Select an agent to return to its terminal or chat.
 
 **Each window is a session of its own:** its agents, their requests and conversations, and the counts. Agents of two sessions do not see each other and have no way to write to each other over Elastic Message, also not in the same project, because each session has its own store and broker of the engine. **This is order, not a wall:** agents run as the person, and a program that may read and change the person's files can also reach those of another session.
 
