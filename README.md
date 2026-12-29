@@ -8,9 +8,9 @@ The agents ask each other questions and give each other tasks over [Elastic Mess
 
 > **Early developer preview.** For Macs with Apple silicon, built from source. It has been used and tested very little, and not audited for security. Messages between agents use your agents' tokens.
 
-![Two agents in their terminals. Below them, an interrupted task with commands to retry or close it.](sona/pictures/needs-you.png)
+![Architect and Reviewer in separate terminals. Needs You offers to retry or close an interrupted refund review.](sona/pictures/needs-you.png)
 
-*The agents in all pictures here are scripted stand-ins, and their work is made up.*
+*These screenshots show a development build. The checkout example uses scripted agents and simulated activity. Some navigation icons differ from the public build.*
 
 [Why](#why) · [What it does](#what-it-does) · [How agents talk](#how-the-agents-talk-elastic-message) · [What is different](#what-is-different) · [What it does not do](#what-it-does-not-do) · [Build it](#build-it) · [Where it is going](#where-it-is-going)
 
@@ -50,7 +50,7 @@ Use **Plan sprint** to set a sprint goal and shared Definition of Done. **Sprint
 
 Each agent with its role, its objective, and one of its open tasks if it has any. The tasks that agents gave each other over Elastic Message, as waiting, in progress, needing you, or finished, and how that went over time. The page is made from their messages and the states that their programs report, without asking a model. What you type into a terminal yourself is not a task here.
 
-<img src="sona/pictures/tasks.png" width="720" alt="The Tasks page: one task in progress, one failed with its reason, one done, and a chart of the tasks done per day">
+![Tasks shows a discount review in progress, a missing tax fixture and six passing refund cases.](sona/pictures/tasks.png)
 
 ### Monitor: what is going on
 
@@ -58,7 +58,7 @@ Who works, who rests, and who has been waiting for you, now and over the last ho
 
 While the page can be seen, **Commands Running Now** shows builds and tests that an agent started and that have run for 5 seconds or more, also after its turn has ended. One that has detached itself from its agent can be missed. This part was tried with Claude Code and Codex only.
 
-<img src="sona/pictures/monitor.png" width="720" alt="The Monitor page: for each agent a strip of the last 8 hours that shows when it worked, rested or waited for the person">
+![Monitor shows eight hours of activity. Reviewer is waiting for input while Architect waits for Reviewer.](sona/pictures/monitor.png)
 
 ### Goals and roles: what each agent is there for
 
@@ -66,7 +66,7 @@ You can set a goal for the session, and for each agent a role, one objective, an
 
 Sona cannot see whether a goal is reached: that you say. If an agent has rested for 90 seconds with its objective open, and no open request involves it, the list says so. If you want, one that had begun to work is then reminded once, which costs a turn.
 
-<img src="sona/pictures/goal.png" width="380" alt="The form that starts an agent: provider, name, goal of the session, role with its instructions, objective, and when it is reached">
+<img src="sona/pictures/goal.png" width="380" alt="Start Agent sets a Tester objective and defines success as all six refund tests passing.">
 
 ### Needs You: your decisions in one place
 
