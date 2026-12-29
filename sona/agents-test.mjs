@@ -709,8 +709,22 @@ exit 1
 	await ask('hello');
 	await chat.getByText('Reply 1').waitFor({ timeout: 7000 });
 	ok('stream request with system prompt and EM tools', requests[0].stream && requests[0].messages[0].content.includes('Keep answers brief.') && requests[0].tools.length > 0);
-	await chat.locator('.retry').click();
-	await chat.getByText('Reply 2').waitFor();
+	// A streamed delta is visible before the final snapshot enables regeneration.
+	await chat.getByText('Ready', { exact: true }).waitFor();
+	const retry = chat.locator('.retry');
+	await chat.evaluate(root => root.addEventListener('click', event => {
+		if (event.target.closest('.retry')) { root.dataset.retryClicked = 'true'; }
+	}, { capture: true, once: true }));
+	try {
+		await retry.click();
+		await until('regeneration request', () => requests.length >= 2);
+		await chat.getByText('Reply 2').waitFor();
+		await chat.getByText('Ready', { exact: true }).waitFor();
+	} catch (error) {
+		console.error('Regeneration state', { requests: requests.length, clicked: await chat.getAttribute('data-retry-clicked'),
+			status: await chat.locator('.status').allTextContents(), errors: await chat.locator('[role=alert]').count() });
+		throw error;
+	}
 	ok('regenerate replaces the answer', !await chat.getByText('Reply 1').count());
 	await ask('stop please');
 	await chat.locator('.live strong').waitFor();

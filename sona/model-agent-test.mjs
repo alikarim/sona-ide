@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { InferencePool } from '../src/vs/platform/elasticMessage/node/inference.ts';
@@ -39,6 +39,9 @@ for (const chat of [false, true]) {
 }
 
 async function exercise(t, chat) {
+	if (chat) {
+		await access(join(dirname(em), 'model-stream.mjs')).catch(() => assert.fail('Missing model-stream.mjs beside em. Run node sona/chat/build.mjs for the development binary.'));
+	}
 	const command = (type, text) => (chat ? JSON.stringify({ type, text }) : text ?? '/exit') + '\n';
 	const root = await mkdtemp('/tmp/model-agent-');
 	const home = join(root, 'em');
