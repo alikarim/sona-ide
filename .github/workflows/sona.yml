@@ -1,5 +1,6 @@
 name: Sona macOS
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
@@ -25,11 +26,49 @@ jobs:
           ref: ${{ steps.engine.outputs.sha }}
           path: em
           persist-credentials: false
+      - name: Verify the ripgrep archive used by @vscode/ripgrep 1.17.1
+        run: |
+          # Avoid the anonymous release API quota on shared runners.
+          cache="${TMPDIR:-/tmp}/vscode-ripgrep-cache-1.17.1"
+          asset=ripgrep-v15.0.1-aarch64-apple-darwin.tar.gz
+          mkdir -p "$cache"
+          curl -fsSL --retry 3 "https://github.com/microsoft/ripgrep-prebuilt/releases/download/v15.0.1/$asset" -o "$cache/$asset"
+          echo "2fa16464fd8638588a67c7fc172d3c4b57fbdc65dff366e10b0b0e90734628a6  $cache/$asset" | shasum -a 256 -c -
+      - name: Cache pinned built-in extensions without release API calls
+        working-directory: sona-ide
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, io, json, pathlib, subprocess, zipfile
+          for ext in json.loads(pathlib.Path('product.json').read_text())['builtInExtensions']:
+              name, version = ext['name'], ext['version']
+              url = f"{ext['repo']}/releases/download/v{version}/{name}.{version}.vsix"
+              data = subprocess.check_output(['curl', '-fsSL', '--retry', '3', '--', url])
+              if hashlib.sha256(data).hexdigest() != ext['sha256']:
+                  raise SystemExit(f"Unexpected checksum for {name}")
+              target = pathlib.Path('.build/builtInExtensions') / name
+              with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                  for entry in archive.infolist():
+                      path = pathlib.PurePosixPath(entry.filename)
+                      if not entry.is_dir() and path.parts[:1] == ('extension',) and '..' not in path.parts:
+                          dest = target.joinpath(*path.parts[1:])
+                          dest.parent.mkdir(parents=True, exist_ok=True)
+                          dest.write_bytes(archive.read(entry))
+              manifest = target / 'package.json'
+              package = json.loads(manifest.read_text())
+              package['__metadata'] = ext['metadata']
+              manifest.write_text(json.dumps(package))
+              print(name, package['version'])
+          PYTHON
       - name: Build with the pinned engine and verify the bundle
         working-directory: sona-ide
         run: |
           test "$(uname -m)" = arm64
           test "$(git -C ../em rev-parse HEAD)" = "$(cut -d ' ' -f2 sona/ENGINE)"
+          # Standalone pnpm lacks a bundled node-gyp. Use the copy in the pinned Node distribution.
+          export npm_config_node_gyp="$PWD/.tools/node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js"
+          mkdir -p "$RUNNER_TEMP/native-tools"
+          ln -sf "$npm_config_node_gyp" "$RUNNER_TEMP/native-tools/node-gyp"
+          export PATH="$RUNNER_TEMP/native-tools:$PATH"
           SONA_OUT="$RUNNER_TEMP/package" sh sona/build.sh ../em
           echo "$PWD/.tools/pnpm/node_modules/.bin" >> "$GITHUB_PATH"
           echo "$PWD/.tools/node/bin" >> "$GITHUB_PATH"
@@ -50,4 +89,6 @@ jobs:
         run: |
           app="$RUNNER_TEMP/package/Sona.app"
           test -s "$app/Contents/Resources/app/ThirdPartyNotices-ElasticMessage.txt"
-          PARTS=1,9,15,16 node sona/agents-test.mjs "$app"
+          # Give startup and window restoration the full runner.
+          PARTS=1 node sona/agents-test.mjs "$app"
+          PARTS=9,15,16 node sona/agents-test.mjs "$app"

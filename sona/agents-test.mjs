@@ -16,7 +16,10 @@ if (!process.env.PART) {
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), { chromium } = createRequire(join(root, 'package.json'))('playwright-core');
 const dev = process.argv[2] === 'dev', app = dev ? join(root, '.build/electron/Sona.app') : resolve(process.argv[2]), pictures = process.argv[3], EM = process.env.EM ?? (dev ? join(root, 'bin/em') : join(app, 'Contents/Resources/app/bin/em'));
 const H = realpathSync(mkdtempSync('/tmp/sona-t')), shop = join(H, 'shop'), home = join(H, 'em'); for (const d of ['shop', 'bin', 'data/User']) { mkdirSync(join(H, d), { recursive: true }); }
-writeFileSync(join(shop, 'README.md'), '# shop\n'); writeFileSync(join(H, 'data/User/settings.json'), JSON.stringify({ 'files.simpleDialog.enable': process.env.PART === '15', 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom' }));
+// Case 1 needs two 480px groups plus the sidebar, including after a reload.
+// Use a wider logical viewport on the hosted Mac's small display.
+const wide = process.env.GITHUB_ACTIONS === 'true' && process.env.PART === '1';
+writeFileSync(join(shop, 'README.md'), '# shop\n'); writeFileSync(join(H, 'data/User/settings.json'), JSON.stringify({ ...wide ? { 'window.zoomLevel': -3, 'window.newWindowDimensions': 'maximized' } : {}, 'files.simpleDialog.enable': process.env.PART === '15', 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom' }));
 // Stands in for Claude Code: notes how it was started, reports its conversation, then runs what the test writes into its file.
 writeFileSync(join(H, 'bin/claude'), `#!/bin/sh
 N=$(printf '%s ' "$@" | tr '\\n' ' ' | sed -n 's/.*You are \`\\([a-z0-9-]*\\)\`.*/\\1/p'); export S=$(printf '%s ' "$@" | tr -d "'" | sed -n 's/.*--home \\([^ ]*\\) hook.*/\\1/p' | head -1); echo "$N $1 $2" >> ${H}/starts; echo "$S" >> ${H}/homes; : > ${H}/$N.do
@@ -70,7 +73,9 @@ async function giveTask() {
 	await until('accepted', () => status().requests[0].state === 'accepted'); await sleep(1500);
 }
 async function startingAndReopening() {
-	await open(); ok('an empty window offers all agents', await page.locator('.sona-welcome .card').count() === 6); await start('Architect'); await start('Reviewer', 'Architect');
+	await open();
+	if (wide) { console.log('CI editor width:', await page.locator('.part.editor').first().evaluate(el => el.clientWidth)); }
+	ok('an empty window offers all agents', await page.locator('.sona-welcome .card').count() === 6); await start('Architect'); await start('Reviewer', 'Architect');
 	ok('two agents run, each with its first conversation', starts().length === 2 && starts().every(l => l.includes(' --session-id ')));
 	await twoTerminals(); ok('their terminals stand side by side', await page.locator('.editor-group-container').count() === 2);
 	await giveTask(); ok('the one who may give tasks gave one', true); ok('what they do is recorded, though nobody has opened the Monitor', readFileSync(join(sessions().at(-1), 'activity.jsonl'), 'utf8').includes('"working"')); await picture('3-running');
