@@ -34,6 +34,31 @@ jobs:
           mkdir -p "$cache"
           curl -fsSL --retry 3 "https://github.com/microsoft/ripgrep-prebuilt/releases/download/v15.0.1/$asset" -o "$cache/$asset"
           echo "2fa16464fd8638588a67c7fc172d3c4b57fbdc65dff366e10b0b0e90734628a6  $cache/$asset" | shasum -a 256 -c -
+      - name: Cache pinned built-in extensions without release API calls
+        working-directory: sona-ide
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, io, json, pathlib, subprocess, zipfile
+          for ext in json.loads(pathlib.Path('product.json').read_text())['builtInExtensions']:
+              name, version = ext['name'], ext['version']
+              url = f"{ext['repo']}/releases/download/v{version}/{name}.{version}.vsix"
+              data = subprocess.check_output(['curl', '-fsSL', '--retry', '3', '--', url])
+              if hashlib.sha256(data).hexdigest() != ext['sha256']:
+                  raise SystemExit(f"Unexpected checksum for {name}")
+              target = pathlib.Path('.build/builtInExtensions') / name
+              with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                  for entry in archive.infolist():
+                      path = pathlib.PurePosixPath(entry.filename)
+                      if not entry.is_dir() and path.parts[:1] == ('extension',) and '..' not in path.parts:
+                          dest = target.joinpath(*path.parts[1:])
+                          dest.parent.mkdir(parents=True, exist_ok=True)
+                          dest.write_bytes(archive.read(entry))
+              manifest = target / 'package.json'
+              package = json.loads(manifest.read_text())
+              package['__metadata'] = ext['metadata']
+              manifest.write_text(json.dumps(package))
+              print(name, package['version'])
+          PYTHON
       - name: Build with the pinned engine and verify the bundle
         working-directory: sona-ide
         run: |
