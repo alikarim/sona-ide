@@ -89,4 +89,6 @@ jobs:
         run: |
           app="$RUNNER_TEMP/package/Sona.app"
           test -s "$app/Contents/Resources/app/ThirdPartyNotices-ElasticMessage.txt"
-          PARTS=1,9,15,16 node sona/agents-test.mjs "$app"
+          # Give startup and window restoration the full runner.
+          PARTS=1 node sona/agents-test.mjs "$app"
+          PARTS=9,15,16 node sona/agents-test.mjs "$app"
