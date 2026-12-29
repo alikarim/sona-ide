@@ -1,0 +1,272 @@
+/*---------------------------------------------------------------------------------------------
+ *  Part of Sona. This file does not come from Code - OSS.
+ *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
+ *--------------------------------------------------------------------------------------------*/
+
+import './media/elasticMessage.css';
+import { $, append, clearNode } from '../../../../base/browser/dom.js';
+import { status } from '../../../../base/browser/ui/aria/aria.js';
+import { Button } from '../../../../base/browser/ui/button/button.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { localize } from '../../../../nls.js';
+import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { IEmMessage, IEmRequest } from '../../../../platform/elasticMessage/common/elasticMessage.js';
+import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { IOpenerService } from '../../../../platform/opener/common/opener.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
+import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPane.js';
+import { IViewDescriptorService } from '../../../common/views.js';
+import { IViewsService } from '../../../services/views/common/viewsService.js';
+import { engineProgram } from './agentNames.js';
+import { IAgentSessions } from './agentSessions.js';
+import { decisionArguments, displayName, firstLine, IElasticMessageModel, kindLabel, plainText, shellWord, stopTitle, whatWasFound, whyStopped } from './elasticMessageModel.js';
+
+/** Conversations open below the editors, so that the terminals of the agents stay in sight. */
+export async function showConversation(accessor: ServicesAccessor, thread: string, preserveFocus = false): Promise<void> {
+	(await accessor.get(IViewsService).openView<ConversationView>(ConversationView.ID, !preserveFocus))?.show(thread);
+}
+
+export async function showDecision(accessor: ServicesAccessor, request: string, preserveFocus = false): Promise<void> {
+	(await accessor.get(IViewsService).openView<DecisionsView>(DecisionsView.ID, !preserveFocus))?.show(request);
+}
+
+const time = (at: Date) => at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+abstract class PanelView extends ViewPane {
+
+	protected root!: HTMLElement;
+
+	constructor(
+		options: IViewPaneOptions,
+		@IKeybindingService keybindingService: IKeybindingService,
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IViewDescriptorService viewDescriptorService: IViewDescriptorService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IOpenerService openerService: IOpenerService,
+		@IThemeService themeService: IThemeService,
+		@IHoverService hoverService: IHoverService,
+		@IElasticMessageModel protected readonly model: IElasticMessageModel,
+		@IClipboardService protected readonly clipboardService: IClipboardService,
+		@IStorageService protected readonly storageService: IStorageService,
+		@IAgentSessions protected readonly sessions: IAgentSessions,
+	) {
+		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
+	}
+
+	protected override renderBody(container: HTMLElement): void {
+		super.renderBody(container);
+		this.root = append(container, $('.elastic-message-page', { tabindex: '0' }));
+	}
+
+	protected override layoutBody(height: number, width: number): void {
+		super.layoutBody(height, width);
+		this.root.style.height = `${height}px`;
+	}
+
+	override focus(): void {
+		super.focus();
+		this.root.focus();
+	}
+}
+
+/** One conversation between agents: the one that was chosen, or the latest. */
+export class ConversationView extends PanelView {
+
+	static readonly ID = 'workbench.view.elasticMessage.conversation';
+	private static readonly CHOSEN = 'elasticMessage.conversation';
+
+	private head!: HTMLElement;
+	private log!: HTMLElement;
+	private thread: string | undefined;
+	/** What stands in `log`: it only grows at its ends, so text a person is reading or selecting stays in place. */
+	private shown: IEmMessage[] = [];
+	private shownHead = '';
+	private readonly headStore = this._register(new DisposableStore());
+
+	protected override renderBody(container: HTMLElement): void {
+		super.renderBody(container);
+		this.head = append(this.root, $('.top'));
+		this.log = append(this.root, $('.log', { role: 'log', 'aria-label': localize('messages', "Messages") }));
+		this.thread = this.storageService.get(ConversationView.CHOSEN, StorageScope.WORKSPACE);
+		this._register(this.model.onDidChange(() => this.update()));
+		this.update();
+	}
+
+	show(thread: string): void {
+		if (thread !== this.thread) {
+			this.thread = thread;
+			this.storageService.store(ConversationView.CHOSEN, thread, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			this.shown = [];
+			clearNode(this.log);
+			this.update();
+		}
+		this.root.scrollTop = this.root.scrollHeight;
+	}
+
+	private update(): void {
+		let thread = this.thread ? this.model.thread(this.thread) : undefined;
+		if ((this.thread ? !thread || thread.partial : false) && this.model.hasOlder) {
+			this.model.loadOlder(); // comes back here with the next change
+		} else if (!thread && this.model.threads.length) {
+			thread = this.model.threads[0];
+			this.thread = thread.id;
+			this.shown = [];
+			clearNode(this.log);
+		}
+		this.showHead(thread?.id, thread && firstLine(thread.messages[0].parts), thread ? [...new Set(thread.messages.flatMap(message => [message.from, ...message.to]))].filter(name => name !== 'broker') : []);
+		if (!thread) {
+			return;
+		}
+		const atEnd = this.root.scrollTop + this.root.clientHeight >= this.root.scrollHeight - 20;
+		const first = this.shown.at(0)?.seq ?? Infinity;
+		const last = this.shown.at(-1)?.seq ?? -Infinity;
+		const height = this.root.scrollHeight;
+		const older = thread.messages.filter(message => message.seq < first);
+		this.log.prepend(...older.map(message => this.renderMessage(message)));
+		if (older.length && this.shown.length) {
+			this.root.scrollTop += this.root.scrollHeight - height;
+		}
+		if (this.shown.length) {
+			this.log.append(...thread.messages.filter(message => message.seq > last).map(message => this.renderMessage(message)));
+		}
+		this.shown = [...thread.messages];
+		if (atEnd) {
+			this.root.scrollTop = this.root.scrollHeight;
+		}
+	}
+
+	private showHead(id: string | undefined, title: string | undefined, names: readonly string[]): void {
+		const undecided = this.model.needsYou.find(request => request.thread === id);
+		const now = JSON.stringify([id, title, names, undecided?.id]);
+		if (now === this.shownHead) {
+			return;
+		}
+		this.shownHead = now;
+		this.headStore.clear();
+		clearNode(this.head);
+		if (!id) {
+			append(this.head, $('p.detail', undefined, localize('conversations.empty', "What agents write to each other appears here.")));
+			return;
+		}
+		append(this.head, $('h2', undefined, title ?? ''));
+		append(this.head, $('span.detail', undefined, names.map(displayName).join(', ')));
+		if (undecided) {
+			const button = this.headStore.add(new Button(this.head, { ...defaultButtonStyles, secondary: true, supportIcons: true }));
+			button.label = `$(warning) ${localize('decide', "Needs Your Decision")}`;
+			this.headStore.add(button.onDidClick(() => this.instantiationService.invokeFunction(showDecision, undecided.id)));
+		}
+	}
+
+	private renderMessage(message: IEmMessage): HTMLElement {
+		const notice = message.from === 'broker';
+		const element = $(notice ? '.message.notice' : '.message');
+		const head = append(element, $('.head'));
+		append(head, $('span.from', undefined, displayName(message.from)));
+		append(head, $('span', undefined, localize('to', "to {0}", message.to.map(displayName).join(', '))));
+		if (!notice) {
+			append(head, $(`span.kind.${message.kind}`, undefined, kindLabel(message.kind)));
+		}
+		append(head, $('time', { datetime: message.created_at, title: new Date(message.created_at).toLocaleString() }, time(new Date(message.created_at))));
+		append(element, $('.text', undefined, plainText(message.parts)));
+		return element;
+	}
+}
+
+/** What only the person can move on, each with its choices. */
+export class DecisionsView extends PanelView {
+
+	static readonly ID = 'workbench.view.elasticMessage.decisions';
+
+	private readonly store = this._register(new DisposableStore());
+	private shownRequests = '';
+	private readonly cards = new Map<string, HTMLElement>();
+
+	protected override renderBody(container: HTMLElement): void {
+		super.renderBody(container);
+		this._register(this.model.onDidChange(() => this.update()));
+		this.update();
+	}
+
+	show(request: string): void {
+		this.cards.get(request)?.scrollIntoView({ block: 'start' });
+	}
+
+	private update(): void {
+		const now = JSON.stringify(this.model.needsYou);
+		if (now === this.shownRequests) {
+			return;
+		}
+		this.shownRequests = now;
+		this.store.clear();
+		this.cards.clear();
+		clearNode(this.root);
+		if (!this.model.needsYou.length) {
+			append(this.root, $('p.detail', undefined, localize('needsYou.empty', "Nothing needs you.")));
+		}
+		for (const request of this.model.needsYou) {
+			this.cards.set(request.id, this.card(request));
+		}
+	}
+
+	private card(request: IEmRequest): HTMLElement {
+		const kind = kindLabel(request.kind);
+		const title = stopTitle(request);
+		const card = append(this.root, $('section.decision', { 'aria-label': `${title}: ${firstLine(request.parts)}` }));
+		const head = append(card, $('.head'));
+		append(head, $('span.codicon.codicon-warning', { 'aria-hidden': 'true' }));
+		append(head, $('h2', undefined, title));
+		append(head, $('time', undefined, time(new Date(request.history.at(-1)!.at * 1000))));
+		append(card, $('.text', undefined, plainText(request.parts)));
+		append(card, $('p.detail', undefined, `${displayName(request.from)} → ${displayName(request.to)}`));
+		append(card, $('p', undefined, whyStopped(request)));
+		whatWasFound(request).forEach(text => append(card, $('p.found', undefined, text)));
+
+		// The engine that comes with Sona, which need not be in the person's PATH, and the store of this session
+		const engine = `${shellWord(engineProgram())} --home ${shellWord(this.sessions.home.fsPath)}`;
+		const choices = append(card, $('.choices'));
+		this.choice(choices, localize('retry', "Retry {0}", kind), request.state === 'uncertain'
+			? localize('retry.uncertain', "{0} checks what is already done and continues.", displayName(request.to))
+			: localize('retry.escalated', "{0} gets it again.", displayName(request.to)), localize('retry.copy', "Copy Retry Command"), `${engine} retry ${decisionArguments(request)}`);
+		this.choice(choices, localize('close', "Close {0}", kind), localize('close.means', "It is not attempted again, and both agents are told."), localize('close.copy', "Copy Close Command"), `${engine} close ${decisionArguments(request)}`);
+		append(card, $('p.detail', undefined, localize('where', "Paste the command into a terminal of your own, not into an agent's.")));
+
+		const details = append(card, $('details'));
+		append(details, $('summary', undefined, localize('details', "Technical Details")));
+		const list = append(details, $('dl'));
+		const row = (name: string, value: string) => { append(list, $('dt', undefined, name)); append(list, $('dd', undefined, value)); };
+		row(localize('detail.id', "Request"), request.id);
+		row(localize('detail.thread', "Conversation"), request.thread);
+		row(localize('detail.attempt', "Attempt"), String(request.attempt));
+		for (const { event, at, cause, why } of request.history) {
+			row(new Date(at * 1000).toLocaleString(), `${event} (${why ? `${cause}, ${why}` : cause})`);
+		}
+
+		const link = this.store.add(new Button(card, { ...defaultButtonStyles, secondary: true }));
+		link.label = localize('showConversation', "Show Conversation");
+		this.store.add(link.onDidClick(() => this.instantiationService.invokeFunction(showConversation, request.thread)));
+		return card;
+	}
+
+	/** Sona gives the command and does not run it: a click does not prove yet that a person decided. */
+	private choice(container: HTMLElement, title: string, meaning: string, label: string, command: string): void {
+		const choice = append(container, $('.choice'));
+		append(choice, $('strong', undefined, title));
+		append(choice, $('p', undefined, meaning));
+		const copy = this.store.add(new Button(choice, { ...defaultButtonStyles, secondary: true, title: command, ariaLabel: label }));
+		copy.label = label;
+		this.store.add(copy.onDidClick(async () => {
+			await this.clipboardService.writeText(command);
+			status(localize('copied', "Copied: {0}", command));
+			copy.label = localize('copiedShort', "Copied");
+		}));
+	}
+}

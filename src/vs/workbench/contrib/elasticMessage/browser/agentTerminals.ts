@@ -1,0 +1,389 @@
+/*---------------------------------------------------------------------------------------------
+ *  Part of Sona. This file does not come from Code - OSS.
+ *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
+ *--------------------------------------------------------------------------------------------*/
+
+import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
+import { join } from '../../../../base/common/path.js';
+import { URI } from '../../../../base/common/uri.js';
+import { Schemas } from '../../../../base/common/network.js';
+import { localize, localize2 } from '../../../../nls.js';
+import { Action2, MenuId } from '../../../../platform/actions/common/actions.js';
+import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
+import { EditorActivation } from '../../../../platform/editor/common/editor.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { IElasticMessageService, IEmAgent } from '../../../../platform/elasticMessage/common/elasticMessage.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
+import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkbenchContribution } from '../../../common/contributions.js';
+import { EditorsOrder } from '../../../common/editor.js';
+import { GroupsArrangement, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
+import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
+import { ILifecycleService, ShutdownReason, StartupKind } from '../../../services/lifecycle/common/lifecycle.js';
+import { TerminalExitReason } from '../../../../platform/terminal/common/terminal.js';
+import { ITerminalInstance, ITerminalService } from '../../terminal/browser/terminal.js';
+import { TerminalEditorInput } from '../../terminal/browser/terminalEditorInput.js';
+import { engineProgram, projectOf } from './agentNames.js';
+import { displayName, IElasticMessageModel } from './elasticMessageModel.js';
+import { IAgentGoals } from './agentGoals.js';
+import { IAgentSessions, IKnownAgent, isPlainFolder } from './agentSessions.js';
+import { rolesToChoose } from './goalFields.js';
+import { askHowToStart } from './startAgentDialog.js';
+
+export const START_AGENT = 'elasticMessage.startAgent';
+const AGENTS_CONTAINER = 'workbench.view.elasticMessage';
+
+/** The same command starts the agent again when Sona brings its terminal back, so it continues its conversation if it has one. */
+export function startArguments(home: string, host: string, name: string, tasksFrom: readonly string[], checkout?: string): string[] {
+	return ['--home', home, 'run', host, '--name', name, '--brief', join(home, 'briefs', name), ...tasksFrom.length ? ['--tasks-from', tasksFrom.join(',')] : [], '--resume-or-new', ...checkout ? ['--', '--cd', checkout] : []];
+}
+
+/** The engine names the process of each agent; a terminal of ours runs exactly that one. */
+function terminalOf(agent: IEmAgent, terminalService: ITerminalService): ITerminalInstance | undefined {
+	return agent.pid ? terminalService.instances.find(instance => instance.processId === agent.pid) : undefined;
+}
+
+/** Shows an agent where it runs. One that has ended can be started again. */
+export async function revealAgent(accessor: ServicesAccessor, name: string): Promise<void> {
+	const terminalService = accessor.get(ITerminalService);
+	const notificationService = accessor.get(INotificationService);
+	const editorGroupsService = accessor.get(IEditorGroupsService);
+	const agent = accessor.get(IElasticMessageModel).state.agents.find(agent => agent.name === name);
+	if (!agent) {
+		return;
+	}
+	if (agent.state === 'gone') {
+		return startAgent(accessor, { name });
+	}
+	const terminal = terminalOf(agent, terminalService);
+	if (terminal) {
+		// Its group may be hidden behind a maximized one: focusing the terminal alone would not show it.
+		for (const group of editorGroupsService.groups) {
+			const editor = group.getEditors(EditorsOrder.SEQUENTIAL).find(editor => editor instanceof TerminalEditorInput && editor.terminalInstance === terminal);
+			if (editor) {
+				editorGroupsService.activateGroup(group);
+				await group.openEditor(editor);
+			}
+		}
+		return terminalService.focusInstance(terminal);
+	}
+	notificationService.info(localize('elsewhere', "{0} runs in another window or terminal.", displayName(name)));
+}
+
+/** Takes an agent off the list. One that still runs is stopped first, if the person says so. */
+export async function removeAgent(accessor: ServicesAccessor, name: string): Promise<void> {
+	const model = accessor.get(IElasticMessageModel);
+	const terminalService = accessor.get(ITerminalService);
+	const dialogService = accessor.get(IDialogService);
+	const notificationService = accessor.get(INotificationService);
+	const find = () => model.state.agents.find(agent => agent.name === name);
+	const running = () => { const agent = find(); return agent && agent.state !== 'gone' ? agent : undefined; };
+	const agent = running();
+	if (agent) {
+		if (!terminalOf(agent, terminalService)) {
+			notificationService.info(localize('elsewhere.stop', "{0} runs in another window or terminal. Stop it there first.", displayName(name)));
+			return;
+		}
+		const { confirmed } = await dialogService.confirm({
+			type: 'warning',
+			message: localize('remove.running', "Stop and remove {0}?", displayName(name)),
+			detail: agent.state === 'working' || agent.state === 'blocked'
+				? localize('remove.busy', "Its current step is interrupted. A task it had begun then waits for you under Needs You. Its conversation is kept: start an agent with the same name to continue it.")
+				: localize('remove.idle', "Its conversation is kept: start an agent with the same name to continue it."),
+			primaryButton: localize('remove.stop', "Stop & Remove"),
+		});
+		if (!confirmed) {
+			return;
+		}
+	}
+	model.remove(name);
+	// While the question was open it may have ended, or been started again.
+	const now = running();
+	if (now) {
+		terminalOf(now, terminalService)?.dispose(TerminalExitReason.User);
+	}
+}
+
+/** A terminal narrower than this is hard to read; then the next agent gets a tab instead of a place at the side. */
+const LEAST_WIDTH = 480;
+
+/** Below this, terminals already side by side are shown one at a time. */
+const UNREADABLE_WIDTH = 300;
+
+export async function startAgent(accessor: ServicesAccessor, known: { readonly host?: string; readonly name?: string }): Promise<void> {
+	const model = accessor.get(IElasticMessageModel);
+	const fileService = accessor.get(IFileService);
+	const instantiationService = accessor.get(IInstantiationService);
+	const terminalService = accessor.get(ITerminalService);
+	const editorGroupsService = accessor.get(IEditorGroupsService);
+	const notificationService = accessor.get(INotificationService);
+	const sessions = accessor.get(IAgentSessions);
+	const goals = accessor.get(IAgentGoals);
+	const engine = accessor.get(IElasticMessageService);
+	const trust = accessor.get(IWorkspaceTrustManagementService);
+	const all = accessor.get(IWorkspaceContextService).getWorkspace().folders.filter(folder => folder.uri.scheme === Schemas.file);
+	const folders = all.filter(folder => isPlainFolder(folder.uri));
+	if (all.length && !folders.length) {
+		notificationService.info(localize('notPlain', "Agents cannot work in a folder with {0} in its path.", '${'));
+		return;
+	}
+	if (!folders.length) {
+		notificationService.info(localize('noFolder', "Open the folder of a project first. Agents work in it, and only agents of one project can talk to each other."));
+		return;
+	}
+	const before = sessions.record?.agents.find(({ name }) => name === known.name);
+	const roles = await instantiationService.invokeFunction(rolesToChoose);
+	const answer = await instantiationService.invokeFunction(askHowToStart, {
+		host: before?.host,
+		folder: before?.folder,
+		isolated: before?.isolated,
+		tasksFrom: before?.tasksFrom,
+		...known,
+		others: (sessions.record?.agents ?? []).filter(({ name, work }) => work && name !== known.name).map(({ work }) => work!),
+		goal: goals.goal,
+		work: known.name ? goals.workOf(known.name) : undefined,
+		roles,
+		agents: model.state.agents,
+		allAgents: model.allAgents,
+		folders: await Promise.all(folders.map(async folder => ({ folder, project: await projectOf(fileService, folder.uri) }))),
+	});
+	if (!answer) {
+		return;
+	}
+	const agent = { isolated: answer.isolated, name: answer.name, host: answer.host, tasksFrom: answer.tasksFrom, folder: answer.folder.uri.toString() };
+	await sessions.ready;
+	const session = sessions.id;
+	const checkout = await checkoutFor(agent, session, createCheckout(agent, sessions.record?.agents ?? []), engine, trust);
+	if (session !== sessions.id) { throw new Error('Session changed. Start the agent again.'); }
+	// Before it runs, so that the session is there when the engine names it as running.
+	await sessions.remember(agent);
+	await goals.set(agent.name, answer.goal, answer.work);
+	await openTerminal(agent, sessions, terminalService, editorGroupsService, model.allAgents.some(agent => terminalOf(agent, terminalService)), checkout);
+}
+
+/** The + dialog supplies the name only when submitted. Removed agents keep their checkout. */
+export function createCheckout(agent: IKnownAgent, known: readonly IKnownAgent[]): boolean {
+	const previous = known.find(a => a.name === agent.name);
+	if (!previous?.isolated) {
+		return true;
+	}
+	if (!agent.isolated || agent.folder !== previous.folder) {
+		throw new Error(localize('checkout.resume', "Use Codex with a separate Git worktree in the original project to resume this agent, or choose a new name."));
+	}
+	return false;
+}
+
+async function checkoutFor(agent: IKnownAgent, session: string, create: boolean, engine: IElasticMessageService, trust: IWorkspaceTrustManagementService): Promise<string | undefined> {
+	if (!agent.isolated) { return undefined; }
+	if (!trust.isWorkspaceTrusted()) { throw new Error('An isolated checkout requires a trusted workspace.'); }
+	return engine.agentWorktree(URI.parse(agent.folder).fsPath, session, agent.name, create);
+}
+
+async function openTerminal(agent: IKnownAgent, sessions: IAgentSessions, terminalService: ITerminalService, editorGroupsService: IEditorGroupsService, others: boolean, checkout?: string): Promise<void> {
+	const { mainPart } = editorGroupsService;
+	const beside = others && mainPart.contentDimension.width / (mainPart.count + 1) >= LEAST_WIDTH;
+	const terminal = await terminalService.createTerminal({
+		config: {
+			name: displayName(agent.name),
+			icon: Codicon.hubot,
+			executable: engineProgram(),
+			args: startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout),
+			cwd: URI.parse(agent.folder),
+			waitOnExit: localize('ended', "This agent has ended. Press any key to close its terminal."),
+		},
+		location: { viewColumn: beside ? SIDE_GROUP : ACTIVE_GROUP },
+	});
+	await terminalService.focusInstance(terminal);
+}
+
+/** Starts the agents again that ran when the person last left the session that is continued. */
+export class ContinueAgents extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.elasticMessage.continueAgents';
+
+	constructor(
+		@IAgentSessions private readonly sessions: IAgentSessions,
+		@IAgentGoals private readonly goals: IAgentGoals,
+		@IElasticMessageService private readonly engine: IElasticMessageService,
+		@IWorkspaceTrustManagementService private readonly trust: IWorkspaceTrustManagementService,
+		@INotificationService private readonly notifications: INotificationService,
+		@ITerminalService private readonly terminalService: ITerminalService,
+		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService,
+		@ILogService private readonly logService: ILogService,
+		@ILifecycleService lifecycleService: ILifecycleService,
+	) {
+		super();
+		this._register(sessions.onDidChange(() => this.start()));
+		if (lifecycleService.startupKind !== StartupKind.ReloadedWindow) {
+			this.closeEmptyPlaces();
+		}
+		this.start();
+	}
+
+	/** The places of the terminals that this window had when it was closed. A terminal's place is also locked. */
+	private closeEmptyPlaces(): void {
+		const { mainPart } = this.editorGroupsService;
+		for (const group of [...mainPart.groups]) {
+			if (group.isEmpty) {
+				group.lock(false);
+				if (mainPart.count > 1) {
+					mainPart.removeGroup(group);
+				}
+			}
+		}
+	}
+
+	private async start(): Promise<void> {
+		try {
+			await this.sessions.ready;
+			await this.terminalService.whenConnected;
+			for (const [i, agent] of this.sessions.takeInterrupted().entries()) {
+				try {
+					const session = this.sessions.id;
+					const checkout = await checkoutFor(agent, session, false, this.engine, this.trust);
+					if (this.sessions.id !== session) { return; }
+					await this.goals.prepare(agent.name);
+					await openTerminal(agent, this.sessions, this.terminalService, this.editorGroupsService, i > 0, checkout);
+				} catch (error) {
+					this.notifications.error(error);
+				}
+			}
+		} catch (error) {
+			this.logService.error('[elasticMessage]', error);
+		}
+	}
+}
+
+export class StartAgentAction extends Action2 {
+	constructor() {
+		super({
+			id: START_AGENT,
+			title: localize2('startAgent', "Start Agent..."),
+			category: localize2('agents', "Agents"),
+			icon: Codicon.add,
+			f1: true,
+			menu: { id: MenuId.ViewContainerTitle, group: 'navigation', when: ContextKeyExpr.equals('viewContainer', AGENTS_CONTAINER) },
+		});
+	}
+
+	run(accessor: ServicesAccessor, host?: unknown): Promise<void> {
+		return startAgent(accessor, typeof host === 'string' ? { host } : {});
+	}
+}
+
+/**
+ * In a window too narrow for terminals side by side, the editor area shows the active one alone, by Code - OSS's own
+ * maximizing of a group. Choosing an agent in the sidebar shows that one. With room again, all are back in their places.
+ */
+export class OneTerminalWhenNarrow extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.elasticMessage.oneTerminalWhenNarrow';
+
+	private readonly soon = this._register(new RunOnceScheduler(() => this.arrange(), 100));
+	private narrow = false;
+	private showingPage = false;
+	private maximizedForPage = false;
+	private width = 0;
+	private columns = 1;
+
+	constructor(
+		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService,
+		@IStorageService private readonly storageService: IStorageService,
+		@IEditorService editors: IEditorService,
+	) {
+		super();
+		const { mainPart } = editorGroupsService;
+		this.narrow = this.storageService.getBoolean(OneTerminalWhenNarrow.ID, StorageScope.WORKSPACE, false);
+		this._register(editors.onDidActiveEditorChange(() => this.soon.schedule(0)));
+		this._register(mainPart.onDidLayout(() => this.soon.schedule()));
+		this._register(mainPart.onDidChangeActiveGroup(() => this.narrow && !mainPart.hasMaximizedGroup() && mainPart.toggleMaximizeGroup()));
+		this.columns = mainPart.count;
+		this.soon.schedule();
+	}
+
+	private arrange(): void {
+		const { mainPart } = this.editorGroupsService;
+		// A page temporarily owns the whole editor area. Leave user maximization alone.
+		const page = mainPart.activeGroup.activeEditor?.resource?.scheme === 'sona';
+		if (page && mainPart.count > 1) {
+			// A narrow layout may already be maximized when we enter the page.
+			this.showingPage = true;
+			if (!mainPart.hasMaximizedGroup()) {
+				this.maximizedForPage = true;
+				mainPart.toggleMaximizeGroup();
+			}
+			return;
+		}
+		if (this.showingPage) {
+			this.showingPage = false;
+			if (this.maximizedForPage && !this.narrow && mainPart.hasMaximizedGroup()) { mainPart.toggleMaximizeGroup(); }
+			this.maximizedForPage = false;
+			for (const group of mainPart.groups) {
+				if (group !== mainPart.activeGroup && group.activeEditor?.resource?.scheme === 'sona') {
+					const previous = group.getEditors(EditorsOrder.MOST_RECENTLY_ACTIVE).find(editor => editor.resource?.scheme !== 'sona');
+					if (previous) {
+						void group.openEditor(previous, { preserveFocus: true, activation: EditorActivation.PRESERVE });
+					}
+				}
+			}
+		}
+		const width = mainPart.contentDimension.width;
+		// Only a change of the room rearranges anything: what the person arranges in between stays.
+		if (width === this.width || !width) {
+			return;
+		}
+		this.width = width;
+		const widths = () => mainPart.groups.map(group => mainPart.getSize(group).width);
+		if (!mainPart.hasMaximizedGroup()) {
+			// Groups above each other share the same width: together they are as wide as the area once for each row.
+			const rows = Math.max(1, Math.round(widths().reduce((sum, width) => sum + width, 0) / width));
+			this.columns = Math.ceil(mainPart.count / rows);
+		}
+		const terminals = mainPart.groups.every(group => group.getEditors(EditorsOrder.SEQUENTIAL).some(editor => editor instanceof TerminalEditorInput));
+		const narrow = mainPart.count > 1 && this.columns > 1 && terminals && width / this.columns < UNREADABLE_WIDTH;
+		if (narrow !== this.narrow) {
+			this.narrow = narrow;
+			this.storageService.store(OneTerminalWhenNarrow.ID, narrow, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			if (narrow !== mainPart.hasMaximizedGroup()) {
+				mainPart.toggleMaximizeGroup();
+			}
+		}
+		// The workbench takes what is missing from the last group alone. There is enough for all of them.
+		if (terminals && this.columns > 1 && !narrow && !mainPart.hasMaximizedGroup() && widths().some(width => width < UNREADABLE_WIDTH)) {
+			mainPart.arrangeGroups(GroupsArrangement.EVEN);
+		}
+	}
+}
+
+/** Agents in this window's terminals end with it. That costs nothing while they rest, and a piece of work while they do not. */
+export class AskBeforeAgentsStop extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.elasticMessage.askBeforeAgentsStop';
+
+	constructor(
+		@ILifecycleService lifecycleService: ILifecycleService,
+		@IElasticMessageModel model: IElasticMessageModel,
+		@ITerminalService terminalService: ITerminalService,
+		@IDialogService dialogService: IDialogService,
+	) {
+		super();
+		this._register(lifecycleService.onBeforeShutdown(event => {
+			const busy = model.allAgents.filter(agent => (agent.state === 'working' || agent.state === 'blocked') && terminalOf(agent, terminalService)).map(agent => displayName(agent.name));
+			if (busy.length && event.reason !== ShutdownReason.RELOAD) {
+				event.veto(dialogService.confirm({
+					type: 'warning',
+					message: busy.length === 1 ? localize('busy.one', "{0} is still working.", busy[0]) : localize('busy.many', "{0} agents are still working: {1}.", busy.length, busy.join(', ')),
+					detail: localize('busy.detail', "Their current step is interrupted. Their conversations are kept: Continue Session goes on with them. A task they had begun then waits for you under Needs You."),
+					primaryButton: event.reason === ShutdownReason.QUIT ? localize('busy.quit', "Interrupt & Quit") : localize('busy.close', "Interrupt & Close"),
+				}).then(answer => !answer.confirmed), 'veto.elasticMessage');
+			}
+		}));
+	}
+}

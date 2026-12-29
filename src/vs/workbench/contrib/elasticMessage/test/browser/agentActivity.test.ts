@@ -1,0 +1,133 @@
+/*---------------------------------------------------------------------------------------------
+ *  Part of Sona. This file does not come from Code - OSS.
+ *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as assert from 'assert';
+import * as sinon from 'sinon';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { mock } from '../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { FileType } from '../../../../../platform/files/common/files.js';
+import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
+import { AgentActivity, ISpan, note, readSpans, segmentsOf, sinceWhen, totalOf, writeSpans } from '../../browser/agentActivity.js';
+import { IAgentSessions } from '../../browser/agentSessions.js';
+import { IElasticMessageModel } from '../../browser/elasticMessageModel.js';
+
+suite('Agent activity', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const MIN = 60_000;
+	const file = URI.file('/s/aaaa/activity.jsonl');
+
+	test('what was seen is put together, and what nobody saw stays empty', () => {
+		const spans: ISpan[] = [];
+		note(spans, 0, { a: 'idle' });
+		note(spans, MIN, { a: 'working' });
+		note(spans, 2 * MIN, { a: 'working', b: 'idle' });
+		note(spans, 3 * MIN, { a: 'working', b: 'idle' });
+		note(spans, 60 * MIN, { a: 'working', b: 'idle' }); // the computer slept
+		note(spans, 61 * MIN, { b: 'idle' });
+		assert.deepStrictEqual(segmentsOf(spans, 'a', 0, 100 * MIN), [{ state: 'idle', from: 0, to: MIN }, { state: 'working', from: MIN, to: 3 * MIN }, { state: 'working', from: 60 * MIN, to: 61 * MIN }]);
+		assert.deepStrictEqual(segmentsOf(spans, 'a', 2 * MIN, 60.5 * MIN).map(({ from, to }) => [from, to]), [[2 * MIN, 3 * MIN], [60 * MIN, 60.5 * MIN]], 'only the time that is asked for');
+		assert.strictEqual(totalOf(segmentsOf(spans, 'a', 0, 100 * MIN), 'working'), 3 * MIN);
+	});
+
+	test('says since when, and whether the change was seen', () => {
+		const spans: ISpan[] = [];
+		note(spans, 0, { a: 'idle', b: 'idle' });
+		note(spans, MIN, { a: 'working', b: 'idle' });
+		note(spans, 2 * MIN, { a: 'working', b: 'working' });
+		assert.deepStrictEqual([sinceWhen(spans, 'a'), sinceWhen(spans, 'b'), sinceWhen(spans, 'c')], [{ at: MIN, exact: true }, { at: 2 * MIN, exact: true }, undefined]);
+		note(spans, 90 * MIN, { a: 'working', b: 'working' });
+		assert.deepStrictEqual(sinceWhen(spans, 'a'), { at: 90 * MIN, exact: false });
+	});
+
+	test('a line that was cut off costs only itself, and a clock that was set back nothing', () => {
+		const spans = readSpans('{"at":0,"states":{"a":"idle"}}\n{"at":60000}\n{"at":90000,"sta\n\n{"at":100000,"states":{"a":"working"}}\nnull\n7\n{"at":5}\n{"at":120000}\n', 0);
+		assert.deepStrictEqual(spans, [{ from: 0, to: 100_000, states: { a: 'idle' } }, { from: 100_000, to: 120_000, states: { a: 'working' } }]);
+	});
+
+	test('what is written shorter says the same', () => {
+		const spans: ISpan[] = [{ from: 0, to: 10 * MIN, states: { a: 'working' } }, { from: 10 * MIN, to: 400 * MIN, states: { a: 'idle' } }, { from: 900 * MIN, to: 901 * MIN, states: { a: 'idle' } }];
+		assert.deepStrictEqual(readSpans(writeSpans(spans), 0), spans);
+		assert.deepStrictEqual([segmentsOf(spans, 'constructor', 0, 1e9), sinceWhen(spans, 'constructor')], [[], undefined]);
+	});
+
+	test('is not written shorter through a link', async () => {
+		const files = store.add(new FileService(new NullLogService()));
+		const provider = store.add(new class extends InMemoryFileSystemProvider {
+			override async stat(at: URI) { return at.path.endsWith('.tmp') ? { type: FileType.SymbolicLink | FileType.File, ctime: 0, mtime: 0, size: 0 } : super.stat(at); }
+		});
+		store.add(files.registerProvider(Schemas.file, provider));
+		const old = '{"at":0,"states":{"a":"idle"}}\n';
+		await files.writeFile(file, VSBuffer.fromString(old));
+		const activity = store.add(new AgentActivity(new class extends mock<IAgentSessions>() {
+			override readonly onDidChange = Event.None;
+			override readonly ready = Promise.resolve();
+			override readonly home = URI.file('/s/aaaa');
+		}, new class extends mock<IElasticMessageModel>() {
+			override readonly onDidChange = Event.None;
+			override get state() { return { connected: false, agents: [], requests: [] }; }
+		}, files, new NullLogService(), new class extends mock<ILifecycleService>() { override readonly onWillShutdown = Event.None; }));
+		await Event.toPromise(activity.onDidLoad);
+		assert.strictEqual((await files.readFile(file)).value.toString(), old);
+	});
+
+	test('writes changes and a beat, reads them again, and forgets after two weeks', async () => {
+		const clock = sinon.useFakeTimers({ now: 1e12, toFake: ['Date', 'setInterval', 'clearInterval'] });
+		try {
+			const files = store.add(new FileService(new NullLogService()));
+			store.add(files.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
+			let states: Record<string, string> = {};
+			const settle = async () => { for (let i = 0; i < 30; i++) { await new Promise(resolve => setImmediate(resolve)); } };
+			const lines = async () => (await files.readFile(file)).value.toString().split('\n').filter(line => line);
+			const open = async () => {
+				const changed = store.add(new Emitter<void>());
+				const activity = store.add(new AgentActivity(new class extends mock<IAgentSessions>() {
+					override readonly onDidChange = Event.None;
+					override readonly ready = Promise.resolve();
+					override readonly home = URI.file('/s/aaaa');
+				}, new class extends mock<IElasticMessageModel>() {
+					override readonly onDidChange = changed.event;
+					override get state() { return { connected: true, agents: [], requests: [] }; }
+					override get allAgents() { return Object.entries(states).map(([name, state]) => ({ name, state, host: 'claude', project: '/' })); }
+				}, files, new NullLogService(), new class extends mock<ILifecycleService>() { override readonly onWillShutdown = Event.None; }));
+				await settle();
+				return { activity, is: async (now: Record<string, string>) => { states = now; changed.fire(); await settle(); } };
+			};
+			const first = await open();
+			clock.tick(5 * MIN);
+			await settle();
+			assert.strictEqual(await files.exists(file), false, 'without agents nothing is written');
+			await first.is({ a: 'working', b: 'gone' });
+			await first.is({ a: 'working', b: 'gone' });
+			clock.tick(10 * MIN);
+			await first.is({ a: 'idle' });
+			assert.deepStrictEqual((await lines()).filter(line => line.includes('states')).map(line => JSON.parse(line).states), [{ a: 'working' }, { a: 'idle' }]);
+			assert.ok((await lines()).length <= 13, 'a beat a minute');
+			await first.is({});
+			first.activity.dispose();
+
+			clock.tick(60 * MIN);
+			states = { a: 'idle' };
+			const second = await open();
+			assert.deepStrictEqual(segmentsOf(second.activity.spans, 'a', 0, Infinity).map(({ state, from, to }) => [state, to - from]).slice(0, 1), [['working', 10 * MIN]]);
+			second.activity.dispose();
+			clock.tick(15 * 24 * 60 * MIN);
+			const third = await open();
+			assert.strictEqual(third.activity.spans.length, 1);
+			assert.ok((await lines()).length <= 2, 'the file is made short again');
+			third.activity.dispose();
+			await files.writeFile(file, VSBuffer.fromString(''));
+		} finally {
+			clock.restore();
+		}
+	});
+});

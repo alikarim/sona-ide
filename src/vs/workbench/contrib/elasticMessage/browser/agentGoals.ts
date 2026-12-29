@@ -1,0 +1,310 @@
+/*---------------------------------------------------------------------------------------------
+ *  Part of Sona. This file does not come from Code - OSS.
+ *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
+ *--------------------------------------------------------------------------------------------*/
+
+import { RunOnceScheduler, SequencerByKey, timeout } from '../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
+import { joinPath } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { IEmRequest } from '../../../../platform/elasticMessage/common/elasticMessage.js';
+import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
+import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { IAgentSessions, IAgentWork, refuseLinks, writeSessionFile } from './agentSessions.js';
+import { matchesTask } from './plan.js';
+import { IElasticMessageModel } from './elasticMessageModel.js';
+
+export const IAgentGoals = createDecorator<IAgentGoals>('sonaGoals');
+
+/**
+ * What the agents of this session are there for. Only the person sets it. Each agent is told its own part, in a file that
+ * the engine shows it (`em run --brief`): no message between agents can carry it, and nothing is typed into a terminal.
+ */
+export interface IAgentGoals {
+	readonly _serviceBrand: undefined;
+	readonly onDidChange: Event<void>;
+	/** What this session is to achieve. */
+	readonly goal: string;
+	workOf(agent: string): IAgentWork | undefined;
+	/** The agent rests although its objective is open, and nothing that Sona knows of explains it. */
+	hasStopped(agent: string): boolean;
+	setSessionGoal(goal: string): Promise<void>;
+	set(agent: string, goal: string, work: IAgentWork): Promise<void>;
+	setReached(agent: string, reached: boolean): Promise<void>;
+	/** Wakes an agent that rests, with one short text. It costs a turn. */
+	remind(agent: string, feedback?: string): Promise<void>;
+	/** Rewrite the current assignment without cancelling pending feedback. */
+	refreshBrief(agent: string): Promise<void>;
+	/** Before the agent starts, so that it knows what for. */
+	prepare(agent: string): Promise<void>;
+}
+
+/** Agents rest for a moment between steps. */
+const RESTS = 90_000;
+const LOOK_EVERY = 5000;
+/** By then the engine has given it, or it cannot. Later it would come at the wrong time. */
+const TAKEN_WITHIN = 10_000;
+
+/** The engine leaves out what is beyond. */
+export const LONGEST_BRIEF = 3000;
+
+const REMINDER = 'You are resting, and your objective is still open. If something is left to do, go on with it. If the objective is reached, or you need something from me, say so in one or two sentences and stop.';
+
+/** From the top down: the session, the role, the objective. It is part of every turn, so it is short. */
+export function briefOf(goal: string, work: IAgentWork | undefined): string {
+	const { role, instructions, objective, doneWhen, reached } = work ?? {};
+	const lines = [
+		goal && `What we want to achieve together: ${goal}`,
+		role && `Your role: ${role}`,
+		role && instructions,
+		objective && !reached && `Your objective now: ${objective}`,
+		objective && !reached && doneWhen && `It is reached when: ${doneWhen}`,
+		objective && !reached && 'Before you begin something new, check that it serves this objective. If it is reached, or you cannot go on, say so plainly and stop. Do not look for other work.',
+		objective && reached && 'Your last objective is reached. Wait for the next one.',
+	].filter(Boolean);
+	return lines.length ? lines.join('\n') + '\n' : '';
+}
+
+/** Something else explains why the agent rests: it waits for an answer, it owes one and the engine reminds it, or the person has to decide. */
+export function isExplained(agent: string, requests: readonly IEmRequest[]): boolean {
+	return requests.some(request => request.from === agent || request.to === agent);
+}
+
+interface IRest {
+	/** Since then it rests without an explanation. Not there while it does not. */
+	since: number | undefined;
+	/** It has worked since this window knows it. One that has just started waits for its first words. */
+	worked: boolean;
+	stopped: boolean;
+}
+
+export class AgentGoals extends Disposable implements IAgentGoals {
+
+	declare readonly _serviceBrand: undefined;
+
+	private readonly _onDidChange = this._register(new Emitter<void>());
+	readonly onDidChange = this._onDidChange.event;
+	private readonly rests = new Map<string, IRest>();
+	private readonly writes = new SequencerByKey<string>();
+	private readonly pending = new Map<string, { feedback: boolean; goal: string }>();
+	private readonly soon = this._register(new RunOnceScheduler(() => this.look(), LOOK_EVERY));
+
+	constructor(
+		@IAgentSessions private readonly sessions: IAgentSessions,
+		@IElasticMessageModel private readonly model: IElasticMessageModel,
+		@IFileService private readonly fileService: IFileService,
+		@ILogService private readonly logService: ILogService,
+	) {
+		super();
+		this._register(sessions.onDidChange(() => { this.rests.clear(); this._onDidChange.fire(); }));
+		this._register(sessions.onDidChangePlan(() => {
+			for (const { name, work } of sessions.record?.agents ?? []) {
+				if (work?.planTask || work?.reviewRound) {
+					this.updateBrief(name, false).catch(error => this.logService.error('[elasticMessage]', error));
+				}
+			}
+		}));
+		this._register(model.onDidChange(() => this.look()));
+		this.look();
+	}
+
+	get goal(): string { return this.sessions.record?.goal ?? ''; }
+
+	workOf(agent: string): IAgentWork | undefined {
+		return this.sessions.record?.agents.find(({ name }) => name === agent)?.work;
+	}
+
+	hasStopped(agent: string): boolean {
+		return !!this.rests.get(agent)?.stopped;
+	}
+
+	async setSessionGoal(goal: string): Promise<void> {
+		const agents = this.sessions.record?.agents ?? [];
+		if (briefOf(goal, undefined).length > LONGEST_BRIEF || agents.some(a => briefOf(goal, a.work && { ...a.work, reached: false }).length > LONGEST_BRIEF)) {
+			throw new Error('The session goal makes a brief too long.');
+		}
+		const changed = goal !== this.goal;
+		await this.sessions.setGoal(goal);
+		// A failed write can leave only some agents up to date. Repeating Save refreshes every brief.
+		await Promise.all(agents.map(a => this.updateBrief(a.name, changed)));
+		this._onDidChange.fire();
+	}
+
+	async set(agent: string, goal: string, work: IAgentWork): Promise<void> {
+		const others = goal !== this.goal;
+		const before = this.workOf(agent);
+		const same = before && before.objective === work.objective && before.doneWhen === work.doneWhen && (!work.planTask || work.planTask === before.planTask);
+		// What was reached, and that it was reminded, belongs to the objective before.
+		await this.sessions.setWork(agent, { ...work, planTask: work.planTask ?? (same ? before.planTask : undefined), reviewRound: work.reviewRound ?? (same ? before.reviewRound : undefined), reached: same && before.reached, reminded: same && !others && before.reminded }, goal);
+		if (!same || others) {
+			this.rests.delete(agent);
+		}
+		// A previous fan-out may have saved the goal but missed other recipients.
+		// Refresh their briefs on retry without withdrawing unrelated feedback.
+		await Promise.all((this.sessions.record?.agents ?? []).map(({ name }) => this.updateBrief(name, others || (name === agent && !same))));
+		this.look();
+		this._onDidChange.fire();
+	}
+
+	async setReached(agent: string, reached: boolean): Promise<void> {
+		const work = this.workOf(agent);
+		if (work) {
+			await this.sessions.setWork(agent, { ...work, reached, reminded: false }, undefined, work);
+			this.rests.delete(agent);
+			await this.prepare(agent);
+			this.look();
+			this._onDidChange.fire();
+		}
+	}
+
+	private outdated(name: string, work: IAgentWork): boolean {
+		const plan = this.sessions.record?.plan;
+		if (work.reviewRound) {
+			return !plan?.tasks.some(t => !t.done && t.mr?.round?.id === work.reviewRound && t.mr?.reviewers.includes(name));
+		}
+		if (!work.planTask || work.reached) { return false; }
+		const task = plan?.tasks.find(t => t.id === work.planTask);
+		return !task || task.done || task.owner !== name || !matchesTask(task, work, plan);
+	}
+
+	async remind(agent: string, feedback?: string): Promise<void> {
+		const work = this.workOf(agent);
+		if (!work?.objective || work.reached || this.outdated(agent, work)) {
+			return;
+		}
+		const home = this.sessions.home;
+		const key = joinPath(home, 'briefs', agent).toString();
+		const token = { feedback: !!feedback?.trim(), goal: this.goal };
+		const current = () => token.goal === this.goal && this.workOf(agent) === work && !this.outdated(agent, work);
+		const stale = () => {
+			if (token.feedback) {
+				throw new Error('The assignment changed. Review your feedback before sending again.');
+			}
+		};
+		await this.writes.queue(key, async () => {
+			if (!current()) { return stale(); }
+			// Only an ordinary wake can be replaced. The engine deletes the file on pickup.
+			const previous = this.pending.get(key);
+			const destination = joinPath(home, 'briefs', agent + '.now');
+			if ((!previous || previous.feedback) && await this.fileService.exists(destination)) {
+				throw new Error('The previous message is still waiting. Your draft is here. Send it again after the agent takes the first message.');
+			}
+			// Stage outside the session queue. Only the final rename is visible to EM.
+			const name = '.' + generateUuid() + '.pending';
+			const staged = joinPath(home, 'briefs', name);
+			await this.write(home, name, feedback?.trim() || REMINDER);
+			let published = false;
+			try {
+				published = await this.sessions.publishReminder(agent, work, current, async () => {
+					await refuseLinks(this.fileService, home, 'briefs', agent + '.now');
+					await this.fileService.move(staged, destination, !!previous && !previous.feedback);
+				});
+				if (!published) { return stale(); }
+			} finally {
+				if (!published) {
+					await this.fileService.del(staged).catch(error => this.logService.error('[elasticMessage]', error));
+				}
+			}
+			this.pending.set(key, token);
+			this.expire(home, agent, key, token).catch(error => this.logService.error('[elasticMessage]', error));
+		});
+	}
+
+	private async expire(home: URI, agent: string, key: string, token: { feedback: boolean }): Promise<void> {
+		await timeout(TAKEN_WITHIN);
+		await this.writes.queue(key, async () => {
+			if (this.pending.get(key) === token && await this.withdraw(home, agent, key)) {
+				this.logService.warn('[elasticMessage]', `${agent} did not take its reminder.`);
+			}
+		});
+	}
+
+	refreshBrief(agent: string): Promise<void> {
+		return this.updateBrief(agent, false);
+	}
+
+	prepare(agent: string): Promise<void> {
+		return this.updateBrief(agent, true);
+	}
+
+	private updateBrief(agent: string, withdraw: boolean): Promise<void> {
+		const home = this.sessions.home;
+		const key = joinPath(home, 'briefs', agent).toString();
+		const work = this.workOf(agent);
+		const stale = work && this.outdated(agent, work);
+		const task = work?.planTask ? this.sessions.record?.plan?.tasks.find(t => t.id === work.planTask) : undefined;
+		const round = task?.mr?.round;
+		const brief = briefOf(this.goal, work);
+		const context = round && !work?.reached ? 'Sona review already open for ' + round.candidate + '. Do not resubmit or merge. Report blockers to the owner.\n' : '';
+		const text = stale ? 'Stop this assignment. The plan or review changed. Wait for a new assignment. Do not send a vote.\n' : context.length + brief.length <= LONGEST_BRIEF ? context + brief : brief;
+		return this.writes.queue(key, async () => {
+			const pending = this.pending.get(key);
+			if (withdraw || stale || (pending && pending.goal !== this.goal)) {
+				await this.withdraw(home, agent, key);
+			}
+			await this.write(home, agent, text);
+		});
+	}
+
+	private async withdraw(home: URI, agent: string, key: string): Promise<boolean> {
+		const name = agent + '.now';
+		await refuseLinks(this.fileService, home, 'briefs', name);
+		let removed = false;
+		try {
+			await this.fileService.del(joinPath(home, 'briefs', name));
+			removed = true;
+		} catch (error) {
+			// The engine may already have taken the reminder.
+			if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+				throw error;
+			}
+		}
+		this.pending.delete(key);
+		return removed;
+	}
+
+	private async write(home: URI, name: string, text: string): Promise<void> {
+		await writeSessionFile(this.fileService, home, ['briefs', name], text);
+	}
+
+	private look(): void {
+		if (!this.model.state.connected) {
+			return;
+		}
+		const now = Date.now();
+		let changed = false;
+		let later = false;
+		for (const { name, state } of this.model.state.agents) {
+			const rest: IRest = this.rests.get(name) ?? { since: undefined, worked: false, stopped: false };
+			this.rests.set(name, rest);
+			rest.worked = state !== 'gone' && (rest.worked || state === 'working');
+			const work = this.workOf(name);
+			const open = state === 'idle' && !!work?.objective && !work.reached && !this.outdated(name, work) && !isExplained(name, this.model.state.requests);
+			rest.since = open ? rest.since ?? now : undefined;
+			const stopped = rest.since !== undefined && now - rest.since >= RESTS;
+			later = later || open && !stopped;
+			if (stopped !== rest.stopped) {
+				rest.stopped = stopped;
+				changed = true;
+				if (stopped && work?.remind && !work.reminded && rest.worked) {
+					this.remind(name).catch(error => {
+						this.logService.error('[elasticMessage]', error);
+						if (this.rests.get(name) === rest && this.workOf(name) === work && !this.pending.has(joinPath(this.sessions.home, 'briefs', name).toString())) {
+							rest.since = undefined;
+							this.look();
+						}
+					});
+				}
+			}
+		}
+		if (later) {
+			this.soon.schedule();
+		}
+		if (changed) {
+			this._onDidChange.fire();
+		}
+	}
+}

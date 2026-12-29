@@ -1,0 +1,33 @@
+/*---------------------------------------------------------------------------------------------
+ *  Part of Sona. This file does not come from Code - OSS.
+ *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
+ *--------------------------------------------------------------------------------------------*/
+
+import { IAgentGoals } from './agentGoals.js';
+import { IElasticMessageModel } from './elasticMessageModel.js';
+
+/** Shared by Monitor and its badge. A new request normally takes only seconds. */
+export function worthALook(model: IElasticMessageModel, goals: IAgentGoals, now: number) {
+	const { agents } = model.state;
+	const blocked = agents.filter(agent => agent.state === 'blocked');
+	const stopped = agents.filter(agent => goals.hasStopped(agent.name));
+	const delayed = model.open.flatMap(request => {
+		const gone = agents.some(agent => agent.name === request.to && agent.state === 'gone');
+		const asked = (request.history.at(0)?.at ?? now / 1000) * 1000;
+		return gone || request.state === 'open' && now - asked >= 10 * 60_000 ? [{ request, gone, asked }] : [];
+	});
+	const decisions = model.needsYou;
+	return { blocked, stopped, delayed, decisions, total: blocked.length + stopped.length + delayed.length + decisions.length };
+}
+
+export function navigationCounts(model: IElasticMessageModel, goals: IAgentGoals, now: number) {
+	if (!model.state.connected) {
+		return { tasks: 0, monitor: 0, decisions: 0 };
+	}
+	const attention = worthALook(model, goals, now);
+	return {
+		tasks: model.state.requests.filter(request => request.kind === 'task').length,
+		monitor: attention.total,
+		decisions: attention.decisions.length,
+	};
+}

@@ -1,0 +1,66 @@
+/*---------------------------------------------------------------------------------------------
+ *  Part of Sona. This file does not come from Code - OSS.
+ *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as assert from 'assert';
+import { URI } from '../../../../../base/common/uri.js';
+import { mock } from '../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IEmAgent } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { freeName, nameFrom, nameProblem, projectOf } from '../../browser/agentNames.js';
+import { createCheckout, startArguments } from '../../browser/agentTerminals.js';
+
+suite('Agent terminals', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a submitted name resumes only its own isolated checkout', () => {
+		const a = { name: 'builder', folder: 'file:///repo', host: 'codex', tasksFrom: [], isolated: true };
+		assert.strictEqual(createCheckout(a, [a]), false);
+		assert.strictEqual(createCheckout(a, [{ ...a, name: 'other' }]), true);
+		assert.strictEqual(createCheckout(a, [{ ...a, isolated: false }]), true);
+		assert.throws(() => createCheckout({ ...a, folder: 'file:///other' }, [a]));
+		assert.throws(() => createCheckout({ ...a, isolated: false }, [a]));
+	});
+
+	const agent = (name: string, state = 'idle', project = '/work/shop'): IEmAgent => ({ name, host: 'claude', state, project });
+
+	test('starts an agent with a command that can be repeated', () => {
+		assert.deepStrictEqual(startArguments('/s/aaaa', 'claude', 'reviewer', []), ['--home', '/s/aaaa', 'run', 'claude', '--name', 'reviewer', '--brief', '/s/aaaa/briefs/reviewer', '--resume-or-new']);
+		assert.deepStrictEqual(startArguments('/s/aaaa', 'codex', 'tester', ['a', 'b']), ['--home', '/s/aaaa', 'run', 'codex', '--name', 'tester', '--brief', '/s/aaaa/briefs/tester', '--tasks-from', 'a,b', '--resume-or-new']);
+		assert.deepStrictEqual(startArguments('/s/aaaa', 'agy', 'agy-1', []), ['--home', '/s/aaaa', 'run', 'agy', '--name', 'agy-1', '--brief', '/s/aaaa/briefs/agy-1', '--resume-or-new']);
+		assert.deepStrictEqual(startArguments('/s/aaaa', 'pi', 'pi-1', ['agy-1']), ['--home', '/s/aaaa', 'run', 'pi', '--name', 'pi-1', '--brief', '/s/aaaa/briefs/pi-1', '--tasks-from', 'agy-1', '--resume-or-new']);
+	});
+
+	test('proposes names that nobody has, also not an agent that has ended', () => {
+		assert.deepStrictEqual([
+			freeName('claude', [agent('claude-1', 'gone'), agent('claude-2')]),
+			freeName('agy', [agent('agy-1')]),
+			freeName('pi', []),
+		], ['claude-3', 'agy-2', 'pi-1']);
+	});
+
+	test('takes only names that the engine takes and that are not running', () => {
+		const agents = [agent('reviewer'), agent('tester', 'gone')];
+		assert.deepStrictEqual(['a-1', 'tester'].map(name => nameProblem(name, agents)), [undefined, undefined]);
+		for (const name of ['', 'Reviewer', '1a', 'a b', '--help', 'user', 'broker', 'reviewer', 'a'.repeat(33)]) {
+			assert.ok(nameProblem(name, agents), name);
+		}
+	});
+
+	test('makes a name for the engine from what a person types', () => {
+		assert.deepStrictEqual(['Architect', 'Code Reviewer', '2 fast!', 'a'.repeat(40), '--help', '!'].map(nameFrom), ['architect', 'code-reviewer', 'fast', 'a'.repeat(32), 'help', '']);
+	});
+
+	test('knows the project of a folder as the engine does', async () => {
+		const git = new Set(['/work/shop/.git']);
+		const fileService = new class extends mock<IFileService>() {
+			override async realpath(folder: URI) { return folder.path === '/link' ? URI.file('/work/shop/app') : folder; }
+			override async exists(file: URI) { return git.has(file.path); }
+		};
+		assert.deepStrictEqual(await Promise.all(['/work/shop', '/work/shop/app', '/link', '/work/shop2', '/work'].map(folder => projectOf(fileService, URI.file(folder)))),
+			['/work/shop', '/work/shop', '/work/shop', '/work/shop2', '/work'].map(path => URI.file(path).fsPath));
+	});
+});

@@ -1,0 +1,86 @@
+/*---------------------------------------------------------------------------------------------
+ *  Part of Sona. This file does not come from Code - OSS.
+ *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
+ *--------------------------------------------------------------------------------------------*/
+
+import { execFile } from 'child_process';
+import { IEmCommand } from '../common/elasticMessage.js';
+
+/** Programs that only run another one. */
+const WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'env', 'nice', 'timeout', 'sandbox-exec']);
+
+interface IProcess {
+	readonly pid: number;
+	readonly parent: number;
+	readonly tty: string;
+	readonly ended: boolean;
+	readonly cpu: number;
+	readonly memory: number;
+	readonly seconds: number;
+	readonly program: string;
+}
+
+/** The arguments are not asked for: they may hold a password or a key. */
+export function listProcesses(): Promise<string> {
+	return new Promise((resolve, reject) => execFile('/bin/ps', ['-axo', 'pid=,ppid=,tty=,stat=,%cpu=,rss=,etime=,comm='],
+		{ env: { LC_ALL: 'C' }, timeout: 5000, maxBuffer: 8 * 1024 * 1024 }, (error, out) => error ? reject(error) : resolve(out)));
+}
+
+function parse(table: string): Map<number, IProcess> {
+	const all = new Map<number, IProcess>();
+	for (const line of table.split('\n')) {
+		const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+([\d.]+)\s+(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(.+?)\s*$/.exec(line);
+		if (match) {
+			const [, pid, parent, tty, stat, cpu, memory, days, hours, minutes, seconds, path] = match;
+			all.set(Number(pid), {
+				pid: Number(pid), parent: Number(parent), tty, ended: stat.startsWith('Z'), cpu: Number(cpu), memory: Number(memory) * 1024,
+				seconds: ((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 60 + Number(minutes)) * 60 + Number(seconds),
+				// A program can call itself what it likes, also something with arguments.
+				program: path.split(' -')[0].split('/').pop()!.slice(0, 40),
+			});
+		}
+	}
+	return all;
+}
+
+/**
+ * The commands that run below an agent's process. Claude Code and Codex cut a command off from their terminal, and their
+ * permanent helpers, such as MCP servers, keep it: that tells them apart. A command that has left its agent is not found.
+ */
+export function commandsOf(table: string, agent: number): IEmCommand[] {
+	const all = parse(table);
+	const root = all.get(agent);
+	if (!root) {
+		return [];
+	}
+	const children = new Map<number, IProcess[]>();
+	for (const process of all.values()) {
+		if (!process.ended && process.pid !== process.parent) {
+			children.set(process.parent, [...children.get(process.parent) ?? [], process]);
+		}
+	}
+	const below = (from: IProcess): IProcess[] => {
+		const found = [from];
+		for (const process of found) {
+			found.push(...children.get(process.pid) ?? []);
+		}
+		return found;
+	};
+	const commands: IEmCommand[] = [];
+	const look = (parent: IProcess) => {
+		for (const process of children.get(parent.pid) ?? []) {
+			if (process.tty === root.tty) {
+				look(process);
+				continue;
+			}
+			const tree = below(process);
+			const program = (tree.find(({ program }) => !WRAPPERS.has(program.replace(/^-/, ''))) ?? process).program;
+			if (program !== 'em') { // waits for messages
+				const sum = (of: (process: IProcess) => number) => tree.reduce((sum, process) => sum + of(process), 0);
+				commands.push({ pid: process.pid, program, seconds: process.seconds, cpu: sum(({ cpu }) => cpu), memory: sum(({ memory }) => memory) });
+			}
+		}
+	};
+	look(root);
+	return commands.sort((a, b) => b.seconds - a.seconds || a.pid - b.pid);
+}

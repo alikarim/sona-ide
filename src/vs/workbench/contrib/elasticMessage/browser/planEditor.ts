@@ -1,0 +1,538 @@
+/*---------------------------------------------------------------------------------------------
+ *  Part of Sona. This file does not come from Code - OSS.
+ *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
+ *--------------------------------------------------------------------------------------------*/
+
+import './media/elasticMessage.css';
+import { $, addDisposableListener, append, clearNode, Dimension } from '../../../../base/browser/dom.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
+import { localize2 } from '../../../../nls.js';
+import { Action2 } from '../../../../platform/actions/common/actions.js';
+import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
+import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { briefOf, IAgentGoals, LONGEST_BRIEF } from './agentGoals.js';
+import { IAgentSessions } from './agentSessions.js';
+import { displayName, IElasticMessageModel } from './elasticMessageModel.js';
+import { CandidateInput } from './designEditor.js';
+import { PageInput } from './pages.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { IElasticMessageService, IEmMessage } from '../../../../platform/elasticMessage/common/elasticMessage.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { linked, requirements } from './specs.js';
+import { consensus } from './reviews.js';
+import { criteria, matchesTask, sprintTasks, emptyPlan, IPlan, IPlanTask, layers, objective, situation } from './plan.js';
+
+export class PlanInput extends PageInput {
+	override get typeId(): string { return 'sona.input.plan'; }
+	override getName(): string { return 'Plan'; }
+	override getIcon(): ThemeIcon { return Codicon.typeHierarchy; }
+}
+
+export class PlanAction extends Action2 {
+	constructor() {
+		super({ id: 'elasticMessage.plan', title: localize2('plan', "Plan"), category: localize2('agents', "Agents"), f1: true });
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		await accessor.get(IEditorService).openEditor(new PlanInput(), { pinned: true, revealIfOpened: true });
+	}
+}
+
+export class PlanEditor extends EditorPane {
+	static readonly ID = 'sona.editor.plan';
+	private page!: HTMLElement;
+	private notice!: HTMLElement;
+	private content!: HTMLElement;
+	private readonly controls = this._register(new DisposableStore());
+	private view = 'Outline';
+	private editing = false;
+	private busy = false;
+	private ready = false;
+
+	constructor(
+		group: IEditorGroup,
+		@ITelemetryService telemetry: ITelemetryService,
+		@IThemeService theme: IThemeService,
+		@IStorageService storage: IStorageService,
+		@IEditorService private readonly editors: IEditorService,
+		@IAgentSessions private readonly sessions: IAgentSessions,
+		@IAgentGoals private readonly goals: IAgentGoals,
+		@IElasticMessageService private readonly service: IElasticMessageService,
+		@IWorkspaceContextService private readonly workspace: IWorkspaceContextService,
+		@IWorkspaceTrustManagementService private readonly trust: IWorkspaceTrustManagementService,
+		@IElasticMessageModel private readonly model: IElasticMessageModel,
+	) {
+		super(PlanEditor.ID, group, telemetry, theme, storage);
+		this._register(sessions.onDidChangePlan(() => this.refresh()));
+		this._register(model.onDidChange(() => this.refresh()));
+		this._register(goals.onDidChange(() => this.refresh()));
+		this._register(sessions.onDidChange(() => {
+			this.editing = false;
+			if (this.notice) { this.notice.textContent = ''; }
+			this.refresh();
+		}));
+	}
+
+	protected createEditor(parent: HTMLElement): void {
+		this.page = append(parent, $('.elastic-message-page.sona-plan', { tabindex: -1 }));
+		this.notice = append(this.page, $('.notice', { role: 'status' }));
+		this.content = append(this.page, $('div'));
+		this.sessions.ready.then(() => { this.ready = true; this.refresh(); }, error => this.notice.textContent = error.message);
+	}
+
+	layout(size: Dimension): void { this.page.style.height = size.height + 'px'; }
+	override focus(): void { super.focus(); this.page.focus(); }
+
+	private get plan(): IPlan { return this.sessions.record?.plan ?? emptyPlan; }
+
+	private button(parent: HTMLElement, label: string, click: () => void | Promise<void>, primary = false): HTMLButtonElement {
+		const button = append(parent, $<HTMLButtonElement>('button', { type: 'button' }, label));
+		button.classList.toggle('primary', primary);
+		this.controls.add(addDisposableListener(button, 'click', async () => {
+			if (this.busy) { return; }
+			const session = this.sessions.id;
+			this.busy = true;
+			this.notice.textContent = '';
+			this.content.inert = true;
+			try {
+				await click();
+			} catch (error) {
+				if (session === this.sessions.id) {
+					this.notice.textContent = error.message;
+					this.page.scrollTop = 0;
+				}
+			} finally {
+				this.busy = false;
+				this.content.inert = false;
+				this.refresh();
+				if (this.editing && !this.notice.textContent) {
+					this.content.querySelector<HTMLInputElement>('input')?.focus();
+				}
+			}
+		}));
+		return button;
+	}
+
+	private state(t: IPlanTask) {
+		return situation(this.plan, t, this.model.state, this.goals.workOf(t.owner));
+	}
+
+	private reset(): void {
+		this.controls.clear();
+		clearNode(this.content);
+	}
+
+	private refresh(): void {
+		if (!this.ready || this.busy || this.editing || this._store.isDisposed) { return; }
+		const focus = this.content.ownerDocument.activeElement;
+		const focusedTask = focus?.closest('article')?.dataset.task;
+		const top = this.page.scrollTop;
+		const left = this.content.querySelector('.lanes')?.scrollLeft ?? 0;
+		this.reset();
+		const { tasks } = this.plan;
+		const head = append(this.content, $('.line'));
+		append(head, $('h2', undefined, 'Plan'));
+		append(head, $('span.detail', undefined, `${tasks.filter(t => t.done).length} of ${tasks.length} verified`));
+		this.button(head, '+ Add task', () => this.edit(), true);
+		const goal = append(this.content, $('.line.goal'));
+		append(goal, $('strong', undefined, this.goals.goal || 'No session goal yet'));
+		this.button(goal, 'Edit goal', () => this.editGoal());
+		this.button(goal, 'Plan sprint', () => this.editSprint());
+		if (this.plan.sprintGoal) { append(this.content, $('p', undefined, 'Sprint · ' + this.plan.sprintGoal)); }
+		if (this.plan.definition) { append(this.content, $('p', undefined, 'Definition of Done · ' + this.plan.definition)); }
+		append(this.content, $('p.detail', undefined, 'You assign each objective and verify the result. Assigning updates the next turn without waking the agent.'));
+		if (!tasks.length) {
+			append(this.content, $('p.empty', undefined, 'Add the first task. You can choose an owner now or when an agent joins.'));
+			return;
+		}
+		const tabs = append(this.content, $('.line.tabs'));
+		for (const name of ['Outline', 'Sprint', 'Dependencies', 'Board', 'Merge Requests']) {
+			this.button(tabs, name, () => { this.view = name; }).setAttribute('aria-pressed', String(this.view === name));
+		}
+		const body = append(this.content, $('div'));
+		if (this.view === 'Sprint' || this.view === 'Merge Requests') {
+			const sprint = sprintTasks(this.plan);
+			const items = tasks.filter(t => this.view === 'Sprint' ? sprint.has(t.id) : !!t.mr);
+			append(body, $('p.detail', undefined, this.view === 'Sprint' ? 'Sprint backlog including prerequisites · ' + items.filter(t => t.done).length + ' / ' + items.length + ' complete' : 'Local reviews · all selected reviewers must agree. Git changes stay manual.'));
+			items.forEach(t => this.card(body, t));
+		} else if (this.view === 'Outline') {
+			tasks.forEach(t => this.card(body, t));
+		} else {
+			body.className = 'lanes';
+			const groups = this.view === 'Dependencies'
+				? layers(this.plan).map((items, i) => ({ name: i ? '→ Stage ' + (i + 1) : 'Stage 1', items }))
+				: ['Ready', 'Assigned', 'Waiting', 'Done'].map(name => ({ name, items: tasks.filter(t => this.state(t).status === name) }));
+			for (const { name, items } of groups) {
+				const lane = append(body, $('section'));
+				append(lane, $('h3', undefined, name + ' · ' + items.length));
+				items.forEach(t => this.card(lane, t));
+			}
+		}
+		this.page.scrollTop = top;
+		body.scrollLeft = left;
+		if (focusedTask && focus) {
+			const card = body.querySelector(`article[data-task="${Number(focusedTask)}"]`);
+			Array.from(card?.querySelectorAll('button') ?? []).find(b => b.textContent === focus.textContent)?.focus({ preventScroll: true });
+		}
+	}
+
+	private card(parent: HTMLElement, t: IPlanTask): void {
+		const { status, reason } = this.state(t);
+		const card = append(parent, $('article', { 'data-task': t.id, 'data-state': status }));
+		const head = append(card, $('.line'));
+		append(head, $('span.tag', undefined, 'T' + t.id));
+		append(head, $('strong', undefined, t.title));
+		append(head, $('span.status', undefined, status));
+		if (t.sprint) { append(head, $('span.tag', undefined, 'Sprint')); }
+		if (this.view === 'Outline' && this.plan.tasks[0] !== t) {
+			this.button(head, 'Move up', async () => {
+				const tasks = [...this.plan.tasks];
+				const i = tasks.indexOf(t);
+				if (i < 1) { return; }
+				[tasks[i], tasks[i - 1]] = [tasks[i - 1], tasks[i]];
+				await this.sessions.savePlan({ ...this.plan, tasks }, this.plan);
+			});
+		}
+		append(card, $('p', undefined, (t.owner ? displayName(t.owner) : 'Unassigned') + ' · ' + reason));
+		append(card, $('.detail', undefined, 'Verify — ' + t.doneWhen));
+		for (const ref of linked(this.plan, t)) {
+			append(card, $('.detail', undefined, ref.key + ' · ' + ref.item.rule + (ref.current ? '' : t.done ? ' · Older version, assess follow-up' : ' · Superseded, review and relink')));
+		}
+		if (t.needs.length) {
+			const deps = append(card, $('.line.deps', undefined, 'Requires'));
+			for (const id of t.needs) {
+				const dep = this.plan.tasks.find(task => task.id === id)!;
+				this.button(deps, (dep.done ? '✓ ' : '') + 'T' + id, () => {
+					this.content.querySelector<HTMLElement>(`[data-task="${id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+				}).title = dep.title;
+			}
+		}
+		const actions = append(card, $('.line.actions'));
+		if (t.mr) { this.review(card, t, status === 'Assigned'); }
+		if (status === 'Assigned') {
+			const complete = this.button(actions, 'Verify & complete', async () => {
+				if (!this.plan.tasks.includes(t) || this.state(t).status !== 'Assigned') { throw new Error('The objective has changed.'); }
+				const plan = this.plan;
+				const session = this.sessions.id;
+				if (t.mr) {
+					const build = await this.checkBuild(t);
+					if (!build.merged || !await this.confirmVotes(t, session) || build.candidate !== t.mr.round?.candidate || !this.accepted(t)) {
+						throw new Error('Verify unanimous review and fast-forward the target to the exact checked commit first.');
+					}
+				}
+				if (session !== this.sessions.id || this.plan !== plan || !matchesTask(t, this.goals.workOf(t.owner), plan)) {
+					throw new Error('The assignment changed. Review it again.');
+				}
+				await this.goals.setReached(t.owner, true);
+				if (session !== this.sessions.id || this.plan !== plan || this.state(t).status !== 'Assigned') { throw new Error('The plan changed. Review it again.'); }
+				await this.sessions.savePlan({ ...plan, tasks: plan.tasks.map(item => item === t ? { ...item, done: true } : item) }, plan);
+			}, true);
+			complete.disabled = !matchesTask(t, this.goals.workOf(t.owner), this.plan) || (!!t.mr && !this.accepted(t));
+			if (matchesTask(t, this.goals.workOf(t.owner), this.plan)) {
+				this.button(actions, 'Send feedback & resume', () => {
+					this.editing = true;
+					this.reset();
+					const input = this.field('Failure or new evidence for ' + displayName(t.owner), '');
+					input.maxLength = 1500;
+					this.button(this.content, 'Send & resume', async () => {
+						if (!input.value.trim() || !this.plan.tasks.includes(t) || !matchesTask(t, this.goals.workOf(t.owner), this.plan)) {
+							throw new Error('Enter feedback for the current assignment.');
+						}
+						await this.wake(t.owner, input.value.trim());
+						this.editing = false;
+					}, true);
+					this.button(this.content, 'Cancel', () => { this.editing = false; });
+				});
+			}
+			this.button(actions, 'Refresh brief', async () => {
+				const session = this.sessions.id;
+				await this.goals.refreshBrief(t.owner);
+				if (session === this.sessions.id) { await this.sessions.savePlan(this.plan, this.plan); }
+			});
+			this.button(actions, 'Withdraw objective', async () => {
+				const current = this.goals.workOf(t.owner);
+				if (!current || this.state(t).status !== 'Assigned') { return; }
+				const session = this.sessions.id;
+				await this.goals.set(t.owner, this.goals.goal, { roleId: current.roleId, role: current.role, instructions: current.instructions, objective: '', doneWhen: '', remind: false });
+				if (session === this.sessions.id) { await this.sessions.savePlan(this.plan, this.plan); }
+			}).title = 'Remove this objective from the next brief. Work already in progress can continue.';
+
+		} else if (!t.done) {
+			if (status === 'Ready') {
+				this.button(actions, 'Assign to ' + displayName(t.owner), () => this.assign(t), true);
+				this.button(actions, 'Assign & start', () => this.assign(t, true));
+			}
+			this.button(actions, 'Edit', () => this.edit(t));
+		}
+	}
+
+	private async assign(t: IPlanTask, start = false): Promise<void> {
+		if (!this.plan.tasks.includes(t) || this.state(t).status !== 'Ready' || !this.sessions.record?.agents.some(a => a.name === t.owner)) {
+			throw new Error('Review the owner and prerequisites before assigning.');
+		}
+		const current = this.goals.workOf(t.owner);
+		const work = { planTask: t.id, roleId: current?.roleId, role: current?.role ?? '', instructions: current?.instructions, objective: objective(t), doneWhen: criteria(this.plan, t), remind: false };
+		if (briefOf(this.goals.goal, work).length > LONGEST_BRIEF) {
+			throw new Error('Shorten the objective or criterion to fit the agent brief.');
+		}
+		const session = this.sessions.id;
+		try {
+			await this.goals.set(t.owner, this.goals.goal, work);
+			if (start && session === this.sessions.id && this.plan.tasks.includes(t)) { await this.wake(t.owner); }
+			if (session === this.sessions.id) { await this.sessions.savePlan(this.plan, this.plan); }
+		} catch (error) {
+			throw new Error('Could not confirm the assignment. Use Refresh brief to retry. ' + error.message);
+		}
+	}
+
+	private field(name: string, value: string): HTMLInputElement {
+		const label = append(this.content, $('label.field', undefined, name));
+		const input = append(label, $<HTMLInputElement>('input', { type: 'text', 'aria-label': name }));
+		input.value = value;
+		return input;
+	}
+
+	private editSprint(): void {
+		this.editing = true;
+		this.reset();
+		const plan = this.plan;
+		const goal = this.field('Sprint goal', plan.sprintGoal ?? '');
+		const definition = this.field('Definition of Done', plan.definition ?? '');
+		append(this.content, $('p.detail', undefined, 'Select sprint tasks in the backlog. Changes reset open reviews. Withdraw and reassign affected objectives to update their briefs.'));
+		const row = append(this.content, $('.line'));
+		this.button(row, 'Save sprint', async () => {
+			await this.sessions.savePlan({ ...plan, sprintGoal: goal.value.trim(), definition: definition.value.trim() }, plan);
+			this.editing = false;
+		}, true);
+		this.button(row, 'Cancel', () => { this.editing = false; });
+	}
+
+	private reviewers(owner: string): string[] {
+		const agents = this.sessions.record?.agents ?? [];
+		const folder = agents.find(a => a.name === owner)?.folder;
+		return agents.filter(a => a.name !== owner && (!folder || a.folder === folder) && this.goals.workOf(a.name)?.roleId === 'mergeReviewer' && !this.sessions.record?.removed.includes(a.name)).map(a => a.name);
+	}
+
+	private project(t: IPlanTask) {
+		const folder = this.workspace.getWorkspace().folders.find(f => f.uri.scheme === 'file' && f.uri.toString() === this.sessions.record?.agents.find(a => a.name === t.owner)?.folder);
+		if (!folder || !this.trust.isWorkspaceTrusted()) { throw new Error('A trusted local workspace with the owner’s folder is required.'); }
+		return folder.uri.fsPath;
+	}
+
+	private async checkBuild(t: IPlanTask) {
+		const mr = t.mr!;
+		const folder = this.project(t);
+		if (!mr.reviewers.every(name => this.reviewers(t.owner).includes(name))) {
+			throw new Error('Restore the selected reviewers in the owner’s folder or withdraw and edit the task.');
+		}
+		return this.service.getMergeBuild(folder, mr.source, mr.target);
+	}
+
+	// A later dissent may have arrived since the last poll. Read newest first until every voter is accounted for.
+	private async confirmVotes(t: IPlanTask, session: string): Promise<boolean> {
+		const messages: IEmMessage[] = [];
+		let before: number | undefined;
+		while (session === this.sessions.id && this.plan.tasks.includes(t)) {
+			const page = await this.service.getMessages(session, before);
+			messages.push(...page.messages);
+			const result = consensus(t, messages);
+			if (result.votes.size === t.mr!.reviewers.length || !page.more) { return result.approved; }
+			const next = page.messages[0]?.seq;
+			if (!next || (before !== undefined && next >= before)) { return false; }
+			before = next;
+		}
+		return false;
+	}
+
+	private async wake(name: string, feedback?: string): Promise<void> {
+		const state = this.model.state;
+		if (!state.connected || !state.agents.some(a => a.name === name && a.state === 'idle') || state.requests.some(r => r.to === name || r.from === name)) {
+			throw new Error('Agent unavailable or handling another request. Check Monitor.');
+		}
+		await this.goals.remind(name, feedback);
+	}
+
+	private async briefReviewer(t: IPlanTask, name: string, start = false): Promise<void> {
+		const round = t.mr!.round!;
+		const build = await this.checkBuild(t);
+		const work = this.goals.workOf(name);
+		const state = this.model.state;
+		if (!this.plan.tasks.includes(t) || build.candidate !== round.candidate || build.merged || !matchesTask(t, this.goals.workOf(t.owner), this.plan)) {
+			throw new Error('Check the current assignment and build before sending a review.');
+		}
+		const previous = work?.reviewRound;
+		const reusable = previous && (previous === round.id || !this.plan.tasks.some(item => !item.done && item.mr?.round?.id === previous));
+		if (!work || work.roleId !== 'mergeReviewer' || work.objective && !work.reached && !reusable || work.planTask && this.plan.tasks.some(item => item.id === work.planTask && !item.done) ||
+			!state.connected || !state.agents.some(a => a.name === name && a.state === 'idle') || state.requests.some(r => r.from === name || r.to === name)) {
+			throw new Error('The reviewer needs to be idle with no open objective or request.');
+		}
+		const objective = `Review T${t.id} independently: ${t.title}. Compare ${round.candidate} to its first parent. ${criteria(this.plan, t, false)}`;
+		const doneWhen = `Use EM tell only to ${t.owner}. Choose one verdict and replace the reason: SONA-MR ${round.id} ${round.candidate} APPROVE|CHANGES reason`;
+		const assignment = { reviewRound: round.id, role: work.role, roleId: work.roleId, instructions: work.instructions, objective, doneWhen, remind: false };
+		if (briefOf(this.goals.goal, assignment).length > LONGEST_BRIEF) { throw new Error('Shorten the criteria to fit the reviewer brief.'); }
+		await this.goals.set(name, this.goals.goal, assignment);
+		if (start && this.plan.tasks.includes(t)) { await this.wake(name); }
+	}
+
+	private ballots(t: IPlanTask) {
+		return consensus(t, this.model.threads.flatMap(thread => thread.messages));
+	}
+
+	private accepted(t: IPlanTask): boolean {
+		return this.model.state.connected && t.mr?.round?.goal === this.goals.goal &&
+			!!t.mr?.reviewers.every(name => this.reviewers(t.owner).includes(name)) && this.ballots(t).approved;
+	}
+
+	private review(card: HTMLElement, t: IPlanTask, assigned: boolean): void {
+		const mr = t.mr!;
+		append(card, $('p', undefined, mr.source + ' → ' + mr.target + ' · ' + mr.reviewers.join(', ')));
+		const snapshot = mr.round;
+		if (snapshot) {
+			this.button(card, 'Preview candidate', async () => {
+				const session = this.sessions.id;
+				const blobs = await this.service.getCandidateDesign(this.project(t), snapshot.candidate);
+				if (session !== this.sessions.id || !this.plan.tasks.includes(t)) { throw new Error('Review changed. Reopen the current round.'); }
+				const brief = [snapshot.goal, snapshot.brief ?? 'Older review · no saved criteria'].filter(Boolean).join(' · ');
+				await this.editors.openEditor(new CandidateInput(snapshot.id, snapshot.candidate, brief, blobs), { pinned: true, revealIfOpened: true });
+			});
+		}
+		if (t.done) {
+			append(card, $('code', undefined, mr.round?.candidate ?? ''));
+			return;
+		}
+		if (!assigned || !matchesTask(t, this.goals.workOf(t.owner), this.plan)) { return; }
+		append(card, $('p.detail', undefined, 'Run sona/check-merge.mjs manually with the source, target and trusted check command. Then open a review.'));
+		this.button(card, mr.round ? 'Check build' : 'Open review', async () => {
+			const plan = this.plan;
+			const session = this.sessions.id;
+			const build = await this.checkBuild(t);
+			if (plan !== this.plan || session !== this.sessions.id) { throw new Error('Plan changed. Check again.'); }
+			if (mr.round?.candidate === build.candidate && mr.round.goal === this.goals.goal) {
+				this.notice.textContent = build.merged ? 'Target is at the reviewed commit.' : 'Build matches both current branches.';
+				return;
+			}
+			if (build.merged) { throw new Error('Review the candidate before merging.'); }
+			const round = { id: generateUuid(), candidate: build.candidate, brief: objective(t) + ' · ' + criteria(plan, t, false), goal: this.goals.goal };
+			await this.sessions.savePlan({ ...plan, tasks: plan.tasks.map(item => item === t ? { ...item, mr: { ...mr, round } } : item) }, plan);
+		});
+		if (!mr.round) { return; }
+		const { votes } = this.ballots(t);
+		append(card, $('p', undefined, this.accepted(t) ? 'Unanimous approval for this commit · check branches before a manual merge' : 'Awaiting consensus'));
+		for (const name of mr.reviewers) {
+			const vote = votes.get(name);
+			if (!vote) { this.button(card, 'Brief ' + displayName(name), () => this.briefReviewer(t, name)); }
+			if (!vote?.approve) {
+				this.button(card, (vote ? 'Recheck with ' : 'Start review by ') + displayName(name), () => this.briefReviewer(t, name, true));
+			}
+			append(card, $('.detail', undefined, name + ' · ' + (vote ? (vote.approve ? 'Approved · ' : 'Changes requested · ') + vote.reason : 'Pending')));
+		}
+		if (this.model.hasOlder) { this.button(card, 'Load older votes', () => this.model.loadOlder()); }
+		append(card, $('p', undefined, 'Brief updates the next turn. Start review wakes the reviewer once. Include build evidence in the criteria. The review instruction is also available here.'));
+		append(card, $('code', undefined, `Review T${t.id} independently. Use EM tell only to ${t.owner}. Choose one verdict and replace the reason: SONA-MR ${mr.round.id} ${mr.round.candidate} APPROVE|CHANGES reason`));
+	}
+
+	private editGoal(): void {
+		this.editing = true;
+		this.reset();
+		const goal = this.field('Session goal', this.goals.goal);
+
+		append(this.content, $('p.detail', undefined, 'This updates the brief of every agent in the session.'));
+		const row = append(this.content, $('.line'));
+		this.button(row, 'Save session goal', async () => {
+			const value = goal.value.trim();
+			const session = this.sessions.id;
+			if (!this.sessions.record) { await this.sessions.savePlan(this.plan, this.plan); }
+			if (session !== this.sessions.id) { return; }
+			await this.goals.setSessionGoal(value);
+			if (session !== this.sessions.id) { return; }
+			await this.sessions.savePlan(this.plan, this.plan);
+			this.editing = false;
+		}, true);
+		this.button(row, 'Cancel', () => { this.editing = false; });
+	}
+
+	private edit(task?: IPlanTask): void {
+		this.editing = true;
+		this.reset();
+		const plan = this.plan;
+		append(this.content, $('h2', undefined, task ? 'Edit T' + task.id : 'Add task'));
+		const title = this.field('Objective', task?.title ?? '');
+
+		const done = this.field('Reached when', task?.doneWhen ?? '');
+		const owner = append(append(this.content, $('label.field', undefined, 'Owner')), $<HTMLSelectElement>('select', { 'aria-label': 'Owner' }));
+		append(owner, $('option', { value: '' }, 'Unassigned'));
+		for (const { name } of this.sessions.record?.agents ?? []) {
+			append(owner, $('option', { value: name }, displayName(name)));
+		}
+		owner.value = task?.owner ?? '';
+		const sprint = append(append(this.content, $('label', undefined, 'Include in sprint ')), $<HTMLInputElement>('input', { type: 'checkbox' }));
+		sprint.checked = !!task?.sprint;
+		append(this.content, $('p.detail', undefined, 'Optional Git review · fill both branches and select one or more Merge Request Reviewers from the owner’s folder. All must agree.'));
+		const source = this.field('Source branch', task?.mr?.source ?? '');
+		const useCheckout = this.button(this.content, 'Use owner branch', () => { source.value = 'sona/' + this.sessions.id + '/' + owner.value; });
+		const showCheckout = () => {
+			useCheckout.hidden = !this.sessions.record?.agents.some(agent => agent.name === owner.value && agent.isolated);
+			useCheckout.value = 'sona/' + this.sessions.id + '/' + owner.value;
+			useCheckout.textContent = 'Use ' + useCheckout.value;
+		};
+		this.controls.add(addDisposableListener(owner, 'change', showCheckout));
+		showCheckout();
+		const target = this.field('Target branch', task?.mr?.target ?? '');
+		const reviewers = new Set(task?.mr?.reviewers);
+		for (const name of new Set([...this.reviewers(''), ...reviewers])) {
+			const label = append(this.content, $('label', undefined, 'Reviewer · ' + name));
+			const check = append(label, $<HTMLInputElement>('input', { type: 'checkbox' }));
+			check.checked = reviewers.has(name);
+			this.controls.add(addDisposableListener(check, 'change', () => check.checked ? reviewers.add(name) : reviewers.delete(name)));
+		}
+		const refs = append(this.content, $('fieldset', undefined, $('legend', undefined, 'Approved requirements')));
+		const links = new Set<string>();
+		const previous = task ? linked(plan, task) : [];
+		for (const ref of requirements(plan).filter(r => r.current)) {
+			const label = append(refs, $('label'));
+			const check = append(label, $<HTMLInputElement>('input', { type: 'checkbox' }));
+			check.checked = previous.some(r => r.index === ref.index && r.number === ref.number);
+			if (check.checked) { links.add(ref.key); }
+			this.controls.add(addDisposableListener(check, 'change', () => check.checked ? links.add(ref.key) : links.delete(ref.key)));
+			append(label, $('span', undefined, ref.key + ' · ' + ref.item.rule));
+		}
+		refs.hidden = !refs.querySelector('input');
+		const deps = append(this.content, $('fieldset', undefined, $('legend', undefined, 'Depends on')));
+		const selected = new Set(task?.needs);
+		for (const other of plan.tasks.filter(t => t !== task)) {
+			const label = append(deps, $('label'));
+			const check = append(label, $<HTMLInputElement>('input', { type: 'checkbox' }));
+			check.checked = selected.has(other.id);
+			this.controls.add(addDisposableListener(check, 'change', () => check.checked ? selected.add(other.id) : selected.delete(other.id)));
+			append(label, $('span', undefined, 'T' + other.id + ' · ' + other.title));
+		}
+		deps.hidden = !deps.querySelector('input');
+		const row = append(this.content, $('.line'));
+		this.button(row, 'Save task', async () => {
+			if (plan !== this.plan) { throw new Error('Plan changed. Cancel and reopen to review the latest requirements.'); }
+			const mr = source.value || target.value || reviewers.size ? { source: source.value.trim(), target: target.value.trim(), reviewers: [...reviewers] } : undefined;
+			if (mr && !mr.reviewers.every(name => this.reviewers(owner.value).includes(name))) {
+				throw new Error('Select reviewers other than the owner in the same folder.');
+			}
+			const item = { links: [...links], sprint: sprint.checked, mr, id: task?.id ?? plan.next, title: title.value.trim(), doneWhen: done.value.trim(), owner: owner.value, needs: [...selected], done: false };
+			await this.sessions.savePlan(task ? { ...plan, tasks: plan.tasks.map(t => t === task ? item : t) } : { ...plan, next: plan.next + 1, tasks: [...plan.tasks, item] }, plan);
+			this.editing = false;
+		}, true);
+		this.button(row, 'Cancel', () => { this.editing = false; });
+		if (task) {
+			this.button(row, 'Remove task', async () => {
+				if (plan !== this.plan) { throw new Error('Plan changed. Cancel and reopen.'); }
+				await this.sessions.savePlan({ ...plan, tasks: plan.tasks.filter(t => t !== task) }, plan);
+				this.editing = false;
+			});
+		}
+	}
+}

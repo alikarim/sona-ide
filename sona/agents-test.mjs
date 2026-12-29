@@ -1,0 +1,596 @@
+// Part of Sona. Starts, reloads, quits and reopens Sona with scripted agents; no model is used.
+// Its fourteen parts do not depend on each other and run at the same time.
+// usage: node sona/agents-test.mjs APP [PICTURES]    APP is Sona.app, or `dev` for the sources after `pnpm run transpile-client`
+// macOS asks for the login password when a new build wants the keychain, and Sona waits for the answer. So a stand-in is used; KEYCHAIN=real uses the real one.
+import { execFileSync, spawn } from 'child_process';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { cpus, loadavg } from 'os';
+import { dirname, join, resolve } from 'path';
+import { fileURLToPath } from 'url';
+import { createRequire } from 'module';
+if (!process.env.PART) {
+	const parts = await Promise.all((process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14').split(',').map(part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); })));
+	process.exit(parts.every(code => code === 0) ? 0 : 1);
+}
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), { chromium } = createRequire(join(root, 'package.json'))('playwright-core');
+const dev = process.argv[2] === 'dev', app = dev ? join(root, '.build/electron/Sona.app') : resolve(process.argv[2]), pictures = process.argv[3], EM = process.env.EM ?? (dev ? join(root, 'bin/em') : join(app, 'Contents/Resources/app/bin/em'));
+const H = realpathSync(mkdtempSync('/tmp/sona-t')), shop = join(H, 'shop'), home = join(H, 'em'), port = 9400 + process.pid % 70 * 10 + Number(process.env.PART); for (const d of ['shop', 'bin', 'data/User']) { mkdirSync(join(H, d), { recursive: true }); }
+writeFileSync(join(shop, 'README.md'), '# shop\n'); writeFileSync(join(H, 'data/User/settings.json'), JSON.stringify({ 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom' }));
+// Stands in for Claude Code: notes how it was started, reports its conversation, then runs what the test writes into its file.
+writeFileSync(join(H, 'bin/claude'), `#!/bin/sh
+N=$(printf '%s ' "$@" | tr '\\n' ' ' | sed -n 's/.*You are \`\\([a-z0-9-]*\\)\`.*/\\1/p'); export S=$(printf '%s ' "$@" | tr -d "'" | sed -n 's/.*--home \\([^ ]*\\) hook.*/\\1/p' | head -1); echo "$N $1 $2" >> ${H}/starts; echo "$S" >> ${H}/homes; : > ${H}/$N.do
+echo "{\\"session_id\\": \\"$2\\", \\"source\\": \\"startup\\"}" | ${EM} --home "$S" hook claude start; echo "scripted agent $N"
+tail -n +1 -f ${H}/$N.do | while read -r l; do eval "$l"; done
+`); chmodSync(join(H, 'bin/claude'), 0o755);
+const sleep = ms => new Promise(r => setTimeout(r, ms)), until = async (what, f, s = 30) => { for (let i = 0; i < s * 5; i++) { try { const v = await f(); if (v) { return v; } } catch { } await sleep(200); } throw new Error(`not seen: ${what}`); };
+// Each session has a folder of its own; the last one that an agent started in, unless another is named.
+const sessions = () => readFileSync(join(H, 'homes'), 'utf8').trim().split('\n'), status = (session = sessions().at(-1)) => JSON.parse(execFileSync(EM, ['--home', session, 'status', '--all', '--json'], { encoding: 'utf8' })), agent = (n, session) => status(session).agents.find(a => a.name === n), starts = () => readFileSync(join(H, 'starts'), 'utf8').trim().split('\n');
+const act = (n, command) => appendFileSync(join(H, `${n}.do`), command + '\n'), hook = (n, e) => act(n, `echo '{}' | ${EM} --home "$S" hook claude ${e} > /dev/null`);
+const tool = (n, name, args) => act(n, `echo '${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })}' | ${EM} --home "$S" mcp > /dev/null`);
+// As the Dock or Cmd+Q asks. A second SIGTERM would kill Electron without a question.
+const quit = () => execFileSync('osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${sona.pid}).terminate`]);
+let sona, launch, browser, page, checks = 0; const ok = (what, v) => { if (!v) { throw new Error(`wrong: ${what}`); } checks++; console.log(`ok  ${what}`); };
+async function open(shows, folders = [shop]) {
+	const env = { ...process.env, PATH: `${join(H, 'bin')}:${process.env.PATH}`, EM_HOME: home, VSCODE_CLI: '1', ...dev ? { NODE_ENV: 'development', VSCODE_DEV: '1' } : {} }; delete env.ELECTRON_RUN_AS_NODE;
+	launch = (...folder) => spawn(join(app, 'Contents/MacOS/Sona'), [...dev ? [root] : [], '--user-data-dir', join(H, 'data'), '--shared-data-dir', join(H, 'shared'), '--extensions-dir', join(H, 'ext'), `--remote-debugging-port=${port}`, '--disable-workspace-trust', ...process.env.KEYCHAIN === 'real' ? [] : ['--use-mock-keychain'], '--skip-welcome', ...folder], { env, stdio: 'ignore' }); sona = launch(...folders);
+	browser = await until('the debugging port', () => chromium.connectOverCDP(`http://127.0.0.1:${port}`)); await window(shows);
+}
+// The sources, which load thousands of files one by one, take half a minute on a busy computer.
+const window = async (shows = '.elastic-message-view:visible') => { const from = Date.now(); page = await until('the window', () => browser.contexts()[0].pages().find(p => p.url().includes('workbench'))); await page.locator(shows).first().waitFor({ timeout: 150000 }); const s = (Date.now() - from) / 1000; if (s > 20) { console.log(`slow: ${s.toFixed(0)} s until the window was there, at a load of ${loadavg()[0].toFixed(0)} on ${cpus().length} processors`); } };
+const command = async name => { await page.keyboard.press('F1'); await page.waitForSelector('.quick-input-widget input'); await page.keyboard.type(name); await page.waitForSelector(`.quick-input-list .monaco-list-row.focused:has-text("${name}")`, { timeout: 15000 }); await page.keyboard.press('Enter'); };
+const picture = async n => pictures && page.screenshot({ path: join(pictures, `${n}.png`) });
+const row = (section, text) => page.locator(`.pane:has(.pane-header[aria-label^="${section}"]) .elastic-message-view .monaco-list-row:has-text("${text}")`);
+const listed = () => page.locator('.pane:has(.pane-header[aria-label^="Agents"]) .elastic-message-view .monaco-list-row .em-label').allInnerTexts();
+const choose = async text => { await command('Agents: Continue Session'); const item = page.locator(`.quick-input-list .monaco-list-row:has-text("${text}")`).first(); await item.waitFor({ timeout: 15000 }); await item.click(); };
+/** Opens the project again, which begins a new session, and goes on with the last one. */
+async function reopen() { await open(); await sleep(1000); await choose('Architect'); }
+async function start(name, tasksFrom, role) {
+	await command('Agents: Start Agent'); const form = page.locator('.sona-start-agent'); await form.waitFor(); if (!tasksFrom) { await picture('1-form'); }
+	if (role) { await form.locator('select[aria-label="Role"]').selectOption(role); }
+	await form.locator('input[type=text], .monaco-inputbox input').first().fill(name); if (tasksFrom) { await form.locator(`.other:has-text("${tasksFrom}") span`).last().click(); await picture('2-tasks'); }
+	await form.locator('.monaco-button:has-text("Start Agent")').click(); const id = name.toLowerCase().replaceAll(' ', '-');
+	await until(`${name} rests`, () => agent(id)?.state === 'idle'); await row('Agents', name).waitFor();
+}
+// On a busy computer Electron can take minutes to exit (README, "Quitting"), so this waits long and says how long it was.
+const ended = async () => {
+	const from = Date.now(), sample = setTimeout(() => process.env.SAMPLES && spawn('sample', [String(sona.pid), '2', '-file', join(process.env.SAMPLES, `quit-${sona.pid}.txt`)], { stdio: 'ignore' }), 10000);
+	await until('the end of Sona', () => sona.exitCode !== null || sona.signalCode, 300); clearTimeout(sample);
+	const s = (Date.now() - from) / 1000; if (s > 5) { console.log(`slow: ${s.toFixed(0)} s until Sona had ended, at a load of ${loadavg()[0].toFixed(0)} on ${cpus().length} processors`); }
+};
+const both = () => until('both again', () => ['architect', 'reviewer'].every(n => agent(n).state === 'idle'), 60);
+const twoTerminals = () => until('two terminals', async () => await page.locator('.editor-group-container .terminal-wrapper').count() === 2);
+async function giveTask() {
+	tool('architect', 'task', { to: 'reviewer', text: 'Review the parser.' }); await until('the task', () => status().requests[0]); hook('reviewer', 'stop'); await until('it works', () => agent('reviewer').state === 'working'); tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'accepted', text: 'Starting.' });
+	await until('accepted', () => status().requests[0].state === 'accepted'); await sleep(1500);
+}
+async function startingAndReopening() {
+	await open(); ok('an empty window offers all agents', await page.locator('.sona-welcome .card').count() === 4); await start('Architect'); await start('Reviewer', 'Architect');
+	ok('two agents run, each with its first conversation', starts().length === 2 && starts().every(l => l.includes(' --session-id ')));
+	await twoTerminals(); ok('their terminals stand side by side', await page.locator('.editor-group-container').count() === 2);
+	await giveTask(); ok('the one who may give tasks gave one', true); ok('what they do is recorded, though nobody has opened the Monitor', readFileSync(join(sessions().at(-1), 'activity.jsonl'), 'utf8').includes('"working"')); await picture('3-running');
+	const pids = ['architect', 'reviewer'].map(n => agent(n).pid);
+	await row('Agents', 'Architect').click(); await until('its terminal', async () => await page.locator('.editor-group-container.active .tab.active:has-text("architect")').count()); ok('a click on an agent shows its terminal', true);
+
+	await command('Developer: Reload Window'); await sleep(3000); await window(); await until('terminals again', async () => await page.locator('.editor-group-container .terminal-wrapper').count() === 2);
+	ok('a reload keeps the same programs', ['architect', 'reviewer'].every((n, i) => agent(n).pid === pids[i]) && starts().length === 2);
+	await row('Agents', 'Reviewer').click(); await until('its terminal', async () => await page.locator('.editor-group-container.active .tab.active:has-text("reviewer")').count()); ok('and still knows which terminal is whose', true);
+
+	await sleep(1500); quit(); await page.waitForSelector('.monaco-dialog-box:has-text("reviewer is still working")', { timeout: 10000 }); await picture('4-quit'); await page.click('.monaco-dialog-box .monaco-button:has-text("Cancel")'); await sleep(1500);
+	ok('quitting asks while an agent works, and can be cancelled', sona.exitCode === null && agent('reviewer').pid === pids[1]);
+	quit(); await page.click('.monaco-dialog-box .monaco-button:has-text("Interrupt")'); await ended(); await until('both gone', () => ['architect', 'reviewer'].every(n => agent(n).state === 'gone')); ok('then the agents end with it', true);
+	ok('a task that had begun is not repeated on its own', status().requests[0].state === 'uncertain');
+
+	const first = starts(), old = sessions()[0]; await open(); await sleep(3000); ok('a project that is opened again begins with a new session', starts().length === 2 && (await listed()).length === 0 && await page.locator('.sona-welcome .card').count() === 4 && await row('Needs You', 'Review').count() === 0 && await page.locator('.tab').count() === 0);
+	await choose('Architect, Reviewer'); await both(); const again = starts().slice(2);
+	ok('continuing the earlier one continues both conversations', sessions().every(s => s === old) && again.length === 2 && first.every(l => again.includes(l.replace('--session-id', '--resume'))));
+	await twoTerminals(); await sleep(2000); await picture('5-again'); ok('side by side', await page.locator('.editor-group-container').count() === 2);
+	ok('and the person is asked about it', await row('Needs You', 'Review the parser.').count() === 1 && await row('Open Requests', 'Review').count() === 0 && !(await row('Agents', 'Reviewer').innerText()).includes('Open Request') && await page.locator('.statusbar-item:has-text("Needs You: 1")').count() === 1);
+	ok('the sidebar shows the agents again', await page.locator('.elastic-message-view').first().isVisible());
+
+	await page.keyboard.press('Meta+Shift+E'); await page.waitForSelector('.explorer-folders-view'); await sleep(1500); quit(); await ended();
+	await open('.explorer-folders-view'); await sleep(4000);
+	ok('a sidebar left on the files opens on the files', await page.locator('.explorer-folders-view').isVisible() && await page.locator('.elastic-message-view:visible').count() === 0);
+
+}
+async function conversationsAndSizes() {
+	await open(); await start('Architect'); await start('Reviewer', 'Architect'); await twoTerminals(); await giveTask(); quit(); await page.click('.monaco-dialog-box .monaco-button:has-text("Interrupt")'); await ended(); await reopen(); await both(); await twoTerminals(); await sleep(2000);
+	await page.click('.statusbar-item:has-text("Needs You")'); await row('Conversations', 'Review the parser.').click(); await page.locator('.part.panel .elastic-message-page .message').first().waitFor();
+	ok('a conversation opens below, and both terminals stay', await page.locator('.part.editor .terminal-wrapper:visible').count() === 2 && await page.locator('.part.panel .elastic-message-page .message').count() === 4); await picture('6-conversation'); // the task, that it was accepted, and what the engine told each of them
+	// For some milliseconds after the command palette closes, upstream still gives it the Enter key; nobody types that fast.
+	await page.click('.part.panel [aria-label^="Hide Panel"]'); await command('Focus on Conversations View'); await page.locator('.pane:has(.pane-header[aria-label^="Conversations"]) .monaco-list:focus').waitFor(); await sleep(300); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter'); await page.locator('.part.panel .elastic-message-page .message:visible').first().waitFor({ timeout: 8000 }); ok('the keyboard opens it too', true);
+	await row('Needs You', 'Review the parser.').click(); await page.locator('.part.panel .decision:visible').waitFor(); ok('a decision too', await page.locator('.part.editor .terminal-wrapper:visible').count() === 2); await picture('7-decision');
+	// Interrupted, the agent is asked to look; what it says belongs to the decision, and the command names it.
+	tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'unclear', text: 'Looked at the parser; nothing shows it.' }); await page.locator('.decision .found:has-text("Reviewer looked and cannot tell: Looked at the parser; nothing shows it.")').waitFor({ timeout: 15000 }); ok('what the agent found is shown', status().requests[0].findings_total === 1); await picture('7b-found');
+	await page.getByRole('button', { name: 'Copy Close Command' }).click(); await until('copied', () => page.locator('.decision .monaco-button:has-text("Copied")').count()); ok('they name what was shown', (await page.locator('.monaco-aria-container').innerText()).includes(`close ${status().requests[0].id} 1 1`)); ok('its commands are copied and not run', status().requests[0].state === 'uncertain');
+	// As the person does it: in a terminal, without `em` in the PATH.
+	const copied = (await page.locator('.monaco-aria-container').innerText()).match(/Copied: (\S.*? close msg_\S+ 1 1)/)[1]; execFileSync('script', ['-q', '/dev/null', '/bin/sh', '-c', copied], { env: { PATH: '/usr/bin:/bin', HOME: H }, stdio: ['ignore', 'pipe', 'pipe'] });
+	await row('Needs You', 'Review the parser.').waitFor({ state: 'detached', timeout: 15000 }); ok('pasted into a terminal, it closes the task', status().requests[0].state === 'cancelled');
+
+	// An editor in front makes the window ask for its terminals earlier; upstream then opened shells in their places.
+	await row('Agents', 'Architect').click(); await page.keyboard.press('Meta+p'); await page.waitForSelector('.quick-input-widget input'); await page.keyboard.type('README.md'); await page.waitForSelector('.quick-input-list .monaco-list-row.focused:has-text("README.md")'); await page.keyboard.press('Enter'); await page.waitForSelector('.tab.active:has-text("README.md")'); await sleep(1500);
+	const count = starts().length; quit(); await ended(); await reopen(); await both(); await sleep(2000);
+	ok('both continue also behind an open file', starts().length === count + 2 && starts().slice(count).every(l => l.includes(' --resume ')) && await page.locator('.tab:has-text("zsh")').count() === 0);
+	await page.locator('.tab:has-text("README.md")').click(); await page.locator('.tab.active:has-text("README.md") .tab-actions a').click(); const size = (w, h) => page.evaluate(([w, h]) => window.resizeTo(w, h), [w, h]);
+	const terminals = () => page.locator('.part.editor .terminal-wrapper:visible').count(), show = (n, count) => until(n, async () => await terminals() === count);
+	await size(1440, 900); await show('two terminals', 2); await size(1000, 700); await sleep(1000);
+	const widths = await page.locator('.part.editor .editor-group-container').evaluateAll(all => all.map(e => e.clientWidth)); ok('a smaller one shares its room', widths.length === 2 && Math.abs(widths[0] - widths[1]) < 5 && widths[0] >= 300); await size(800, 600); await show('one terminal', 1); await row('Agents', 'Architect').click(); await sleep(800); const chosen = await page.locator('.part.editor .tab.active:visible').innerText();
+	await row('Agents', 'Reviewer').click(); await sleep(800); ok('a narrow window shows one terminal, that of the chosen agent', await terminals() === 1 && chosen.includes('Architect') && (await page.locator('.part.editor .tab.active:visible').innerText()).includes('Reviewer')); await picture('8-narrow');
+	const before = starts().length; quit(); await ended(); await reopen(); await until('both a last time', () => starts().length === before + 2 && ['architect', 'reviewer'].every(n => agent(n).state === 'idle'), 60);
+	ok('in a narrow window both continue as tabs', await terminals() === 1 && await page.locator('.part.editor .tab:has-text("Architect"), .part.editor .tab:has-text("Reviewer")').count() === 2);
+}
+async function projectsAndRemoving() {
+	const agents = () => page.locator('.pane:has(.pane-header[aria-label^="Agents"]) .elastic-message-view .monaco-list-row .em-label').allInnerTexts(), listed = (what, names) => until(what, async () => (await agents()).sort().join() === names.join());
+	const running = n => page.locator(`.statusbar-item:has-text("${n} Running")`).waitFor({ timeout: 10000 });
+	await open(); await start('Architect'); await start('Reviewer', 'Architect'); const own = sessions()[0]; tool('architect', 'tell', { to: 'reviewer', text: 'About the shop.' }); await row('Conversations', 'About the shop.').waitFor();
+	// A second window, on another project
+	const farm = join(H, 'farm'), first = page; mkdirSync(farm); launch(farm); page = await until('a second window', () => browser.contexts()[0].pages().find(p => p !== first && p.url().includes('workbench'))); const second = page; await page.locator('.elastic-message-view:visible').first().waitFor({ timeout: 40000 }); await running(0);
+	ok('a window of another project shows no agents of the first', (await agents()).length === 0 && await row('Conversations', 'About').count() === 0); await start('Farmer'); await running(1);
+	ok('it shows its own', (await agents()).join() === 'Farmer'); await picture('9-second'); page = first; await page.bringToFront(); await sleep(2500); ok('and the first window does not', (await agents()).sort().join() === 'Architect,Reviewer'); await running(2);
+
+	// One that runs is stopped, after a question; one that has ended goes at once.
+	const remove = async name => { await row('Agents', name).hover(); await row('Agents', name).locator('.em-actions .action-label').click(); }, pid = agent('reviewer', own).pid;
+	await remove('Reviewer'); await page.waitForSelector('.monaco-dialog-box:has-text("Stop and remove Reviewer?")', { timeout: 10000 }); await picture('10-remove'); await page.click('.monaco-dialog-box .monaco-button:has-text("Cancel")'); await sleep(1500); ok('removing a running agent asks, and can be cancelled', agent('reviewer', own).pid === pid && (await agents()).length === 2);
+	await remove('Reviewer'); await page.click('.monaco-dialog-box .monaco-button:has-text("Stop & Remove")'); await listed('one agent', ['Architect']); ok('it ends, its terminal closes and it leaves the list', agent('reviewer', own).state === 'gone' && await page.locator('.tab:has-text("Reviewer")').count() === 0); await picture('11-removed');
+	process.kill(agent('architect', own).pid); await until('it has ended', async () => (await row('Agents', 'Architect').innerText()).includes('Not Running')); await row('Agents', 'Architect').click({ button: 'right' }); await page.locator('.monaco-menu .action-label:has-text("Remove")').click(); await listed('no agent', []); ok('one that has ended goes by right-clicking, without a question', true);
+	await command('Developer: Reload Window'); await sleep(3000); page = await until('the window again', () => browser.contexts()[0].pages().find(p => p !== second && p.url().includes('workbench'))); await page.locator('.elastic-message-view:visible').first().waitFor({ timeout: 40000 }); await running(0); await sleep(1500); ok('both stay away after a reload', (await agents()).length === 0 && sessions().some(s => agent('farmer', s)?.state === 'idle'));
+	const count = starts().length; await start('Reviewer'); ok('started again it is back, with its conversation', (await agents()).join() === 'Reviewer' && starts().at(-1).includes(' --resume ') && starts().length === count + 1);
+}
+// The same project in two windows, with other agents in each
+async function twoSessionsOfOneProject() {
+	const windows = () => browser.contexts()[0].pages().filter(p => p.url().includes('workbench'));
+	await open(); await start('Architect'); await start('Reviewer', 'Architect'); tool('architect', 'tell', { to: 'reviewer', text: 'Only for the first.' }); await row('Conversations', 'Only for the first.').waitFor(); const first = page, one = sessions().at(-1);
+	await command('Agents: New Session'); page = await until('a second window', () => windows().find(p => p !== first)); await page.locator('.elastic-message-view:visible').first().waitFor({ timeout: 40000 }); await sleep(3000);
+	ok('a new session opens the same project in a second window', await page.locator('.sona-welcome .card').count() === 4 && (await page.title()).includes('shop')); ok('it begins empty', (await listed()).length === 0 && await row('Conversations', 'Only').count() === 0); await picture('12-new-session');
+	await start('Tester'); await start('Writer'); const two = sessions().at(-1), names = s => status(s).agents.map(a => a.name).sort().join();
+	ok('each has its own agents', one !== two && names(one) === 'architect,reviewer' && names(two) === 'tester,writer' && (await listed()).sort().join() === 'Tester,Writer');
+	act('tester', `echo '${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'tell', arguments: { to: 'architect', text: 'Hello?' } } })}' | ${EM} --home "$S" mcp > ${H}/answer`); await until('an answer', () => readFileSync(join(H, 'answer'), 'utf8').includes('no participant `architect`')); ok('an agent cannot write to one of the other session', true);
+	tool('tester', 'tell', { to: 'writer', text: 'Only for the second.' }); await row('Conversations', 'Only for the second.').waitFor(); const second = page; page = first; await page.bringToFront(); await sleep(2000);
+	ok('the first window has not changed', (await listed()).sort().join() === 'Architect,Reviewer' && await row('Conversations', 'second').count() === 0 && await row('Conversations', 'Only for the first.').count() === 1); await picture('13-first-session');
+	await command('Agents: Continue Session'); await page.locator('.quick-input-list .monaco-list-row:has-text("Tester, Writer"):has-text("open in another window")').waitFor({ timeout: 15000 }); ok('the other session is named as open', await page.locator('.quick-input-list .codicon-trash').count() === 0); await page.keyboard.press('Escape');
+
+	// The second window closes; its session can be continued from the first, which keeps its own.
+	page = second; await page.bringToFront(); await page.keyboard.press('Meta+Shift+w').catch(e => { if (!e.message.includes('has been closed')) { throw e; } }); await until('one window', () => windows().length === 1); await until('its agents have ended', () => status(two).agents.every(a => a.state === 'gone')); page = first; await page.bringToFront(); const count = starts().length; await sleep(1500);
+	await choose('Tester, Writer'); page = await until('its window again', () => windows().find(p => p !== first)); await page.locator('.elastic-message-view:visible').first().waitFor({ timeout: 40000 }); await until('both go on', () => ['tester', 'writer'].every(n => agent(n, two)?.state === 'idle'), 60);
+	ok('continued in a window of its own', starts().length === count + 2 && starts().slice(count).every(l => l.includes(' --resume ')) && sessions().slice(count).every(s => s === two) && ['architect', 'reviewer'].every(n => agent(n, one).state === 'idle')); await row('Conversations', 'Only for the second.').waitFor(); await picture('14-continued');
+
+	// Started without a project, it opens none; both sessions are offered, and one is deleted.
+	quit(); await ended(); await open('.sona-welcome', []); await sleep(2000); ok('without a project it begins empty', windows().length === 1 && await page.locator('.sona-welcome .card').count() === 1 && starts().length === count + 2); await picture('15-no-project');
+	await command('Agents: Continue Session'); const item = page.locator('.quick-input-list .monaco-list-row:has-text("Architect, Reviewer")'); await item.waitFor({ timeout: 15000 }); await picture('16-choose'); await item.hover(); await item.locator('.codicon-trash').click(); await page.click('.monaco-dialog-box .monaco-button:has-text("Delete")'); await until('it is gone', () => !existsSync(one)); ok('a session can be deleted, and the other stays', existsSync(join(two, 'em.db')) && existsSync(join(shop, 'README.md')));
+	await page.locator('.quick-input-list .monaco-list-row:has-text("Tester, Writer")').click(); await sleep(3000); page = await until('the window', () => windows()[0]); await until('both go on again', () => ['tester', 'writer'].every(n => agent(n, two)?.state === 'idle'), 60); await until('they are listed', async () => (await listed()).sort().join() === 'Tester,Writer'); ok('the other one continues from there', starts().length === count + 4);
+}
+// What an agent is there for: it is told at the start, when it changes, and once if it stops before. Takes 100 seconds, because that is how long it may rest.
+async function goals() {
+	const read = f => existsSync(f) ? readFileSync(f, 'utf8') : '', field = (form, label) => form.locator(`input[aria-label="${label}"]`), dialog = page => page.locator('.sona-start-agent'), role = form => form.locator('select[aria-label="Role"]');
+	await open(); await command('Agents: Start Agent'); let form = dialog(page); await form.waitFor(); await form.locator('.monaco-inputbox input').first().fill('Tester');
+	await field(form, 'Goal of This Session').fill('Ship the shop.'); await role(form).selectOption('Tester'); await field(form, 'Objective').fill('Parse prices.'); await field(form, 'Reached When').fill('npm test passes'); await form.locator('.other:has-text("Remind It Once") span').last().click(); await picture('17-goal'); await form.locator('.monaco-inputbox input').first().fill('Architect');
+	await form.locator('.monaco-button:has-text("Start Agent")').click(); await until('it rests', () => agent('architect')?.state === 'idle'); await row('Agents', 'Architect').waitFor(); const s = sessions()[0], told = read(join(s, 'run/architect.txt'));
+	ok('an agent is told its goal from the top down', ['Ship the shop.', 'Your role: Tester', '- Do not weaken a test', 'Parse prices.', 'npm test passes'].every((x, i, all) => told.includes(x) && (!i || told.indexOf(all[i - 1]) < told.indexOf(x)))); ok('its objective stands in the list', (await row('Agents', 'Architect').innerText()).includes('Parse prices.'));
+	await command('Agents: Start Agent'); form = dialog(page); await form.waitFor(); ok('the next one has the goal of the session, and nothing else', await field(form, 'Goal of This Session').inputValue() === 'Ship the shop.' && await field(form, 'Objective').inputValue() === ''); await form.locator('.monaco-inputbox input').first().fill('Reviewer'); await form.locator('.monaco-button:has-text("Start Agent")').click(); await until('it rests', () => agent('reviewer')?.state === 'idle');
+	// It works, then rests with a waiter, as Claude Code does.
+	act('architect', `echo '{}' | ${EM} --home "$S" hook claude prompt; sleep 3; echo '{}' | ${EM} --home "$S" hook claude stop; (echo '{}' | ${EM} --home "$S" hook claude wait 2> ${H}/woken) &`); await sleep(60000); ok('for a minute nothing happens', !read(join(H, 'woken')) && !(await row('Agents', 'Architect').innerText()).includes('Goal Open'));
+	await until('it is woken', () => read(join(H, 'woken')).includes('your objective is still open'), 45); ok('it is reminded, and works', agent('architect').state === 'working' && !existsSync(join(s, 'briefs/architect.now'))); ok('the one without an objective is left alone', !(await row('Agents', 'Reviewer').innerText()).includes('Goal Open') && !existsSync(join(s, 'briefs/reviewer.now')));
+	const menu = async (name, item) => { await row('Agents', name).click({ button: 'right' }); await page.locator(`.monaco-menu .action-label:text-is("${item}")`).click(); };
+	await menu('Architect', 'Goal...'); form = dialog(page); await form.waitFor(); await field(form, 'Objective').fill('Parse dates.'); await field(form, 'Goal of This Session').fill('Ship it in May.'); await picture('18-change'); await form.locator('.monaco-button:has-text("Save")').click(); await row('Agents', 'Parse dates.').waitFor();
+	for (const n of ['architect', 'reviewer']) { act(n, `echo '{}' | ${EM} --home "$S" hook claude tool > ${H}/${n}.told`); } await until('both are told', () => ['architect', 'reviewer'].every(n => read(join(H, `${n}.told`)).includes('Ship it in May.')), 10); ok('a change is told with the next step, to each its own part', read(join(H, 'architect.told')).includes('Parse dates.') && !read(join(H, 'reviewer.told')).includes('Parse dates.'));
+	for (const n of ['architect', 'reviewer']) { hook(n, 'stop'); } await until('both rest', () => ['architect', 'reviewer'].every(n => agent(n).state === 'idle')); await menu('Architect', 'Goal Reached'); await row('Agents', 'Reached: Parse dates.').waitFor(); ok('the person says that it is reached', !read(join(s, 'briefs/architect')).includes('Parse dates.')); await picture('19-reached');
+	// Sona looks once a second. Before it has seen that they rest, it asks whether to interrupt them, and waits for the answer.
+	for (const n of ['Architect', 'Reviewer']) { await row('Agents', n).filter({ hasText: 'Idle' }).waitFor(); }
+	const count = starts().length; quit(); await ended(); await reopen(); await until('both again', () => starts().length === count + 2 && ['architect', 'reviewer'].every(n => agent(n).state === 'idle'), 60); await row('Agents', 'Reached: Parse dates.').waitFor(); ok('the goals are still there after quitting', read(join(s, 'run/reviewer.txt')).includes('Ship it in May.'));
+}
+// Chosen from a list, changed for one agent or, on a page, for all that get it later.
+async function roles() {
+	const file = join(home, 'roles.json'), own = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).roles : [], shown = p => page.locator(`.sona-roles ${p}`), item = name => shown(`.item:has(.name:text-is("${name}"))`), field = label => shown(`[aria-label="${label}"]:is(input, textarea)`), button = name => shown(`.monaco-button:text-is("${name}")`);
+	const form = () => page.locator('.sona-start-agent'), choice = () => form().locator('select[aria-label="Role"]'), text = () => form().locator('textarea'), told = n => readFileSync(join(sessions()[0], `run/${n}.txt`), 'utf8');
+	await open(); await command('Agents: Roles'); await item('Architect').waitFor(); ok('fifteen standard roles', await shown('.item').count() === 15); ok('nothing is written before a change', !existsSync(file));
+	await item('Reviewer').click(); await until('its text', async () => (await field('Instructions').inputValue()).includes('Do not change files')); await picture('20-roles'); await field('Instructions').click(); await page.keyboard.press('Meta+ArrowDown'); await page.keyboard.press('Enter'); await page.keyboard.type('- Answer in Azerbaijani.');
+	await item('Reviewer (changed)').waitFor(); await until('it is saved', () => own()[0]?.instructions.endsWith('Whoever made the change fixes it.\n- Answer in Azerbaijani.')); ok('what is typed is saved by itself, and the cursor stays', await field('Instructions').evaluate(e => e === e.ownerDocument.activeElement));
+	await button('New Role').click(); await until('a new one', async () => await field('Name').inputValue() === 'New Role'); await field('Name').fill('Tester'); await shown('.hint.problem').waitFor(); await sleep(1000); ok('a name that is taken is not saved', own().at(-1).name === 'New Role'); await field('Name').fill('Release Manager'); await field('What It Is For').fill('Prepares a release'); await field('Instructions').fill('- Check the version twice.'); await item('Release Manager').waitFor(); await until('all of it', () => own().at(-1).instructions === '- Check the version twice.');
+	await button('Copy').click(); await item('Release Manager Copy').waitFor(); await until('the copy', async () => await field('Name').inputValue() === 'Release Manager Copy'); await button('Delete').click(); await page.locator('.monaco-dialog-box .monaco-button:text-is("Delete")').click(); await until('it is gone', async () => await item('Release Manager Copy').count() === 0); ok('a role is copied and deleted', own().length === 2);
+	await command('Agents: Start Agent'); await form().waitFor(); ok('without a role there are no instructions', !await text().isVisible()); await form().locator('.monaco-inputbox input').first().fill('Boss'); await choice().selectOption('Release Manager'); ok('the form shows what the role says', await text().inputValue() === '- Check the version twice.');
+	await text().press('End'); await text().press('Enter'); await page.keyboard.type('- Tag nothing.'); ok('Enter makes a new line', await text().inputValue() === '- Check the version twice.\n- Tag nothing.'); await page.keyboard.press('Tab'); ok('Tab goes to the next field', await form().locator('input[aria-label="Objective"]').evaluate(e => e === e.ownerDocument.activeElement)); await picture('21-role');
+	const start = form().locator('.monaco-button:has-text("Start Agent")'), both = '- Check the version twice.\n- Tag nothing.'; await text().fill('x'.repeat(3100)); await until('it is too long', async () => (await start.getAttribute('aria-disabled')) === 'true'); ok('more than can be told is refused', await form().locator('.hint.problem').last().isVisible()); await text().fill(both); await until('it fits', async () => (await start.getAttribute('aria-disabled')) !== 'true'); await start.click();
+	await until('it rests', () => agent('boss')?.state === 'idle'); ok('the agent is told its role with the change for it', told('boss').includes(`Your role: Release Manager\n${both}`)); ok('the role itself stays', own().at(-1).instructions === '- Check the version twice.');
+	await command('Agents: Roles'); await item('Release Manager').click(); await until('its text', async () => await field('Name').inputValue() === 'Release Manager'); await field('Instructions').fill('- Something else.'); await until('it is saved', () => own().at(-1).instructions === '- Something else.');
+	await row('Agents', 'Boss').click({ button: 'right' }); await page.locator('.monaco-menu .action-label:text-is("Goal...")').click(); await form().waitFor(); ok('an agent keeps what it was given', await text().inputValue() === both); await form().locator('input[aria-label="Objective"]').press('Escape'); await form().waitFor({ state: 'detached' }); ok('Escape closes the form', true);
+	await item('Reviewer (changed)').click(); await until('its text', async () => await field('Name').inputValue() === 'Reviewer'); await button('Restore').click(); await page.locator('.monaco-dialog-box .monaco-button:text-is("Restore")').click(); await item('Reviewer').waitFor(); await until('the first text', async () => !(await field('Instructions').inputValue()).includes('Azerbaijani')); ok('a standard role is restored', own().length === 1);
+}
+// Who is responsible for what, how far it is, and what it came to.
+async function tasks() {
+	const on = p => page.locator(`.sona-live ${p}`), tile = async name => (await on(`.tile:has(.label:text-is("${name}")) .value`).innerText()).trim(), column = name => on(`.column[aria-label="${name}"]`), person = name => on(`tbody tr:has(.name:text-is("${name}"))`), answer = (id, outcome, text) => tool('reviewer', 'answer', { id, outcome, text }), latest = text => status().requests.find(r => r.parts[0].text === text)?.id;
+	const give = async text => { tool('architect', 'task', { to: 'reviewer', text }); return until(text, () => latest(text)); }, card = (name, text) => column(name).locator(`.card:has-text("${text}")`);
+	await open(); await command('Agents: Tasks'); await on('p:has-text("No agent works in this session yet")').waitFor(); ok('it says what will be here', true); await start('Architect'); await start('Reviewer', 'Architect'); await command('Agents: Tasks'); await person('Reviewer').waitFor(); ok('without tasks there is no made-up number', await tile('Open') === '0' && await tile('Typical Time') === '–' && await on('.bar').count() === 0);
+	const one = await give('Review the parser.'), two = await give('Check the prices.'); hook('reviewer', 'stop'); await card('Waiting', 'Check the prices.').waitFor(); await until('it works', () => agent('reviewer').state === 'working'); answer(one, 'accepted', 'Starting.'); await card('In Progress', 'Review the parser.').waitFor(); ok('a task moves on when it is accepted', await column('Waiting').locator('.card').count() === 1 && await tile('Open') === '2');
+	answer(one, 'progress', 'Half of the files are read.'); await card('In Progress', 'Half of the files are read.').waitFor(); ok('the list says who works on what, and what was said last', (await person('Reviewer').innerText()).includes('Review the parser.') && (await person('Reviewer').innerText()).includes('Half of the files are read.') && !(await person('Architect').innerText()).includes('parser')); ok('the table fits beside a terminal', await on('.wide').evaluate(e => e.scrollWidth <= e.clientWidth)); await picture('22-tasks');
+	await sleep(1500); answer(one, 'done', 'No faults found.'); await card('Finished', 'No faults found.').waitFor(); ok('a finished one is counted, with its time', await tile('Done') === '1' && /^\d+ (sec|min)$/.test(await tile('Typical Time')) && await on('.bar').count() === 7 && await on('.period').last().getAttribute('aria-label').then(l => l.endsWith('1 task done')));
+	answer(two, 'accepted', 'Starting.'); await card('In Progress', 'Check the prices.').waitFor(); answer(two, 'failed', 'There is no price list.'); await card('Finished', 'Failed').waitFor(); ok('one that failed does not count as done', await tile('Done') === '1' && (await on('.tile:has(.label:text-is("Done"))').innerText()).includes('1 ended otherwise'));
+	await person('Reviewer').locator('.monaco-button').click(); const form = page.locator('.sona-start-agent'); await form.waitFor(); await form.locator('input[aria-label="Objective"]').fill('Review all of it.'); await form.locator('select[aria-label="Role"]').selectOption('Reviewer'); await form.locator('.monaco-button:has-text("Save")').click(); await until('its objective', async () => (await person('Reviewer').innerText()).includes('Review all of it.')); ok('the objective is set from here', await tile('Objectives Reached') === '0 of 1');
+	await card('Finished', 'No faults found.').click(); await page.locator('.part.panel .elastic-message-page .message:has-text("Half of the files are read.")').waitFor(); ok('a card opens the conversation', true); await page.click('.part.panel [aria-label^="Hide Panel"]');
+	const three = await give('Fix the names.'); hook('reviewer', 'stop'); answer(three, 'accepted', 'Starting.'); await card('In Progress', 'Fix the names.').waitFor(); await on('select[aria-label="Agent"]').selectOption('Architect'); await until('only its own', async () => await on('.card').count() === 0 && await on('tbody tr').count() === 1); ok('only one agent can be shown', await tile('Open') === '0'); await on('select[aria-label="Agent"]').selectOption('All Agents'); await on('select[aria-label="Time"]').selectOption('Last 30 Days'); await until('30 days', async () => await on('.period').count() === 30); await on('.chart').scrollIntoViewIfNeeded(); await on('.period').last().hover(); await sleep(1200); await picture('23-month');
+	await row('Agents', 'Reviewer').click({ button: 'right' }); await page.locator('.monaco-menu .action-label:text-is("Stop and Remove...")').click(); await page.locator('.monaco-dialog-box .monaco-button:has-text("Stop & Remove")').click(); await card('Needs You', 'Fix the names.').waitFor({ timeout: 60000 }); ok('an interrupted task waits for the person', await tile('Needs You') === '1'); await picture('24-needs-you'); await card('Needs You', 'Fix the names.').click(); await page.locator('.part.panel .decision:visible').waitFor(); ok('and leads to the decision', true); ok('no agent was asked anything for this', status().requests.length === 3);
+}
+// Who works, who rests, who waits for the person, and how it was before.
+async function monitor() {
+	const on = p => page.locator(`.sona-live ${p}`), tile = async name => (await on(`.tile:has(.label:text-is("${name}")) .value`).innerText()).trim(), agentRow = name => on(`.strip-row:has(.name:text-is("${name}"))`), says = (name, text) => until(`${name}: ${text}`, async () => (await agentRow(name).innerText()).includes(text), 20), look = text => on(`.look:has-text("${text}")`), file = () => join(sessions().at(-1), 'activity.jsonl');
+	await open(); await command('Agents: Monitor'); await on('p:has-text("No agent works in this session yet")').waitFor(); await start('Architect'); await start('Reviewer', 'Architect'); await command('Agents: Monitor'); await agentRow('Reviewer').waitFor(); await until('both rest', async () => await tile('Idle') === '2'); ok('when nothing stands out, it says so', await on('.well').isVisible() && await tile('Working Now') === '0');
+	await giveTask(); await says('Reviewer', 'Working for'); ok('who works, and on what', (await agentRow('Reviewer').innerText()).includes('Review the parser.') && await tile('Working Now') === '1'); ok('who rests, and why', (await agentRow('Architect').innerText()).includes('waits for Reviewer'));
+	hook('reviewer', 'permission'); await look('Reviewer waits for you').waitFor(); ok('who waits for the person stands on top', await tile('Waits for You') === '1' && (await look('Reviewer waits for you').innerText()).includes('In its terminal, for '));
+	// A command as Claude Code runs it, cut off from the terminal; and a helper, which is not.
+	act('architect', `perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", "echo \\$\\$ > ${H}/command; sleep 300; true"' &`); act('architect', 'perl -e "sleep 300" &');
+	await says('Architect', 'sleep still runs'); const runs = await on('.commands tbody tr').allInnerTexts(); ok('what an idle agent still runs, without its helpers', runs.length === 1 && /Architect\s+sleep\s+\d+ sec\s+0 %/.test(runs[0])); await picture('25-monitor'); const pid = +readFileSync(join(H, 'command'), 'utf8'); if (!(pid > 1)) { throw new Error('no process'); } process.kill(-pid); await on('p:has-text("No agent runs a command")').waitFor(); ok('until it ends', true);
+	await look('Reviewer waits for you').click(); await page.locator('.part.editor .tab.active:has-text("Reviewer")').waitFor(); ok('and leads to its terminal', true); hook('reviewer', 'tool'); await command('Agents: Monitor'); await look('Reviewer waits for you').waitFor({ state: 'detached' });
+	await sleep(3000); const written = readFileSync(file(), 'utf8'); ok('states are written down, and nothing that was said', written.includes('"blocked"') && !written.includes('parser')); ok('the strip shows also a short wait for the person', await agentRow('Reviewer').locator('.part.blocked').count() === 1); await on('select[aria-label="Time"]').selectOption('Last Hour'); await until('the work', () => agentRow('Reviewer').locator('.part.working').count()); ok('in an hour, short work too', true);
+	answerDone(); await until('done', () => status().requests[0].state === 'answered'); hook('reviewer', 'stop'); await says('Reviewer', 'Idle for'); await says('Architect', 'Idle for'); quit(); await ended();
+	// Six made-up hours before, with one in which Sona was closed.
+	const before = []; const now = Date.now(); let seed = 7; const random = () => (seed = seed * 16807 % 2147483647) / 2147483647; const states = { architect: 'idle', reviewer: 'idle' }; for (let at = now - 7 * 3600e3; at < now - 10 * 60e3; at += 60e3) { if (at > now - 4 * 3600e3 && at < now - 3 * 3600e3) { continue; } for (const n in states) { if (random() < 0.08) { states[n] = ['working', 'working', 'idle', 'blocked'][Math.floor(random() * 4)]; } } before.push(JSON.stringify({ at, states })); } writeFileSync(file(), before.join('\n') + '\n' + readFileSync(file(), 'utf8'));
+	await reopen(); await both(); await command('Agents: Monitor'); await agentRow('Reviewer').waitFor(); await until('the earlier hours', async () => await agentRow('Reviewer').locator('.part').count() > 10); ok('what was before is still there after quitting', /\d+ hr/.test(await agentRow('Reviewer').locator('.sums').innerText())); const strip = agentRow('Reviewer').locator('.strip'), box = await strip.boundingBox(); const tip = (share, text) => until(text, async () => { await page.mouse.move(box.x + box.width * share, box.y + 9); await page.mouse.move(box.x + box.width * share, box.y + 10); return (await strip.locator('.tip').innerText()).includes(text); }, 5); await tip(0.55, 'not recorded'); ok('a time nobody saw is not made up', true); await tip(0.3, ' to '); ok('a pointer names state and time', true); ok('its label is not cut off', await strip.locator('.tip').evaluate(e => { const page = e.closest('.sona-live').getBoundingClientRect(), tip = e.getBoundingClientRect(); return tip.right <= page.right && tip.left >= page.left; })); await picture('26-history');
+}
+async function reviews() {
+	const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: shop, encoding: 'utf8' }).trim();
+	git('init', '-q', '-b', 'main');
+	git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid'); git('config', 'commit.gpgsign', 'false');
+	const design = (kind, value) => writeFileSync(join(shop, 'sona.' + kind + '.json'), JSON.stringify(value));
+	const screen = entity => ({ screens: [{ title: 'Start', blocks: [{ kind: 'heading', text: 'Invoices' }] }, { title: 'Rows', blocks: [{ kind: 'table', entity }] }] });
+	design('models', { entities: [{ name: 'Invoice', primaryKey: 'id', fields: { id: 'string' } }] });
+	design('data', { Invoice: [{ id: 'Workspace row' }] });
+	design('mockups', screen('Invoice'));
+	git('add', '.'); git('commit', '-qm', 'base'); git('switch', '-qc', 'feature');
+	design('mockups', screen('MissingEntity'));
+	design('data', { Invoice: [{ id: 'Candidate row' }] });
+	writeFileSync(join(shop, 'change'), 'ready'); git('add', '.'); git('commit', '-qm', 'feature'); git('switch', '-q', 'main');
+	const build = code => execFileSync(process.execPath, [join(root, 'sona/check-merge.mjs'), 'feature', 'main', process.execPath, '-e', code], { cwd: shop, stdio: 'pipe' });
+	let rejected = false;
+	try { build('process.exit(0)'); } catch (error) { rejected = String(error.stderr).includes('Missing model MissingEntity on Rows'); }
+	ok('broken inactive screen blocks passing check', rejected && !git('for-each-ref', 'refs/sona/builds'));
+	git('switch', '-q', 'feature'); design('mockups', screen('Invoice')); git('add', '.'); git('commit', '-qm', 'repair'); git('switch', '-q', 'main');
+	let failed = false;
+	try { build('process.exit(1)'); } catch { failed = true; }
+	ok('failed build has no candidate', failed && !git('for-each-ref', 'refs/sona/builds'));
+	build("require('assert').equal(require('fs').readFileSync('change','utf8'),'ready')");
+	let sha = git('rev-parse', 'refs/sona/builds/+/feature/+');
+	ok('candidate has exact target and source parents', git('show', '-s', '--format=%P', sha) === git('rev-parse', 'main') + ' ' + git('rev-parse', 'feature'));
+	await open(); await start('Author', undefined, 'Developer');
+	for (const name of ['Alice', 'Bob']) { await start(name, undefined, 'Merge Request Reviewer'); }
+	const showSpecs = async () => page.locator('.part.activitybar .action-label[aria-label^="Specs"]').first().click();
+	await showSpecs();
+	const specs = page.locator('.sona-specs:visible'), choose = name => specs.getByRole('button', { name, exact: true });
+	await choose('+ New spec').click();
+	for (const [label, value] of [['Title', 'Parsing'], ['Objective', 'Handle empty input'], ['EARS requirement', 'When input is empty, the parser shall return zero.'], ['Given', 'a parser'], ['When', 'input is empty'], ['Then', 'the result is zero'], ['Test reference (optional)', 'test-empty']]) {
+		await specs.getByLabel(label, { exact: true }).fill(value);
+	}
+	await choose('Save draft').click();
+	const md = await specs.locator('pre').innerText();
+	ok('versioned Markdown with scenario and test reference', ['id: SPEC-001', 'status: draft', '## REQ-001', 'Given a parser', 'Then the result is zero', 'test-empty'].every(x => md.includes(x)));
+	await choose('Adopt v1').click(); await specs.getByText('Approved v1').waitFor();
+	await command('Agents: Plan');
+	const plan = page.locator('.sona-plan:visible'), button = name => plan.getByRole('button', { name, exact: true });
+	await button('Plan sprint').click(); await plan.getByLabel('Sprint goal').fill('Ship parser'); await plan.getByLabel('Definition of Done').fill('All checks pass'); await button('Save sprint').click();
+	await button('+ Add task').click();
+	for (const [label, value] of [['Objective', 'Parse input'], ['Reached when', 'Examples pass'], ['Source branch', 'feature'], ['Target branch', 'main']]) {
+		await plan.getByLabel(label, { exact: true }).fill(value);
+	}
+	await plan.getByLabel('Owner').selectOption('author');
+	await plan.getByLabel(/SPEC-001 v1 REQ-001/).check();
+	for (const name of ['Include in sprint', 'Reviewer · alice', 'Reviewer · bob']) { await plan.getByLabel(name).check(); }
+	await button('Save task').click(); await button('Sprint').click(); await button('Assign to Author').click();
+	await button('Merge Requests').click(); await button('Open review').click();
+	let text = await plan.locator('code').innerText({ timeout: 8000 });
+	ok('review tied to tested merge', text.includes(sha));
+	await button('Preview candidate').click();
+	const frozen = page.locator('.sona-design:visible');
+	await frozen.getByText('Read-only candidate · ' + sha).waitFor({ timeout: 10000 });
+	await frozen.getByRole('button', { name: 'Rows' }).click();
+	await frozen.getByText('Candidate row').waitFor();
+	ok('review shows exact candidate and saved criteria', (await frozen.innerText()).includes('SPEC-001 v1 REQ-001') && !(await frozen.innerText()).includes('Workspace row') && await frozen.getByRole('button', { name: /Edit|Create/ }).count() === 0);
+	await frozen.getByRole('button', { name: 'Data Models' }).click();
+	await frozen.locator('.entity').waitFor();
+	ok('same commit supplies schema', (await frozen.innerText()).includes('Invoice'));
+	await command('Agents: Plan');
+	const brief = readFileSync(join(sessions().at(-1), 'briefs/author'), 'utf8');
+	await until('owner knows submission is already open', () => readFileSync(join(sessions().at(-1), 'briefs/author'), 'utf8').includes('Sona review already open for ' + sha));
+	ok('sprint and review criteria reach owner', ['Ship parser', 'All checks pass', 'alice, bob', 'SPEC-001 v1 REQ-001', 'Then the result is zero'].every(x => brief.includes(x)));
+	await button('Brief Alice').click();
+	const alice = () => readFileSync(join(sessions().at(-1), 'briefs/alice'), 'utf8');
+	await until('review brief', () => alice().includes(sha));
+	ok('reviewer gets criteria and exact ballot', ['Ship parser', 'All checks pass', 'SPEC-001 v1 REQ-001', 'test-empty', 'SONA-MR', 'APPROVE|CHANGES'].every(x => alice().includes(x)));
+	const vote = (name, choice) => tool(name, 'tell', { to: 'author', text: text.match(/SONA-MR [^ ]+ [^ ]+/)[0] + ' ' + choice + ' evidence' });
+	const complete = button('Verify & complete');
+	vote('alice', 'APPROVE'); await plan.getByText('alice · Approved · evidence').waitFor();
+	ok('one of two cannot accept', await complete.isDisabled());
+	vote('bob', 'CHANGES'); await plan.getByText('bob · Changes requested · evidence').waitFor();
+	ok('dissent blocks acceptance', await complete.isDisabled());
+	vote('bob', 'APPROVE'); await until('consensus', () => complete.isEnabled());
+	await complete.click(); await plan.locator('.notice:has-text("fast-forward")').waitFor();
+	ok('consensus alone does not integrate', git('rev-parse', 'main') !== sha);
+	git('switch', '-q', 'feature'); git('commit', '--allow-empty', '-qm', 'revision'); git('switch', '-q', 'main');
+	await complete.click(); await plan.locator('.notice:has-text("Branches changed")').waitFor();
+	ok('changed head rejected', git('rev-parse', 'main') !== sha);
+	build("require('assert').equal(require('fs').readFileSync('change','utf8'),'ready')");
+	sha = git('rev-parse', 'refs/sona/builds/+/feature/+');
+	await button('Check build').click();
+	await until('revised candidate', async () => (await plan.locator('code').innerText()).includes(sha));
+	text = await plan.locator('code').innerText();
+	await until('old review retired', () => alice().includes('Stop this assignment') && !alice().includes('SONA-MR'));
+	ok('obsolete reviewer brief withdrawn', true);
+	await button('Start review by Alice').click();
+	await until('reviewer reassigned to new candidate', () => alice().includes(sha) && existsSync(join(sessions().at(-1), 'briefs/alice.now')));
+	ok('reviewer can wake for a replacement round', true);
+	ok('rebuild requires two fresh votes', await complete.isDisabled() && await plan.getByText(/· Pending/).count() === 2);
+	vote('alice', 'APPROVE'); vote('bob', 'APPROVE'); await until('fresh consensus', () => complete.isEnabled());
+	git('merge', '--ff-only', sha); await complete.click(); await plan.locator('article[data-state=Done]').waitFor();
+	ok('exact reviewed merge can complete', git('rev-parse', 'main') === sha);
+	await showSpecs(); await specs.getByText(/T1 Parse input/).waitFor();
+	ok('spec linked to merge candidate', (await specs.innerText()).includes(sha));
+	await choose('Revise').click(); await specs.getByLabel('Then', { exact: true }).fill('return a numeric zero');
+	await choose('Save draft').click(); await choose('Adopt v2').click();
+	await specs.getByText(/Older version/).waitFor();
+	ok('revision preserves completed history', await specs.locator('details').count() === 2 && (await specs.innerText()).includes(sha));
+}
+
+async function coordination() {
+	await open();
+	const plan = () => page.locator('.sona-plan:visible');
+	const show = async () => {
+		await page.locator('.part.activitybar .action-label[aria-label^="Plan"]').first().click();
+		await plan().getByText('+ Add task', { exact: true }).waitFor();
+	};
+	const button = (label, parent = plan()) => parent.getByRole('button', { name: label, exact: true });
+	const task = id => plan().locator(`article[data-task="${id}"]`);
+	const state = async (id, value) => until('T' + id + ' ' + value, async () => await task(id).getAttribute('data-state', { timeout: 500 }) === value);
+	const brief = name => readFileSync(join(sessions().at(-1), 'briefs', name), 'utf8');
+	const receive = async (name, id, text) => {
+		const file = join(H, 'delivery-' + id);
+		act(name, `echo '{}' | ${EM} --home "$S" hook claude tool > ${file}`);
+		await until('engine delivered T' + id, () => readFileSync(file, 'utf8').includes('[T' + id + '] ' + text), 12);
+		hook(name, 'stop');
+		await until('agent resting after T' + id, () => agent(name).state === 'idle');
+	};
+	const add = async (id, objective, criterion, owner, needs) => {
+		await button('+ Add task').click();
+		await plan().getByLabel('Objective', { exact: true }).fill(objective);
+		await plan().getByLabel('Reached when').fill(criterion);
+		await plan().getByLabel('Owner').selectOption(owner);
+		for (const n of needs) { await plan().getByRole('checkbox', { name: new RegExp('^T' + n + ' ') }).check(); }
+		await button('Save task').click();
+		await task(id).waitFor();
+	};
+	await show();
+	await button('Edit goal').click();
+	await plan().getByLabel('Session goal', { exact: true }).fill('Ship a reliable parser');
+	await button('Save session goal').click();
+	await plan().getByText('Ship a reliable parser', { exact: true }).waitFor();
+	await start('Architect'); await start('Reviewer', 'Architect'); await show();
+	ok('both agents see the session goal', ['architect', 'reviewer'].every(n => brief(n).includes('Ship a reliable parser')));
+	await add(1, 'Specify the grammar', 'Examples cover empty input', 'architect', []);
+	await add(2, 'Check the examples', 'All examples parse', 'reviewer', [1]);
+	await add(3, 'Write the reference', 'Every rule has an example', 'architect', [1]);
+	await add(4, 'Review the release', 'No gaps remain', 'reviewer', [2, 3]);
+	await state(1, 'Ready'); await state(2, 'Waiting');
+	ok('no implicit assignment or premature dispatch', !brief('architect').includes('Specify the grammar') && !(await button('Assign to Reviewer', task(2)).count()));
+	await button('Edit', task(1)).click();
+	await plan().getByRole('checkbox', { name: /^T4 / }).check();
+	await button('Save task').click();
+	await plan().locator('.notice:has-text("depend on itself")').waitFor();
+	await button('Cancel').click();
+	ok('a cycle is rejected without changing the plan', await task(1).getAttribute('data-state') === 'Ready');
+	await button('Assign to Architect', task(1)).click(); await state(1, 'Assigned');
+	ok('the assignment reaches just its owner with its criterion', brief('architect').includes('[T1] Specify the grammar') && brief('architect').includes('Examples cover empty input') && !brief('reviewer').includes('Specify the grammar'));
+	await receive('architect', 1, 'Specify the grammar');
+	ok('engine delivers the first objective', true);
+	await button('Verify & complete', task(1)).click(); await state(1, 'Done'); await state(2, 'Ready'); await state(3, 'Ready');
+	ok('two parallel tasks become ready and neither starts', !brief('reviewer').includes('Check the examples') && !brief('architect').includes('Write the reference'));
+	await button('Assign to Reviewer', task(2)).click(); await state(2, 'Assigned');
+	await button('Assign to Architect', task(3)).click(); await state(3, 'Assigned');
+	await Promise.all([receive('reviewer', 2, 'Check the examples'), receive('architect', 3, 'Write the reference')]);
+	ok('engine delivers separate objectives on both branches', true);
+	await button('Verify & complete', task(2)).click(); await state(2, 'Done'); await state(4, 'Waiting');
+	await button('Dependencies').click();
+	ok('three dependency stages', await plan().locator('section').count() === 3);
+	await button('Board').click();
+	ok('four board columns', await plan().locator('section').count() === 4);
+	await button('Outline').click(); await picture('plan');
+	if (pictures) { await plan().screenshot({ path: join(pictures, 'plan-page.png') }); }
+	await button('Verify & complete', task(3)).click(); await state(4, 'Ready');
+	ok('the final task waits for both branches', !brief('reviewer').includes('Review the release'));
+	await command('Developer: Reload Window'); await sleep(2500); await window(); await show();
+	await state(1, 'Done'); await state(3, 'Done'); await state(4, 'Ready');
+	ok('reload restores the plan and assignments stay manual', await plan().locator('article').count() === 4 && !brief('reviewer').includes('Review the release'));
+	await button('Assign to Reviewer', task(4)).click(); await state(4, 'Assigned');
+	await receive('reviewer', 4, 'Review the release');
+	ok('engine delivers the final objective after reload', true);
+	await button('Verify & complete', task(4)).click(); await state(4, 'Done');
+	ok('all four tasks verified, no broker tasks invented', await plan().locator('[data-state="Done"]').count() === 4 && status().requests.length === 0);
+	await add(5, 'Prepare handoff', 'Summary written', 'reviewer', [4]);
+	await button('Assign & start', task(5)).click(); await state(5, 'Assigned');
+	const reminder = join(sessions().at(-1), 'briefs/reviewer.now');
+	await until('owner wake', () => existsSync(reminder));
+	ok('dispatch writes one wake request', existsSync(reminder));
+	await button('Send feedback & resume', task(5)).click();
+	await plan().getByLabel('Failure or new evidence for Reviewer').fill('Preserve the fixture. Check the two-tool case.');
+	await button('Send & resume').click();
+	await until('recovery evidence', () => readFileSync(reminder, 'utf8').includes('two-tool case'));
+	ok('recovery sends the actual failure to the owner', true);
+	await button('Send feedback & resume', task(5)).click();
+	const draft = plan().getByLabel('Failure or new evidence for Reviewer');
+	await draft.fill('Also check the date boundary.');
+	await button('Send & resume').click();
+	await plan().locator('.notice:has-text("still waiting")').waitFor();
+	ok('unread feedback survives and the new draft stays editable', readFileSync(reminder, 'utf8').includes('two-tool case') && await draft.inputValue() === 'Also check the date boundary.');
+	// Simulate pickup in the isolated scripted session, then retry the preserved form.
+	if (!reminder.startsWith(H + '/')) { throw new Error('expected a test session'); }
+	rmSync(reminder);
+	await button('Send & resume').click();
+	await until('second message after pickup', () => readFileSync(reminder, 'utf8') === 'Also check the date boundary.');
+	ok('draft can be sent after pickup', !await draft.isVisible());
+	await button('Refresh brief', task(5)).click();
+	await button('Edit goal').click();
+	const sessionGoal = plan().getByLabel('Session goal', { exact: true });
+	await button('Save session goal').click();
+	await button('Edit goal').click();
+	await sessionGoal.fill('Verify the examples with the revised cutoff.');
+	ok('refresh and an unchanged goal keep unread feedback', readFileSync(reminder, 'utf8') === 'Also check the date boundary.');
+	await button('Save session goal').click();
+	await until('new session goal', () => brief('reviewer').includes('revised cutoff'));
+	ok('changed goal withdraws earlier feedback', !existsSync(reminder));
+	const reviewer = agent('reviewer');
+	if (!sessions().at(-1).startsWith(H + '/') || !(reviewer.pid > 1)) { throw new Error('expected the scripted reviewer'); }
+	process.kill(reviewer.pid);
+	await task(5).getByText(/Owner offline/).waitFor();
+	await button('Withdraw objective', task(5)).click(); await state(5, 'Waiting');
+	await button('Edit', task(5)).click();
+	await plan().getByLabel('Owner').selectOption('architect');
+	await button('Save task').click(); await state(5, 'Ready');
+	ok('an offline assignment can be withdrawn and replanned without starting it', !brief('architect').includes('Prepare handoff') && !brief('reviewer').includes('Prepare handoff'));
+}
+
+async function design() {
+	await open();
+	const nav = name => page.locator(`.part.activitybar .action-label[aria-label^="${name}"]`).first().click();
+	const panel = page.locator('.sona-design:visible');
+	const click = name => panel.getByRole('button', { name, exact: true }).click();
+	const file = name => join(shop, 'sona.' + name + '.json');
+	await nav('Data Models');
+	await panel.locator('.diagram svg path').waitFor({ state: 'attached', timeout: 12000 });
+	ok('ERD has two entities and one relationship', await panel.locator('.entity').count() === 2 && await panel.locator('.diagram path').count() === 1);
+	ok('example leaves project untouched', !existsSync(file('models')));
+	await picture('models');
+	for (const [kind, destination] of [['models', 'Data Models'], ['data', 'Data Models'], ['mockups', 'Preview']]) {
+		await nav(destination);
+		await click('Create sona.' + kind + '.json');
+		await until('created ' + kind, () => existsSync(file(kind)));
+		await page.locator('.tab.active:has-text("sona.' + kind + '.json")').waitFor();
+	}
+	await nav('Data Models'); await click('Schema'); await panel.getByText(/projectId.*References Project/).waitFor();
+	await click('Mock data'); await panel.getByText('Orchard', { exact: true }).waitFor();
+	ok('schema and mock rows', await panel.locator('tbody tr').count() === 4);
+	await nav('Preview'); await click('Phone'); await click('View tasks');
+	await panel.locator('.frame.phone table').waitFor();
+	ok('screen change focuses destination', await panel.locator('.frame h2').evaluate(el => el.ownerDocument.activeElement === el));
+	ok('wireframe navigates in phone mode', await panel.locator('.frame.phone tbody tr').count() === 2);
+	await click('Desktop'); await panel.locator('.frame:not(.phone) table').waitFor();
+	await picture('preview');
+	await panel.getByRole('button', { name: 'Phone' }).focus();
+	const data = JSON.parse(readFileSync(file('data'), 'utf8'));
+	data.Task[0].title = 'Revised by fixture';
+	writeFileSync(file('data'), JSON.stringify(data));
+	await panel.getByText('Revised by fixture').waitFor({ timeout: 12000 });
+	ok('saved fixture changes reach preview', true);
+	ok('reload restores keyboard focus', await panel.getByRole('button', { name: 'Phone' }).evaluate(el => el.ownerDocument.activeElement === el));
+	data.Task[0].projectId = 999;
+	writeFileSync(file('data'), JSON.stringify(data));
+	await panel.getByText(/Missing Project for Task.projectId/).waitFor({ timeout: 12000 });
+	ok('missing parent reported', !await panel.locator('tbody tr').count());
+	await command('Agents: Roles');
+	const roles = page.locator('.sona-roles .item .name');
+	await roles.first().waitFor();
+	const names = await roles.allTextContents();
+	ok('design and data roles available beside Architect', names.length === 15 && ['UI/UX Designer', 'Wireframe Designer', 'Data Modeler', 'Mock Data Generator', 'Architect'].every(name => names.includes(name)));
+}
+
+async function isolatedCheckout() {
+	const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: shop, encoding: 'utf8' }).trim();
+	git('init', '-q', '-b', 'main'); git('add', '.');
+	git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-qm', 'base');
+	// Record the working directory and the one argument of interest. No model or real Codex configuration.
+	const stub = join(H, 'bin/codex');
+	writeFileSync(stub, `#!/bin/sh
+if [ "$1" = app-server ]; then
+  touch "\${3#unix://}"
+  sleep 15
+  exit
+fi
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = --cd ]; then printf '%s\\n' "$PWD" "$2" > ${H}/checkout; exit; fi
+  shift
+done
+`); chmodSync(stub, 0o755);
+	await open();
+	await command('Agents: Start Agent');
+	const form = page.locator('.sona-start-agent:visible');
+	await form.locator('select[aria-label="Provider"]').selectOption('Codex');
+	await form.locator('input[aria-label="Name"]').fill('Builder');
+	await form.getByRole('checkbox', { name: /separate Git worktree/ }).check();
+	await form.locator('.monaco-button:has-text("Start Agent")').click();
+	await until('Codex checkout argument', () => existsSync(join(H, 'checkout')));
+	const [cwd, dir] = readFileSync(join(H, 'checkout'), 'utf8').trim().split('\n');
+	ok('EM runs in the shared project', realpathSync(cwd) === shop);
+	ok('Codex gets a separate checkout', dir !== shop && git('-C', dir, 'branch', '--show-current').match(/^sona\/[a-f0-9]{8}\/builder$/));
+	ok('original checkout untouched', git('status', '--porcelain') === '' && git('branch', '--show-current') === 'main');
+}
+
+async function fullPages() {
+	await open(); await start('Architect'); await start('Reviewer', 'Architect'); await twoTerminals();
+	const visible = () => page.locator('.part.editor .terminal-wrapper:visible').count();
+	await until('initial split', async () => await visible() === 2);
+	for (const name of ['Plan', 'Tasks', 'Monitor', 'Specs', 'Data Models', 'Preview', 'Roles']) {
+		await command('Agents: ' + name);
+		await until(name + ' occupies the editor area', async () => await visible() === 0 && await page.locator('.part.editor .elastic-message-page:visible').count() === 1);
+		ok(name + ' gets the full editor width', await page.locator('.part.editor').evaluate(el => el.querySelector('.elastic-message-page').getBoundingClientRect().width >= el.clientWidth - 5));
+	}
+	await row('Agents', 'Reviewer').click();
+	await until('restored split', async () => await visible() === 2);
+	ok('both terminals survive switching back', agent('reviewer').state === 'idle' && agent('architect').state === 'idle');
+	const resize = width => page.evaluate(w => window.resizeTo(w, 700), width);
+	await resize(790);
+	await until('narrow layout', async () => await visible() === 1);
+	await command('Agents: Tasks');
+	await until('narrow full page', async () => await visible() === 0);
+	await resize(1440);
+	await until('wide full page', async () => await page.locator('.part.editor .elastic-message-page:visible').evaluate(el => el.clientWidth > 850));
+	await row('Agents', 'Architect').click();
+	await until('both agents after resizing on Tasks', async () => await visible() === 2);
+	ok('resize restores two terminals without a leftover page', await page.locator('.part.editor .elastic-message-page:visible').count() === 0);
+}
+
+async function navigation() {
+	await open();
+	const button = name => page.locator(`.part.activitybar .action-item:has(.action-label[aria-label^="${name}"])`).first();
+	const badge = name => button(name).locator('.badge-content').textContent();
+	await button('Tasks').waitFor();
+	const labels = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.slice(0, 8).map(item => item.getAttribute('aria-label')));
+	ok('Agents, Specs, Data Models, Preview, Plan, Tasks, Monitor and Needs You lead the activity bar', ['Agents', 'Specs', 'Data Models', 'Preview', 'Plan', 'Tasks', 'Monitor', 'Needs You'].every((name, index) => labels[index]?.startsWith(name)));
+	const icons = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.slice(0, 8).map(item => item.className.split(' ')));
+	ok('each destination has its own native icon', ['agent', 'book', 'database', 'preview', 'type-hierarchy', 'checklist', 'pulse', 'bell'].every((icon, index) => icons[index].includes('codicon-' + icon)));
+	await button('Tasks').click();
+	await page.locator('.tab.active:has-text("Tasks")').waitFor();
+	await button('Agents').focus();
+	for (let i = 0; i < 6; i++) { await page.keyboard.press('ArrowDown'); }
+	await until('keyboard focus on Monitor', async () => button('Monitor').evaluate(e => e.contains(e.ownerDocument.activeElement)), 3);
+	await page.keyboard.press('Enter');
+	await page.locator('.tab.active:has-text("Monitor")').waitFor();
+	ok('the keyboard opens Monitor from Tasks', true);
+	await button('Tasks').click();
+	await page.locator('.tab.active:has-text("Tasks")').waitFor();
+	ok('the pages are reused', await page.locator('.part.editor .tab:has-text("Tasks")').count() === 1);
+	await button('Needs You').click();
+	await page.locator('.part.panel .elastic-message-page:has-text("Nothing needs you")').waitFor();
+	ok('opens decisions even when empty', !await badge('Needs You'));
+	await start('Architect'); await start('Reviewer', 'Architect');
+	await until('running count', async () => await badge('Agents') === '2');
+	await giveTask();
+	await until('unfinished count', async () => await badge('Tasks') === '1');
+	ok('one active task, no alerts', !await badge('Monitor') && !await badge('Needs You'));
+	const groups = await page.locator('.editor-group-container').count();
+	await button('Monitor').click();
+	await page.locator('.tab.active:has-text("Monitor")').waitFor();
+	ok('navigation keeps both terminals', await page.locator('.editor-group-container').count() === groups && starts().length === 2 && ['architect', 'reviewer'].every(name => agent(name)?.state !== 'gone'));
+	const reviewer = agent('reviewer');
+	if (!sessions().at(-1).startsWith(H + '/') || !(reviewer.pid > 1)) { throw new Error('expected the scripted reviewer'); }
+	process.kill(reviewer.pid);
+	await until('pending decision', async () => await badge('Needs You') === '1' && await badge('Monitor') === '1');
+	await page.locator('.sona-live button.look:has-text("Review the parser.")').waitFor();
+	ok('the Monitor badge matches Worth a Look', await page.locator('.sona-live button.look:visible').count() === Number(await badge('Monitor')));
+	await button('Needs You').click();
+	await page.locator('.part.panel .decision:visible').waitFor();
+	ok('an interrupted task still counts until resolved', await badge('Tasks') === '1' && await badge('Agents') === '1');
+	await picture('navigation');
+	if (pictures) {
+		const box = await page.locator('.part.sidebar').boundingBox();
+		await page.screenshot({ path: join(pictures, 'navigation-detail.png'), clip: { x: 0, y: box.y, width: box.x + box.width, height: 410 } });
+	}
+}
+
+const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
+try {
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout })[process.env.PART](); console.log(`${checks} checks passed`);
+} catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
+finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode) { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

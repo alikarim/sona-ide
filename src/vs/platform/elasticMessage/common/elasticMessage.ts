@@ -1,0 +1,126 @@
+/*---------------------------------------------------------------------------------------------
+ *  Part of Sona. This file does not come from Code - OSS.
+ *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
+ *--------------------------------------------------------------------------------------------*/
+
+import { Event } from '../../../base/common/event.js';
+import { createDecorator } from '../../instantiation/common/instantiation.js';
+
+export const IElasticMessageService = createDecorator<IElasticMessageService>('elasticMessageService');
+export const ELASTIC_MESSAGE_CHANNEL = 'elasticMessage';
+
+/** What the broker of Elastic Message answers (em/0.3, `specs/02-protocol.md` there). Names are those on the wire. */
+export interface IEmMessage {
+	readonly id: string;
+	readonly seq: number;
+	readonly thread: string;
+	/** An agent, or `broker` for a notice. */
+	readonly from: string;
+	readonly to: readonly string[];
+	readonly kind: string;
+	readonly parts: readonly IEmPart[];
+	readonly reply_to?: string;
+	readonly created_at: string;
+}
+
+export interface IEmPart {
+	readonly type: string;
+	readonly text?: string;
+	readonly data?: unknown;
+	readonly path?: string;
+	readonly blob?: string;
+	readonly lines?: string;
+	readonly url?: string;
+}
+
+export interface IEmAgent {
+	readonly name: string;
+	readonly host: string;
+	readonly state: string;
+	readonly project: string;
+	/** The process that started it, while it runs. */
+	readonly pid?: number | null;
+}
+
+export interface IEmRequest {
+	readonly id: string;
+	readonly thread: string;
+	readonly from: string;
+	readonly to: string;
+	readonly kind: string;
+	readonly state: string;
+	readonly reminders: number;
+	/** Each asking has a number. */
+	readonly attempt: number;
+	/** Why it changed last: `undelivered`, `not_accepted`, `unresolved` or `time_unknown`; `null` for another reason. */
+	readonly why: string | null;
+	/** `asked` if the receiver was asked to look whether the work was done and has not said; or what it said. */
+	readonly checked: string | null;
+	/** What the receiver found when it looked, oldest first. */
+	readonly findings: readonly IEmFinding[];
+	/** How many it reported in this attempt. */
+	readonly findings_total: number;
+	readonly waits_for: string | null;
+	readonly parts: readonly IEmPart[];
+	readonly history: readonly { readonly event: string; readonly cause: string; readonly at: number; readonly why?: string }[];
+}
+
+export interface IEmFinding {
+	readonly attempt: number;
+	/** `not_done` or `unclear`. */
+	readonly found: string;
+	readonly note: string;
+	readonly at: number;
+}
+
+export interface IEmPage {
+	readonly messages: readonly IEmMessage[];
+	readonly more: boolean;
+}
+
+export interface IEmState {
+	readonly connected: boolean;
+	/** Why there is no connection, for the person. */
+	readonly problem?: string;
+	readonly agents: readonly IEmAgent[];
+	/** Requests that are not closed. */
+	readonly requests: readonly IEmRequest[];
+}
+
+/** A command that an agent has started and that still runs. Its arguments are not read. */
+export interface IEmCommand {
+	readonly pid: number;
+	readonly program: string;
+	readonly seconds: number;
+	/** In percent of one processor, with everything below it. */
+	readonly cpu: number;
+	/** In bytes, with everything below it. */
+	readonly memory: number;
+}
+
+/** The id of a session: the name of its folder, so nothing that could lead elsewhere. */
+export const SESSION_ID = /^[a-z0-9]{4,32}$/;
+
+/**
+ * Reads from the brokers. Each session has a store and a broker of its own, so agents of two sessions cannot see each
+ * other. There is deliberately nothing here that sends, answers or decides.
+ */
+export interface IElasticMessageService {
+	readonly _serviceBrand: undefined;
+	onDynamicDidChangeState(session: string): Event<IEmState>;
+	/** Messages that came after the newest page that somebody has read. May repeat. */
+	onDynamicDidReceiveMessages(session: string): Event<readonly IEmMessage[]>;
+	getState(session: string): Promise<IEmState>;
+	/** The newest messages, or those before a `seq`. */
+	getMessages(session: string, before?: number): Promise<IEmPage>;
+	/** What the agents of a session run now, by their names. */
+	getCommands(session: string): Promise<{ readonly [agent: string]: readonly IEmCommand[] }>;
+	/** The committed design files for a local candidate. */
+	getCandidateDesign(folder: string, commit: string): Promise<Record<string, string>>;
+	agentWorktree(folder: string, session: string, name: string, create: boolean): Promise<string>;
+	getMergeBuild(folder: string, source: string, target: string): Promise<{ candidate: string; merged: boolean }>;
+	/** The folder with a folder for each session. */
+	getHome(): Promise<string>;
+	/** The sessions that a window shows now. */
+	getOpen(): Promise<string[]>;
+}

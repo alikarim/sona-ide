@@ -1,0 +1,170 @@
+/*---------------------------------------------------------------------------------------------
+ *  Part of Sona. This file does not come from Code - OSS.
+ *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as assert from 'assert';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { createServer, Server, Socket } from 'net';
+import { tmpdir } from 'os';
+import { Event } from '../../../../base/common/event.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { join } from '../../../../base/common/path.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { NullLogService } from '../../../log/common/log.js';
+import { IEmMessage, IEmState } from '../../common/elasticMessage.js';
+import { BrokerWatch, ElasticMessageService } from '../../node/elasticMessageService.js';
+
+/** Speaks the broker's side of the socket, with messages that the test adds. */
+class FakeBroker {
+	readonly seqs: number[] = [];
+	readonly asked: string[] = [];
+	readonly sockets = new Set<Socket>();
+	private server: Server | undefined;
+
+	constructor(private readonly path: string) { }
+
+	start(): Promise<void> {
+		this.server = createServer(socket => {
+			this.sockets.add(socket);
+			socket.on('close', () => this.sockets.delete(socket));
+			let rest = '';
+			let sending = Promise.resolve();
+			socket.on('data', data => {
+				const lines = (rest + data).split('\n');
+				rest = lines.pop()!;
+				for (const line of lines) {
+					const { id, method, params } = JSON.parse(line);
+					this.asked.push(method);
+					const answer = JSON.stringify({ id, result: this.answer(method, params) }) + '\n';
+					// One after another, but in pieces
+					sending = sending.then(() => new Promise(resolve => socket.write(answer.slice(0, 7), () => setImmediate(() => socket.write(answer.slice(7), () => resolve())))));
+				}
+			});
+		});
+		return new Promise(resolve => this.server!.listen(this.path, resolve));
+	}
+
+	private answer(method: string, params: { after?: number; before?: number; limit: number }): unknown {
+		if (method === 'participants.list') {
+			return [{ name: 'architect', host: 'claude', state: 'idle', project: '/p' }];
+		}
+		if (method === 'requests.list') {
+			return [];
+		}
+		const after = this.seqs.filter(seq => params.after !== undefined ? seq > params.after : seq < (params.before ?? Infinity));
+		const page = params.after !== undefined ? after.slice(0, params.limit) : after.slice(-params.limit);
+		return { messages: page.map(seq => ({ seq, id: `msg_${seq}`, thread: 't', from: 'a', to: ['b'], kind: 'inform', parts: [], created_at: '' })), more: page.length < after.length };
+	}
+
+	stop(): Promise<void> {
+		for (const socket of this.sockets) {
+			socket.destroy();
+		}
+		return new Promise(resolve => this.server!.close(() => resolve()));
+	}
+}
+
+suite('ElasticMessageService', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	let home: string;
+	let broker: FakeBroker;
+	let service: BrokerWatch;
+	let received: number[];
+
+	setup(async () => {
+		home = mkdtempSync(join(tmpdir(), 'em'));
+		broker = new FakeBroker(join(home, 'broker.sock'));
+		service = store.add(new BrokerWatch(home, join(home, 'no-such-program'), new NullLogService()));
+		received = [];
+		store.add(service.onDidReceiveMessages((messages: readonly IEmMessage[]) => received.push(...messages.map(message => message.seq))));
+	});
+
+	teardown(async () => {
+		await broker.stop().catch(() => { });
+		rmSync(home, { recursive: true, force: true });
+	});
+
+	test('reads the state and hands on only messages that are new, in order and complete', async () => {
+		broker.seqs.push(1, 2, 3);
+		await broker.start();
+		const state = Event.toPromise(service.onDidChangeState);
+		assert.deepStrictEqual((await state).agents.map(agent => agent.name), ['architect']);
+		store.add(service.onDidChangeState(() => { }));
+		assert.deepStrictEqual((await service.getMessages()).messages.map(message => message.seq), [1, 2, 3]);
+		// More than one page, with a gap
+		for (let seq = 5; seq < 456; seq++) {
+			broker.seqs.push(seq);
+		}
+		while (received.length < 451) {
+			await Event.toPromise(service.onDidReceiveMessages);
+		}
+		assert.deepStrictEqual(received, broker.seqs.slice(3));
+		assert.deepStrictEqual((await service.getMessages(3)).messages.map(message => message.seq), [1, 2]);
+	});
+
+	test('says why there is no connection, and connects when the broker is there', async () => {
+		const states: boolean[] = [];
+		const first = Event.toPromise(service.onDidChangeState);
+		store.add(service.onDidChangeState(state => states.push(state.connected)));
+		const state = await first;
+		assert.strictEqual(state.connected, false);
+		assert.ok(state.problem?.includes('em run'));
+		await broker.start();
+		assert.strictEqual((await Event.toPromise(service.onDidChangeState)).connected, true);
+		await broker.stop();
+		assert.strictEqual((await Event.toPromise(service.onDidChangeState)).connected, false);
+		assert.deepStrictEqual(states, [false, true, false]);
+	});
+
+	test('says that a session is of another version, and leaves it as it is', async () => {
+		const store2 = Buffer.alloc(100);
+		store2.writeUInt32BE(2, 60);
+		writeFileSync(join(home, 'em.db'), store2);
+		const program = join(home, 'em');
+		writeFileSync(program, `#!/bin/sh\ntouch '${home}/started'\n`, { mode: 0o755 });
+		const old = store.add(new BrokerWatch(home, program, new NullLogService()));
+		const state = await Event.toPromise(old.onDidChangeState);
+		assert.ok(state.problem?.includes('another version'));
+		assert.deepStrictEqual([existsSync(join(home, 'started')), readFileSync(join(home, 'em.db')).equals(store2)], [false, true]);
+	});
+
+	test('keeps no connection while nobody watches, so that the broker can leave', async () => {
+		await broker.start();
+		await Event.toPromise(service.onDidChangeState); // the listener is gone after the first event
+		await Promise.all([...broker.sockets].map(socket => new Promise(resolve => socket.once('close', resolve))));
+		assert.strictEqual((await service.getState()).agents.length, 0, 'what was seen last may be wrong by now');
+		const asked = broker.asked.length;
+		await new Promise(resolve => setTimeout(resolve, 1200));
+		assert.strictEqual(broker.asked.length, asked);
+	});
+
+	test('asks only for what can be read', async () => {
+		await broker.start();
+		await Event.toPromise(service.onDidChangeState);
+		await service.getMessages();
+		assert.deepStrictEqual([...new Set(broker.asked)].sort(), ['messages.list', 'participants.list', 'requests.list']);
+	});
+
+	test('each session has a broker of its own, and one without agents needs none', async () => {
+		const sessions = store.add(new ElasticMessageService(home, join(home, 'no-such-program'), new NullLogService()));
+		mkdirSync(join(home, 'aaaa'));
+		const own = new FakeBroker(join(home, 'aaaa', 'broker.sock'));
+		await own.start();
+		const seen = new Map<string, IEmState>();
+		const listeners = store.add(new DisposableStore());
+		for (const id of ['aaaa', 'bbbb']) {
+			listeners.add(sessions.onDynamicDidChangeState(id)(state => seen.set(id, state)));
+		}
+		while (seen.size < 2) {
+			await new Promise(resolve => setTimeout(resolve, 20));
+		}
+		assert.deepStrictEqual([...seen].sort().map(([id, state]) => [id, state.connected, state.agents.length]), [['aaaa', true, 1], ['bbbb', true, 0]]);
+		assert.deepStrictEqual([existsSync(join(home, 'bbbb')), (await sessions.getOpen()).sort()], [false, ['aaaa', 'bbbb']]);
+		listeners.dispose();
+		assert.deepStrictEqual(await sessions.getOpen(), []);
+		await assert.rejects(sessions.getState('../aaaa'));
+		await own.stop();
+	});
+});

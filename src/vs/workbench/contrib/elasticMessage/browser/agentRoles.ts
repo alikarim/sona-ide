@@ -1,0 +1,312 @@
+/*---------------------------------------------------------------------------------------------
+ *  Part of Sona. This file does not come from Code - OSS.
+ *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
+ *--------------------------------------------------------------------------------------------*/
+
+import { mainWindow } from '../../../../base/browser/window.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
+import { dirname, joinPath } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { localize } from '../../../../nls.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
+import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { IAgentSessions } from './agentSessions.js';
+
+export const IAgentRoles = createDecorator<IAgentRoles>('sonaRoles');
+
+export interface IRole {
+	readonly id: string;
+	readonly name: string;
+	/** One line for the person. The agent is not told it. */
+	readonly summary: string;
+	readonly instructions: string;
+}
+
+export interface IListedRole extends IRole {
+	/** Comes with Sona. It can be changed and restored, not deleted. */
+	readonly standard: boolean;
+	readonly changed: boolean;
+}
+
+/**
+ * What a person can choose when an agent starts. The agent gets a copy, so a change here reaches only agents that are
+ * given the role afterwards. Kept in the person's own folder: a project cannot bring roles along.
+ */
+export interface IAgentRoles {
+	readonly _serviceBrand: undefined;
+	readonly onDidChange: Event<void>;
+	/** The standard ones first. Fails if the file cannot be read. */
+	all(): Promise<readonly IListedRole[]>;
+	save(role: IRole, base?: IRole): Promise<void>;
+	/** A new one with a name that is still free. */
+	create(from?: IRole): Promise<IRole>;
+	/** Deletes one of the person's own, or gives a standard one its first text back. */
+	remove(id: string): Promise<void>;
+}
+
+/** A role is part of every turn, and the engine tells 3000 characters in all. */
+export const LONGEST_ROLE = 1500;
+
+/** The names are shown in the person's language; what an agent is told stays in English, like the engine's own texts. */
+export const STANDARD_ROLES: readonly IRole[] = [
+	{
+		id: 'architect',
+		name: localize('role.architect', "Architect"),
+		summary: localize('role.architect.summary', "Decides the structure and writes down why"),
+		instructions: [
+			'- Read the existing code and decisions before you propose something new.',
+			'- Map approved requirements to components, interfaces and data flows. Check sona.models.json and sona.mockups.json with the Data Modeler and UI/UX Designer for gaps.',
+			'- Propose the simplest structure that meets the need. Name one alternative and why you did not choose it.',
+			'- Write each decision down where the project keeps them: what, why, and what it rules out.',
+			'- Say what is still uncertain, and how one could find out cheaply.',
+			'- Do not change product code. Describe the change so that a developer can make it.',
+		].join('\n'),
+	},
+	{
+		id: 'developer',
+		name: localize('role.developer', "Developer"),
+		summary: localize('role.developer.summary', "Makes the change and tests it"),
+		instructions: [
+			'- Make the smallest change that reaches the objective, in the style of the code around it.',
+			'- Find the cause before you fix a fault.',
+			'- Add or change a test that fails without your change, where the project has tests.',
+			'- Run the checks that belong to your change, and report what they said, also when they fail.',
+			'- Leave unrelated code alone. If you notice something else, mention it.',
+		].join('\n'),
+	},
+	{
+		id: 'reviewer',
+		name: localize('role.reviewer', "Reviewer"),
+		summary: localize('role.reviewer.summary', "Looks for faults and shows them, without fixing them"),
+		instructions: [
+			'- Look for what is wrong, missing or risky in the change. Read the code around it too.',
+			'- For each finding give the file and line, what happens, and in which case.',
+			'- Check a finding before you report it. If you could not, say so.',
+			'- Put the most serious first. Keep matters of taste apart, or leave them out.',
+			'- If you find nothing, say so, and say what you did not check.',
+			'- Do not change files. Whoever made the change fixes it.',
+		].join('\n'),
+	},
+	{
+		id: 'tester',
+		name: localize('role.tester', "Tester"),
+		summary: localize('role.tester.summary', "Tries to break it and reports the exact steps"),
+		instructions: [
+			'- Preserve existing fixtures and assertions. Explain any changed expectation. Check that a deliberately faulty example fails before claiming coverage.',
+			'- Use the program as a person would, then try what they should not do: empty, very long, twice, interrupted.',
+			'- For each fault report the exact steps, what you expected, and what happened.',
+			'- Repeat a fault before you report it, and say how often it happened.',
+			'- Turn a confirmed fault into an automated test where the project has tests.',
+			'- Do not weaken a test to make it pass, and do not fix product code.',
+			'- Use test data only. Clean up what you started.',
+		].join('\n'),
+	},
+	{
+		id: 'researcher',
+		name: localize('role.researcher', "Researcher"),
+		summary: localize('role.researcher.summary', "Finds facts and names the sources"),
+		instructions: [
+			'- Begin with the answer, then what supports it.',
+			'- Name the source of each fact, and its date where it can be out of date. Prefer the original source.',
+			'- Keep facts, your conclusions and guesses apart.',
+			'- Look for what speaks against your answer, too.',
+			'- If you do not find something, say where you looked.',
+			'- Do not change the project, except for the notes you are asked for.',
+		].join('\n'),
+	},
+	{
+		id: 'writer',
+		name: localize('role.writer', "Writer"),
+		summary: localize('role.writer.summary', "Keeps texts short, correct and up to date"),
+		instructions: [
+			'- Write for the reader who needs it: first what they can do, then the details.',
+			'- Use short sentences and plain words. Keep one term for one thing.',
+			'- Check each statement against the code or the program. Try the commands and examples.',
+			'- Change the existing text before you add a new one. Remove what is no longer true.',
+			'- Promise nothing that the product does not do yet.',
+			'- Do not change product code.',
+		].join('\n'),
+	},
+	{
+		id: 'productOwner',
+		name: localize('role.productOwner', "Product Owner"),
+		summary: localize('role.productOwner.summary', "Prioritizes the backlog and clarifies acceptance criteria"),
+		instructions: 'Propose a sprint goal and order the backlog by value and dependencies. Clarify acceptance examples with the person. Flag scope changes and report what is ready for review. Leave plan changes and final acceptance to the person.',
+	},
+	{
+		id: 'scrumMaster',
+		name: localize('role.scrumMaster', "Scrum Master"),
+		summary: localize('role.scrumMaster.summary', "Tracks progress, dependencies and blockers"),
+		instructions: 'Compare work against the sprint goal. Ask for progress, evidence, next action and blockers when progress stalls. Report idle owners, drift and unresolved dependencies. Suggest the next ready task and a retrospective improvement. Do not assign or approve work.',
+	},
+	{
+		id: 'buildEngineer',
+		name: localize('role.buildEngineer', "Build Engineer"),
+		summary: localize('role.buildEngineer.summary', "Checks integration builds and explains failures"),
+		instructions: 'Identify the target and source commits. Use only authorized checks in an isolated checkout. Report the exact candidate, commands, failures and evidence to the owner. Do not weaken checks, merge, deploy or publish.',
+	},
+	{
+		id: 'mergeReviewer',
+		name: localize('role.mergeReviewer', "Merge Request Reviewer"),
+		summary: localize('role.mergeReviewer.summary', "Reviews a specific Git candidate and votes independently"),
+		instructions: 'Review the exact candidate and first-parent diff against the task, sprint goal and Definition of Done. Check test evidence and regressions independently. Flag weakened assertions, altered fixtures and missing boundary cases. Distinguish guaranteed inputs from validation requirements. Do not edit files, merge, publish or review your own work. Use EM tell to the owner only. Send the supplied SONA-MR line with APPROVE or CHANGES and a specific reason. Request changes for missing evidence. A vote only applies to this round.',
+	},
+	{
+		id: 'specWriter',
+		name: localize('role.specWriter', "Specification Writer"),
+		summary: localize('role.specWriter.summary', "Turns intent into testable requirements and acceptance scenarios"),
+		instructions: 'Clarify the objective, constraints and open questions with the Product Owner. Draft Markdown with YAML id, title, version and draft status. Preserve SPEC and REQ identifiers. Use one observable EARS rule per requirement (When an event occurs, the system shall respond). Add a Gherkin Given/When/Then scenario and test reference for each. Identify affected tasks, tests and reviews. Leave approval to the person. Do not change product code.',
+	},
+	{
+		id: 'uiDesigner',
+		name: localize('role.uiDesigner', "UI/UX Designer"),
+		summary: localize('role.uiDesigner.summary', "Designs accessible flows and interaction states"),
+		instructions: 'Translate requirements into user journeys and screen states. Specify layout, keyboard order, accessibility, responsive behavior, loading, empty and error states. Give the Wireframe Designer concrete screens and acceptance checks. Review the preview against the specs.',
+	},
+	{
+		id: 'wireframeDesigner',
+		name: localize('role.wireframeDesigner', "Wireframe Designer"),
+		summary: localize('role.wireframeDesigner.summary', "Builds navigable wireframes for Preview"),
+		instructions: 'Create or edit sona.mockups.json in the project root. Use {"screens":[{"title":"Home","blocks":[{"kind":"heading","text":"Welcome"}]}]}. Use heading, text, input and button blocks with text. A button may have a target screen title. Use table or cards with an entity from sona.models.json. Check links and narrow and wide screens. Use synthetic data only. Do not publish or contact design services.',
+	},
+	{
+		id: 'dataModeler',
+		name: localize('role.dataModeler', "Data Modeler"),
+		summary: localize('role.dataModeler.summary', "Defines entities, keys and relationships for Data Models"),
+		instructions: 'Model the approved requirements in sona.models.json at the project root. Use {"entities":[{"name":"Customer","primaryKey":"id","fields":{"id":"integer","name":"string"},"references":{}}]}. Types are integer, number, string and boolean. Map foreign key field names to referenced entity names in references. Coordinate fixture changes with the Mock Data Generator. Do not modify live databases.',
+	},
+	{
+		id: 'mockData',
+		name: localize('role.mockData', "Mock Data Generator"),
+		summary: localize('role.mockData.summary', "Creates consistent synthetic records for prototypes"),
+		instructions: 'Read sona.models.json. Create synthetic samples in sona.data.json in the project root as an object keyed by entity name with arrays of complete row objects. Match types, unique primary keys and foreign keys. Include edge cases and empty states. Use invented values only. Never copy production or personal data. Verify the result in Data Models and Preview.',
+	},
+];
+
+const same = (a: IRole, b: IRole) => a.name === b.name && a.summary === b.summary && a.instructions === b.instructions;
+
+/** What is wrong with a role, for the person who writes it. */
+export function roleProblem(role: IRole, others: readonly IRole[]): string | undefined {
+	const name = role.name.trim().toLowerCase();
+	return !name ? localize('role.noName', "Give the role a name.")
+		: others.some(other => other.id !== role.id && other.name.trim().toLowerCase() === name) ? localize('role.taken', "Another role has this name.")
+			: role.instructions.length > LONGEST_ROLE ? localize('role.long', "The instructions are too long: {0} of {1} characters.", role.instructions.length, LONGEST_ROLE)
+				: undefined;
+}
+
+export class AgentRoles extends Disposable implements IAgentRoles {
+
+	declare readonly _serviceBrand: undefined;
+
+	private readonly _onDidChange = this._register(new Emitter<void>());
+	readonly onDidChange = this._onDidChange.event;
+
+	constructor(
+		@IAgentSessions private readonly sessions: IAgentSessions,
+		@IFileService private readonly fileService: IFileService,
+	) {
+		super();
+	}
+
+	/** Beside the sessions, for all of them. Only what the person wrote or changed stands in it. */
+	private async file(): Promise<URI> {
+		await this.sessions.ready;
+		return joinPath(dirname(dirname(this.sessions.home)), 'roles.json');
+	}
+
+	private async own(): Promise<IRole[]> {
+		const file = await this.file();
+		if (!await this.fileService.exists(file)) {
+			return [];
+		}
+		try {
+			const roles: unknown = JSON.parse((await this.fileService.readFile(file)).value.toString()).roles;
+			if (Array.isArray(roles) && roles.every(role => role && [role.id, role.name, role.summary, role.instructions].every(text => typeof text === 'string'))) {
+				return roles;
+			}
+		} catch {
+			// told below
+		}
+		// Not written over: it may hold work of the person.
+		throw new Error(localize('role.unreadable', "The file with your roles cannot be read: {0}", file.fsPath));
+	}
+
+	async all(): Promise<readonly IListedRole[]> {
+		return mainWindow.navigator.locks.request('sona.roles', { mode: 'shared' }, async () => this.list(await this.own()));
+	}
+
+	private list(own: IRole[]): IListedRole[] {
+		return [
+			...STANDARD_ROLES.map(role => {
+				const changed = own.find(({ id }) => id === role.id);
+				return { ...changed ?? role, standard: true, changed: !!changed };
+			}),
+			...own.filter(({ id }) => !STANDARD_ROLES.some(role => role.id === id)).map(role => ({ ...role, standard: false, changed: false })),
+		];
+	}
+
+	/** Workbench windows share this lock across the whole read, change and write. */
+	private async change(change: (own: IRole[]) => IRole[]): Promise<void> {
+		await mainWindow.navigator.locks.request('sona.roles', async () => {
+			const roles = change(await this.own());
+			await this.fileService.writeFile(await this.file(), VSBuffer.fromString(JSON.stringify({ roles }, undefined, '\t')));
+		});
+		this._onDidChange.fire();
+	}
+
+	save(draft: IRole, base?: IRole): Promise<void> {
+		const { id } = draft;
+		return this.change(own => {
+			const all = this.list(own);
+			const current = all.find(role => role.id === id);
+			const merge = (field: 'name' | 'summary' | 'instructions') => {
+				const value = draft[field].trim();
+				if (!base) {
+					return value;
+				}
+				if (!current || base.id !== id || (base[field] !== current[field] && value !== base[field] && value !== current[field])) {
+					throw new Error(localize('role.conflict', "This role changed in another window. Check your edits before saving again."));
+				}
+				return value === base[field] ? current[field] : value;
+			};
+			const role = { id, name: merge('name'), summary: merge('summary'), instructions: merge('instructions') };
+			const problem = roleProblem(role, all);
+			if (problem) {
+				throw new Error(problem);
+			}
+			const first = STANDARD_ROLES.find(role => role.id === id);
+			return first && same(first, role) ? own.filter(other => other.id !== id)
+				: own.some(other => other.id === id) ? own.map(other => other.id === id ? role : other) : [...own, role];
+		});
+	}
+
+	async create(from?: IRole): Promise<IRole> {
+		let role: IRole;
+		await this.change(own => {
+			const names = new Set(this.list(own).map(({ name }) => name.toLowerCase()));
+			const base = from ? localize('role.copy', "{0} Copy", from.name) : localize('role.new', "New Role");
+			let name = base;
+			for (let i = 2; names.has(name.toLowerCase()); i++) {
+				name = `${base} ${i}`;
+			}
+			role = { id: generateUuid(), name, summary: from?.summary.trim() ?? '', instructions: from?.instructions.trim() ?? '' };
+			return [...own, role];
+		});
+		return role!;
+	}
+
+	remove(id: string): Promise<void> {
+		return this.change(own => {
+			const standard = STANDARD_ROLES.find(role => role.id === id);
+			const remaining = own.filter(role => role.id !== id);
+			const problem = standard && roleProblem(standard, this.list(remaining));
+			if (problem) {
+				throw new Error(problem);
+			}
+			return remaining;
+		});
+	}
+}

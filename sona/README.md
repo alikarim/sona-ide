@@ -1,0 +1,294 @@
+# Sona
+
+A desktop application for working with several coding agents at once. It is built on [Code - OSS](https://github.com/microsoft/vscode) and shows what agents say to each other over **Elastic Message**, which is a project of its own and works without Sona. *Sona* means swan.
+
+**Status:** early developer preview. It starts agents when the person asks for it, shows them with their requests, conversations, tasks and states, and decides nothing by itself. macOS on Apple silicon only.
+
+## Build
+
+You need a Mac with Apple silicon, Git, Rust, Python and the Xcode command line tools, about 10 GB of room, and [Elastic Message](https://github.com/alikarim/elasticmessage) beside this folder, at the version that `sona/ENGINE` names:
+
+```
+git clone https://github.com/alikarim/elasticmessage.git && git clone https://github.com/alikarim/sona-ide.git
+git -C elasticmessage checkout "$(cut -d' ' -f2 sona-ide/sona/ENGINE)"
+cd sona-ide && sona/build.sh ../elasticmessage     # makes .build/sona/Sona.app
+```
+
+It has to be a clone: the build asks Git for its version. Node and the packages go into `.tools` and `node_modules`, Rust and node-gyp use their own caches, Rust also the folder of Elastic Message, and macOS is told of the finished app.
+
+Claude Code, Codex, Antigravity and Pi do not come with Sona. Install and sign in to those that you want to use.
+
+## How it is made
+
+| Part | Where |
+|---|---|
+| Talks to the broker's socket, in the shared process, because windows cannot open sockets | `src/vs/platform/elasticMessage` |
+| Views, conversation page, status bar | `src/vs/workbench/contrib/elasticMessage` |
+| Engine | `Sona.app/Contents/Resources/app/bin/em`, built from the Elastic Message folder |
+| Everything about building and upstream | `sona/` |
+
+What it shows and why: `specs/13-view.md` of Elastic Message.
+
+## Rules
+
+1. **The rules of messaging are in the engine.** Sona shows what it answers. Of the store it reads only the version, in the first bytes of the file.
+2. **Sona is not an extension**, and Elastic Message does not know Sona.
+3. **Upstream files are changed only where there is no other way**, and each change is listed below. `sona/divergence.sh` shows them all, once upstream's release is fetched (see "Newer upstream").
+4. **Nothing leaves the computer unless the person asks for it.** This is the aim. What was measured, and with which settings, is below. No marketplace, no telemetry key, no Copilot, no sign-in to Microsoft, no tunnels.
+
+## Changes to upstream files
+
+| File | Change | Why no other way |
+|---|---|---|
+| `README.md`, `CONTRIBUTING.md`, `SECURITY.md` | Ours | Upstream's speak for Microsoft, and send reports there |
+| `build/lib/electron.ts` | Names us in the application's own data, beside Microsoft | The build has no option for it |
+| `build/npm/postinstall.ts` | Does not change the Git settings of the clone | They name commits that are not here |
+| `.gitignore` | Leaves out the tools that `build.sh` downloads | |
+| `product.json` | Names, identifiers, folders; no voice service, no issue address, both licenses, no automatic Copilot updates | Upstream's place for this |
+| `resources/darwin/code.icns` | Our icon, made by `sona/icon.sh` from `mark.svg`, small sizes from `mark-small.svg` | The build reads this file |
+| `src/vs/workbench/browser/parts/editor/media/letterpress-*.svg` | Our swan in the empty editor, made by `sona/icon.sh` from `mark.svg` | The style sheet names these files |
+| `src/vs/code/electron-utility/sharedProcess/sharedProcessMain.ts` | Registers our service | The shared process has no other list |
+| `src/vs/workbench/workbench.desktop.main.ts` | Loads our part | The same |
+| `src/vs/platform/extensionManagement/common/extensionManagement.ts` | `extensions.allowed` is empty by default, so that only built-in extensions run | Windows, the shared process and the command line each read this default |
+| `src/vs/code/electron-main/app.ts` | The assistant's process ("Agent Host") cannot start | It started although the assistant is switched off, and read the list of Claude Code sessions |
+| `src/vs/workbench/browser/media/code-icon.svg`, `extensions/github-authentication/media/code-icon.svg` | Our icon in place of upstream's small logo, made by `sona/icon.sh` | Style sheets name these files |
+| `src/vs/workbench/browser/parts/compositeBar.ts` | The vertical Activity Bar can open editor pages and the decisions panel beside Agents | They share keyboard navigation and the overflow menu with sidebar icons |
+| `src/vs/workbench/contrib/terminal/electron-browser/localTerminalBackend.ts` | An editor that asks for its terminal waits until the terminals of the last session are back | Otherwise it could ask too early and got a new shell in place of the agent, always when a conversation was open |
+| `src/vs/workbench/contrib/terminal/browser/terminalEditorSerializer.ts` | The places of terminals that ended with their window are not filled with new shells | The setting that switches this off does not reach terminals beside the editors |
+| `src/vs/platform/windows/electron-main/windowsMainService.ts` | Sona starts without the last project | The main process does not read defaults that our part sets |
+| `src/vs/workbench/browser/parts/editor/editorGroupWatermark.ts` | Our welcome in place of the empty editor's shortcuts | It has no place for other contents |
+| `build/gulpfile.vscode.ts` | Records the Copilot SDK and runtime versions used during the build. Names our repository and licenses in the finished app | No option for it |
+
+`build.sh` changes the finished app too, so that the source stays close to upstream: `names.py` puts Sona's name into 879 texts, and the extensions for Microsoft sign-in and tunnels are taken out. Licenses and notices stay as they are.
+
+The built-in assistant is switched off by a default setting in our own part, not by a change.
+
+## Extensions
+
+Only the built-in ones run. An extension can open a terminal and type into it, and the engine takes that for the person. Until that is solved, the setting `extensions.allowed` names each exception; it can also allow a whole publisher. **This is a default, not a barrier:** whoever can write the settings file, an agent included, can change it.
+
+## Agents in terminals
+
+**Left: who is working. Middle: what they do. Below: what they say to each other, and what needs you.**
+
+**+** in the Agents view and the cards of the welcome start Claude Code, Codex, Antigravity or Pi through `em run` in a terminal beside the editors. A click on an agent shows its terminal; the engine names the process of each agent, and Sona looks for the terminal with that process.
+
+**Each window is a session of its own:** its agents, their requests and conversations, and the counts. Agents of two sessions do not see each other and have no way to write to each other over Elastic Message, also not in the same project, because each session has its own store and broker of the engine. **This is order, not a wall:** agents run as the person, and a program that may read and change the person's files can also reach those of another session.
+
+| | |
+|---|---|
+| Open a project | Begins a new session. The one before is kept |
+| **New Session** | Opens the same project in a second window, with a session of its own |
+| **Continue Session** | Lists the earlier sessions of this project, or of all projects if none is open. The agents that ran start again and continue their conversations: in this window if it has no agents yet, else in a new one. The bin deletes a session for good, after a question |
+| Start Sona | Opens no project. `window.restoreWindows` changes that |
+
+Sessions separate agents and messages. Two windows on one checkout share its files. A new Codex agent can use a [separate Git worktree](#local-merge-requests) while keeping the same project for messages.
+
+A session is a folder in `~/.sona/sessions`: the store of the engine, and `sona.json`, which says which agents there were. It is made when you save a plan or start the first agent. A record that is not as Sona writes it is not used, and Sona writes to no file there that is a link to another place. **Continue Session** shows which agents start again, in which program, and from whom they take tasks: an agent that can write the person's files could have changed it. The editor shows a folder in one window only, so a second window is on a small workspace file in `~/.sona/windows`; its title therefore ends in "(Workspace)", and settings in the project's `.vscode` that count for a whole window have no effect in it. For the engine's own commands name the session: `em --home ~/.sona/sessions/ID status`. Agents started outside Sona use `~/.em` and are not shown.
+
+**× on an agent, or a right-click, removes it from the list.** One that still runs is stopped first, after a question. To resume an isolated Codex agent, select the original project and enable the separate worktree option again. Its conversation and what the engine has stored stay: an agent started with the same name continues it and is back in the list. What needs a decision stays under Needs You, also when its agent was removed.
+
+| Room | The terminals |
+|---|---|
+| At least 480 pixels for each | A new agent gets a place at the side |
+| Less | It gets a tab |
+| The window shrinks and one falls below 300 pixels, though there is enough for all | They share the room evenly |
+| The window shrinks below 300 pixels for each | One is shown, by upstream's own maximizing; choosing an agent shows that one. With room again, all are back |
+
+Conversations and decisions are views of the bottom panel, so resizing, maximizing, hiding and moving them are upstream's.
+
+| | The programs | The conversations |
+|---|---|---|
+| The window is reloaded | Go on | Go on |
+| Sona quits, or the window closes | End. Sona asks first if one is working | Wait for **Continue Session**. The terminals are placed anew |
+
+**Continuing a conversation is not the same as keeping an agent running.** After quitting, the program of an agent is new; only its conversation is old, and the step it was in is lost.
+
+| | Now |
+|---|---|
+| Agents work on while the window is reloaded | Yes |
+| Conversations continue after quitting | Yes, with Continue Session |
+| Agents work on after quitting | No: future requirement |
+| Sona attaches again to an agent that still runs | No: future requirement |
+
+Upstream would run the command of each terminal again when the window opens; that is switched off, also for ordinary shells. Continue Session runs the agents' commands, which end in `--resume-or-new`, so the same command continues the conversation. A question that was interrupted is given to the agent again; a task that it had accepted waits under Needs You, because repeating it could do harm.
+
+**Goals.** The form that starts an agent, and **Goal...** in its menu, say what it is there for: the goal of the session, which all its agents share, and for this one its role, one objective, and how to tell that it is reached. All of it may stay empty. Sona changes it only when the person does, and no message between agents can carry it.
+
+| | |
+|---|---|
+| The agent starts or continues | It is told its own part, from the top down. It stays with it when the conversation is made shorter |
+| The person changes it | An agent that works is told with its next step. One that rests is not woken |
+| It rests for 90 seconds with an open objective, owes nothing and waits for nobody | The list says **Stopped, Goal Open** |
+| The same, **Remind It Once** is on, and it has worked since it started | It is woken with one short text. Once for each objective, and once more if the goal of the session changes; then only the list says it. **Remind Now** in its menu does it again |
+| The person chooses **Goal Reached** | It is told, and nothing is shown or reminded any more |
+
+Sona sees only that an agent rests, not whether it has finished or gone the wrong way. An agent that is done and says so in its terminal is shown as stopped, too, until the person says that the goal is reached. A step shorter than a second may go unseen. The texts are files in the session's folder (`briefs`), handed over by the engine (`em run --brief`); an agent that can write the person's files can change them. With Antigravity, a change made since the start can get lost when the conversation is made shorter.
+
+**Roles.** An agent can be given one role from a list: Architect, Developer, Reviewer, Tester, Researcher, Writer, Product Owner, Scrum Master, Build Engineer, Merge Request Reviewer, Specification Writer, UI/UX Designer, Wireframe Designer, Data Modeler, Mock Data Generator, or one that the person wrote. The form shows what the role says, and it can be changed there for this agent only. **Agents: Roles** opens the page where roles are written, changed, copied and deleted; the fifteen standard ones can be restored instead of deleted. What is typed there is saved by itself.
+
+- The agent is told its role between the goal of the session and its objective, in the same way and at the same times as its goal.
+- It has a copy. A role that is changed later reaches only agents that are given it from then on.
+- A role may have 1500 characters on its page, and all that one agent is told 3000. The forms refuse more, also if a new goal of the session makes it too long for another agent, because the engine would leave out the end, which is the objective.
+- **A role is advice, not a lock.** A reviewer that is told to change no files still can. What an agent may do is set in its own program.
+- They are kept in `~/.sona/roles.json`, for all sessions. A project cannot bring roles along. If the file cannot be read, it is not written over, and the standard roles can still be chosen.
+
+**Activity Bar.** The eight buttons at the top show Agents (running agents), Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Monitor (items under Worth a Look) and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Monitor, Specs, Data Models, Preview and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
+
+**Specs.** Use the book icon or **Agents: Specs**. The Specification Writer role helps draft rules and examples. You enter the proposed text into the form. Write each requirement as an observable EARS rule, such as “When a reviewer requests changes, the system shall block completion.” Give it a Gherkin scenario with Given, When and Then steps. A test name or path is optional. **Save draft** shows selectable Markdown with YAML front matter. Documents live in the session’s `sona.json`. Sona does not write project files, validate EARS grammar or run scenarios.
+
+**Adopt v1** makes that version available in **Plan**. Choose one or more approved requirements during task creation or editing. The owner and reviewers get the selected identifiers, rules, scenarios and test references in their briefs. Keep these short enough for the engine’s 3000-character limit. The Specs page lists linked tasks, branches and candidate commits when available.
+
+**Revise** keeps earlier versions. Preserve the meaning of numbered requirements and append new ones with **+ Requirement**. Drafts leave assignments and votes intact. Adopting a revision clears open review rounds for tasks linked to that document, even if only its title changed. Withdraw outdated assignments, edit and save affected tasks to relink to the latest version, then reassign. When the assignment or review becomes obsolete, Sona replaces the old brief with a stop instruction and withdraws outstanding reminders. Running commands can still finish. Completed tasks keep their original links and show a follow-up notice. Decide whether to create new work for them.
+
+### Data Models and Preview
+
+Use the database and preview icons or **Agents: Data Models** and **Agents: Preview**. In a multi-folder workspace select a local folder on each page. Opening a page writes nothing. **Create** adds a file in the project root and opens it for editing. In an empty project you get the built-in example. With a custom model, creating mock data generates one synthetic record per entity with matching keys. Creating mockups generates linked table screens for that model. **Edit** opens an existing file. Match the examples to your project before using them. Saved changes refresh both views. Live pages also check file metadata every three seconds while visible. Keyboard focus stays on the selected control during updates and moves to the destination heading when changing screens. These files are shared across sessions working in the same folder and can be reviewed in Git.
+
+| Project file | Role | Contents |
+|---|---|---|
+| `sona.models.json` | Data Modeler | An `entities` array. Each entity has a unique `name`, a `primaryKey` field name, a `fields` object mapping names to `integer`, `number`, `string` or `boolean`, and optional `references` mapping fields to target entity names. |
+| `sona.data.json` | Mock Data Generator | An object keyed by entity name. Each value is an array of synthetic rows matching all declared fields. Omitted entities have zero rows. |
+| `sona.mockups.json` | Wireframe Designer | A `screens` array with distinct titles and ordered `blocks`. Each block has a `kind`. Use `text` for the label of a heading, text, input or button. A button’s optional `target` is a screen title. Table and cards blocks use `entity` to select records. |
+
+The **UI/UX Designer** describes journeys, accessibility and screen states. The **Architect** checks those decisions against requirements and data flows. **Data Models** draws foreign key links to primary keys and checks record types, unique keys and references. Choose **ERD**, **Schema** or **Mock data**. **Preview** renders local JSON as a wireframe. Buttons with targets change screens, inputs are placeholders and **Phone** limits width to 390 pixels. The viewer runs no project scripts and uses no hosted design service. Use synthetic rows only. Each file is limited to 1 MiB and each table or card list shows up to 100 rows. Run `PARTS=12 node sona/agents-test.mjs dev` to test the examples in a temporary project.
+
+### Planning
+
+**Plan.** Open **Agents: Plan** in the command palette or choose the hierarchy icon below Agents. The plan belongs to the session and is stored in its `sona.json`. No model is called. You can save a plan in a project before starting agents. The session goal is shared with every agent.
+
+1. Add an objective and a testable completion criterion. Select an owner now or later. Use **Edit** to add or remove dependencies. Sona rejects circular dependencies and keeps a task that another task requires.
+2. **Outline** lists tasks in priority order. Use **Move up** to reorder the backlog. **Dependencies** groups them into stages and links to prerequisites. **Board** groups the same tasks by state. A task waits until you verify every prerequisite and its owner is connected, idle, free of open requests and available for a new objective.
+3. **Assign** updates the owner's brief, preserving the role and starting with automatic reminders off. The owner receives it on the next turn. Use **Assign & start** for one immediate turn. To return a failed check to the current idle owner, choose **Send feedback & resume**. Include the failing input and observed result. If feedback is waiting for pickup, the next message stays in the form as a draft. Retry after the owner takes the first message. Sona withdraws an unclaimed wake after ten seconds. These controls consume agent turns and require an idle agent with no open request. Assigned means the objective is set. It does not prove that work has begun.
+4. Check the result yourself before **Verify & complete**. This marks the agent's objective reached and records your verification in the plan. A dependent task can become ready but requires another explicit assignment. Marking an objective reached elsewhere still leaves the verification step in Plan.
+5. **Refresh brief** rewrites the current instructions and preserves unread feedback within its original ten-second pickup window. Changing the session goal withdraws pending messages for the previous goal. Instructions already delivered may still be in use. **Withdraw objective** clears the objective from future briefs so you can edit or reassign the task. Check what the old owner did before reassigning. Withdrawal cannot stop a running command or recall instructions already received.
+
+These are your planning decisions. They do not create broker requests, grant permissions, reserve files or stop an agent from working on its own. Tasks exchanged between agents remain on **Tasks**. Run `PARTS=10 node sona/agents-test.mjs dev` with the development build and engine to exercise a four-task plan, two parallel branches, window reload and reassignment.
+
+**Sprints.** In **Plan sprint**, set the sprint goal and shared Definition of Done. Select **Include in sprint** on tasks. **Sprint** includes their transitive prerequisites and shows verified progress. The shared criterion goes to every newly assigned owner. Sprint work also receives the sprint goal. Changing criteria requires withdrawing and reassigning affected work. Product Owner and Scrum Master can advise you on scope, blockers and next actions. Assignment and replanning remain manual.
+
+### Local merge requests
+
+1. Start the owner and one or more **Merge Request Reviewer** agents in the same session and project folder. Use separate names. The general Reviewer role has no vote. In **Plan**, create a task with an owner, source and target branch names, and select all required reviewers. Assign it. Leave both branches and the reviewers empty for work without Git review.
+2. For a new Codex agent select **Use a separate Git worktree** when starting it in a trusted repository root. Sona creates a sibling checkout at the current committed HEAD on `sona/SESSION/NAME`. Use the suggested branch button in Plan to fill in the source. EM keeps everyone registered in the same project. Commit the work on the selected branch. Sona keeps the checkout after exit and checks its repository and branch before resuming. Restore a missing checkout before continuing. Worktrees share Git objects and references. They do not isolate permissions. Reviewers should inspect the candidate by SHA even when their own working files differ.
+3. In a trusted repository, use Node 24 and the Sona source checkout. Run `node /path/to/sona-ide/sona/check-merge.mjs feature main npm test`, replacing the branches and command with yours. The helper builds a two-parent candidate in a temporary detached worktree, checks the committed design files and every screen’s model references, runs the supplied command with your permissions and removes that checkout. Invalid design files block the build before the command runs. A project can omit all three files. Use a command that prepares its own dependencies. A failed check leaves no passing reference for that source. A successful one records the commit in `refs/sona/builds/+/feature/+`. The reserved markers let `feature` and `feature/next` keep separate results after a rename. Sona can still read an older review under `refs/sona/builds/feature` until the next check for that exact branch starts. Use a unique source branch per request. If checks overlap on the same source branch, only the most recently started check can record a result. If it fails, the earlier check cannot restore the candidate.
+4. In **Plan → Merge Requests**, choose **Open review**. **Preview candidate** opens a read-only tab with the full commit ID, session goal and task criteria recorded when the round opened. Older reviews may lack saved criteria. Toggle **Preview** and **Data Models** in this tab to examine the Git files at that commit. Missing files stay missing. The regular Activity Bar pages still follow the local workspace. An open review tab stays pinned to its original round, even after a rebuild. **Brief** gives each idle, available reviewer the criteria and vote instruction for its next turn. Provide the build output separately. Inspect the candidate with `git diff SHA^1 SHA` using the displayed commit. Each reviewer sends the owner a direct EM `tell` with one line, for example `SONA-MR ROUND SHA APPROVE tests cover the boundary` or `SONA-MR ROUND SHA CHANGES missing empty-input test`. Replace ROUND and SHA with the displayed values. Write one line per vote. A final LF or CRLF is allowed. The latest valid vote per selected reviewer counts. Use **Load older votes** if needed after reopening. **Start review by** briefs and wakes an idle reviewer. **Recheck with** requests another assessment after a dissent. A retired round no longer blocks a fresh review assignment.
+5. A changed plan or session goal resets open rounds. After branch changes, rebuild and use **Check build** to start a new round. Votes describe the displayed commit. Branches are checked on demand. Once all reviewers approve, check the build again, inspect the result and manually fast-forward the target to that exact SHA, for example `git switch main` then `git merge --ff-only SHA`. Use **Verify & complete** before advancing the target again or deleting the source. Sona checks both branch tips, the build reference and votes before unlocking dependent work.
+
+**Protect test inputs.** For example, run `node /path/to/sona-ide/sona/check-merge.mjs feature main --protect fixtures/loans.json --verify-with /trusted/check.mjs npm test`. Repeat `--protect` for additional committed files or directories that must match the target. This checks exact Git content. It cannot infer whether arbitrary rewrites weaken assertions. The optional trusted Node script runs in a second clean checkout, receives the candidate SHA as its first argument and must exit successfully. A missing or changed protected input, failing verifier or tracked edit blocks the build. Keep the verifier independent of the candidate. Run `node --test sona/checkout-test.mjs` to exercise these controls.
+
+These checks coordinate cooperating agents. Processes running as the same person can change Git refs, files or the session record. Votes and build references are local evidence, with no independent attestation or Git branch protection. No remote, deployment or automatic merge is involved. Run `PARTS=11 node sona/agents-test.mjs dev` to exercise the local workflow with scripted agents.
+
+**Tasks.** **Agents: Tasks**, also a button in the Activity Bar, opens a page that shows who is responsible for what, how far it is, and how it went: each agent with its role, its objective and what it works on; the tasks that agents gave each other, as waiting, in progress, needing the person, or finished; and the numbers for the last 7 days, 30 days or 13 weeks, for all agents or one.
+
+- It is put together from what the agents write to each other anyway. No agent is asked for a report, so the page costs nothing.
+- It shows how far a task is by its state and the last thing the agent wrote about it. There is no percentage, because nobody knows one.
+- The typical time is the middle one of all times from accepting a task, or from asking if nothing was accepted, to finishing it. Nights and breaks are in it.
+- What a person asks an agent in its terminal is not a task here, and Sona does not count it. An objective is shown, and only the person says that it is reached.
+- It shows this session only, and it decides nothing: a task that needs the person leads to **Needs You**.
+
+**Monitor.** **Agents: Monitor**, also a button in the Activity Bar, shows who works, who rests and why, and who waits for the person: how many now, what is worth a look, and for each agent a strip of its last hour, 8 hours, 24 hours or 7 days.
+
+- **Worth a Look** names an agent that waits in its terminal, a request that only the person can move on, a request that nobody has begun for 10 minutes or whose agent is not running, and an agent that rests with an open objective. Each leads to its place.
+- **Commands Running Now** names the programs that an agent has started and that still run, such as a build or a test, also after its turn has ended: with time, processor and memory, all below it counted together. They are looked for every 5 seconds while the page can be seen, and shown after 5 seconds. Arguments are not read, because they may hold a password. A command is told from a permanent helper (an MCP server) by its terminal: agents cut commands off from theirs. This was seen with Claude Code and Codex; with Antigravity and Pi it was not looked at. A command that has left its agent is not found.
+- The broker knows only the present. So Sona writes each change of state into the session's folder (`activity.jsonl`): names, states and times, and nothing that was said. What is older than two weeks is taken out when the session is opened. No agent is asked, and no model is used.
+- It is recorded only while the window of the session is open. Other times stay empty; only a silence of up to three minutes is taken as unchanged. "At least" stands before a time whose beginning was not seen.
+- Subagents are not shown: they work inside the program of their agent.
+- Working means that the program is in a turn. Whether the work is any good, how many tokens it uses, and what it costs are not seen.
+
+`node sona/agents-test.mjs .build/sona/Sona.app` checks the main ways through all of this with scripted stand-ins for Claude Code and Codex. These tests run without models and with workspace trust switched off in temporary profiles. The fourteen parts run concurrently by default. Use `PARTS=13` for full-page navigation or `PARTS=14` for Codex worktree launch arguments.
+
+**Open:** an extension that a person allows can type into any terminal, so also into an agent's. Hiding these terminals from extensions would not stop it, because commands of the editor type too. Extensions being off until allowed is the protection.
+
+## Network
+
+A library loaded into a test copy logged every name lookup and connection of every process, and Chromium's own log was read beside it. Startup, waiting, opening a project with TypeScript, JavaScript, JSON, HTML and Markdown, editing, searching, Git, the extensions view, a terminal, settings, the welcome page, the agents, and quitting:
+
+| | Before | Now |
+|---|---|---|
+| Sona and Chromium | 0 | 0 |
+| Built-in extensions | 38 lookups, 19 connections to `schemastore.org` and `json.schemastore.org`, from opening `package.json` or `tsconfig.json` | 0 |
+
+`json.schemaDownload.enable` is off, which ends those connections. `npm.fetchOnlinePackageInfo` and `js/ts.tsserver.automaticTypeAcquisition.enabled` are off as a precaution: by design they may ask the npm registry, but the test did not catch them doing so. The price: fewer suggestions in known JSON files and for JavaScript packages without types of their own. Each can be switched on.
+
+**Still connects when a person asks:** Git with a remote, GitHub sign-in, a Markdown preview with pictures from the internet, a link, and whatever runs in a terminal, agents included. **Not seen by this method:** Apple's own programs, such as `/usr/bin/git`; Git's automatic fetch is off by default. System services of macOS that work on an app's behalf are not seen either. No live agent ran during the test.
+
+The ten-minute idle measurement was taken on an earlier build. It has not been repeated for this revision.
+
+## Quitting
+
+With processor time to spare, the window and every process are gone 0.1 to 0.2 s after the request. The broker stays when Sona started it, so that agents keep their connection.
+
+On a very busy computer it can take seconds or minutes, and the window can stay on the screen meanwhile. **Cause:** before it exits, Electron 43.8.13 lets its background work finish, and macOS gives work of that priority almost no time while the processors are busy. Often it is the list of all fonts: 0.08 s alone, more than 14 s with 20 busy programs.
+
+Four rounds, one version after the other, 18 processors under a load of 47 to 76; seconds until the window and all processes are gone:
+
+| | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Electron, a program of a few lines | over 12 | 8.0 | 0.1 | 0.1 |
+| Code - OSS, unmodified | 7.3 | 0.2 | 0.3 | 0.2 |
+| Sona without Elastic Message | 2.6 | 11.4 | 4.0 | 0.2 |
+| Sona | 0.4 | 0.2 | 0.1 | 0.1 |
+| Sona with three working agents | 0.9 | 3.6 | 0.2 | 0.1 |
+
+All five are affected and none is reliably worse, so it is not Sona's. No process was left behind but the broker. Nothing was changed for it; a forced exit could cut off something that matters.
+
+## Tests
+
+```
+export PATH=$PWD/.tools/node/bin:$PWD/.tools/pnpm/node_modules/.bin:$PATH
+pnpm run typecheck-client && pnpm run transpile-client && pnpm run valid-layers-check
+for t in src/vs/platform/elasticMessage/test/node/*.test.ts; do pnpm run test-node --run $t; done
+for t in src/vs/workbench/contrib/elasticMessage/test/browser/*.test.ts; do scripts/test.sh --run $t; done
+```
+
+**Before every release**, the packaged program itself must pass, with its own engine:
+
+```
+node sona/agents-test.mjs .build/sona/Sona.app
+```
+
+It uses a stand-in for the macOS keychain. With the real one a new build waits for the person's answer (see "Signing"), and the test runs out of time. **So also open the new build once by hand before a release**, answer macOS, and see that the window fills. `KEYCHAIN=real` before the command runs the test with the real keychain, once macOS knows the build.
+
+`dev` in place of the app tests the sources after `transpile-client`. It needs upstream's development app (`node build/lib/preLaunch.ts`) and the engine as `bin/em`. The unit tests need a folder without spaces in its path.
+
+Tests of the development build do not replace this. Upstream behaves differently once packaged: it opens the sidebar on the files after a restart, which hid the agents, and only this test showed it.
+
+## A new version of the protocol
+
+The engine does not open the store of another version, and Sona says so in the views. Nothing is changed in it.
+
+## Measured
+
+2026-12-21, on the author's Mac, one run each unless noted. The window held a small folder, an open file and a terminal.
+
+| | |
+|---|---|
+| First set-up | clone 63 s, packages 2 min 49 s; about 10 GB on disk |
+| Build of the app | 203 to 519 s (7 builds; the slow ones ran beside other work or on a busy computer) |
+| Size of `Sona.app` | 598 MB, of which Electron 278 MB |
+| Window until the workbench is ready | 1.0 s the first time, 0.6 s after (2 runs) |
+| Memory | 1,141 MB in 10 processes. Not compared with unchanged Code - OSS |
+| Changed upstream files | 18 on 2026-12-25; `sona/divergence.sh` lists them |
+
+## Signing
+
+`build.sh` signs for this computer only. macOS takes each build for another program, so it can ask for the login password to let a new build read the key of the last one ("Sona Safe Storage"). *Deny* is safe; stored sign-ins are then lost. A Developer ID ends this, and giving Sona to others needs one, with notarization. There is no update service either.
+
+## Newer upstream
+
+This repository begins with upstream's release that `UPSTREAM` names, without its history. To move on, take over what changed between the two releases; this way has not been used yet:
+
+```
+git fetch https://github.com/microsoft/vscode.git tag 1.151.1 tag 1.152.0 && git diff --binary "$(cut -d' ' -f2 sona/UPSTREAM)" 1.152.0 | git apply --3way --index
+```
+
+If Git refuses it because of files that were left out here, leave them out of the difference too: `git diff ... -- . ':!.github'` and so on. Left out from upstream: its workflows, issue forms, reviewer lists and other files of Microsoft's own way of working. `CONTRIBUTING.md`, `SECURITY.md` and `README.md` are ours.
+
+`ENGINE` names the version of Elastic Message that this Sona was built and tested with; `build.sh` says so when it gets another one.
+
+Then change `UPSTREAM`, build, and run the tests. Code - OSS brings Electron and with it the fixes for Chromium, so a release that fixes a security hole should not wait.
+
+## License
+
+Code - OSS is under the MIT license; `LICENSE.txt` and `ThirdPartyNotices.txt` stay as they are and must go along with the program. Our own files are under the Apache License 2.0, see `LICENSE` and `NOTICE` here; our changes in files of upstream stay under MIT. Ours are also `README.md`, `CONTRIBUTING.md` and `SECURITY.md` in the main folder, and the pictures that `sona/icon.sh` writes, though they stand in places of upstream. The swan was made with an image generator and traced to a drawing.
