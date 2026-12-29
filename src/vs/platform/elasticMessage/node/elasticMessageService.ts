@@ -11,7 +11,7 @@ import { InferencePool } from './inference.js';
 import type { IModelSettings } from '../common/inference.js';
 import { mergeBuild } from './mergeBuild.js';
 import { spawn } from 'child_process';
-import { promises } from 'fs';
+import { constants, promises } from 'fs';
 import { createConnection, Socket } from 'net';
 import { homedir } from 'os';
 import { DeferredPromise, RunOnceScheduler } from '../../../base/common/async.js';
@@ -131,15 +131,18 @@ const STORE = 3;
 /** The version of a store, or 0 if there is none yet. It is in the first bytes of the file, so nothing opens it for that. */
 async function storeVersion(home: string): Promise<number> {
 	try {
-		const file = await promises.open(join(home, 'em.db'), 'r');
+		const file = await promises.open(join(home, 'em.db'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 		try {
-			const { buffer, bytesRead } = await file.read(Buffer.alloc(4), 0, 4, 60);
-			return bytesRead === 4 ? buffer.readUInt32BE(0) : 0;
+			if (!(await file.stat()).isFile()) { return -1; }
+			const { buffer, bytesRead } = await file.read(Buffer.alloc(100), 0, 100, 0);
+			if (bytesRead !== 100 || !buffer.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))) { return -1; }
+			// A newly initialized WAL database can still have zero in the base file.
+			return buffer.readUInt32BE(60);
 		} finally {
 			await file.close();
 		}
-	} catch {
-		return 0;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : -1;
 	}
 }
 
@@ -191,7 +194,12 @@ export class BrokerWatch extends Disposable {
 			return Promise.resolve(this.connection);
 		}
 		const generation = this.generation;
-		this.connecting ??= BrokerConnection.open(join(this.home, 'broker.sock')).then(connection => {
+		this.connecting ??= storeVersion(this.home).then(version => {
+			if (version && version !== STORE) {
+				throw new Error(version < 0 ? 'Unreadable or invalid session store.' : localize('oldStore', "This session was made with another version of Elastic Message and cannot be opened by this one. Nothing in it was changed."));
+			}
+			return BrokerConnection.open(join(this.home, 'broker.sock'));
+		}).then(connection => {
 			if (this._store.isDisposed || this.generation !== generation) {
 				connection.dispose();
 				throw new Error('Closed.');

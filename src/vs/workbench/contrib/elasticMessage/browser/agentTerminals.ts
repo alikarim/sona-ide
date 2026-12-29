@@ -43,12 +43,25 @@ const AGENTS_CONTAINER = 'workbench.view.elasticMessage';
 
 /** The same command starts the agent again when Sona brings its terminal back, so it continues its conversation if it has one. */
 export function startArguments(home: string, host: string, name: string, tasksFrom: readonly string[], checkout?: string, inference?: string[]): string[] {
+	const valid = (value: string) => /^[a-z][a-z0-9-]{0,31}$/.test(value);
+	if (!valid(host) || !valid(name) || !tasksFrom.every(valid) || !home.startsWith('/') || (checkout && !checkout.startsWith('/'))) {
+		throw new Error('Invalid agent launch arguments.');
+	}
 	return ['--home', home, 'run', host, '--name', name, '--brief', join(home, 'briefs', name), ...tasksFrom.length ? ['--tasks-from', tasksFrom.join(',')] : [], '--resume-or-new', ...checkout ? ['--', '--cd', checkout] : (host === 'model' || host === 'server') && inference ? ['--', ...inference] : []];
 }
 
 /** The engine names the process of each agent; a terminal of ours runs exactly that one. */
 function terminalOf(agent: IEmAgent, terminalService: ITerminalService): ITerminalInstance | undefined {
-	return agent.pid ? terminalService.instances.find(instance => instance.processId === agent.pid) : undefined;
+	return agent.pid ? terminalService.instances.find(instance => {
+		const { executable, args, attachPersistentProcess } = instance.shellLaunchConfig;
+		if (attachPersistentProcess) {
+			const owner = attachPersistentProcess.reconnectionProperties;
+			return attachPersistentProcess.pid === agent.pid && owner?.ownerId === 'elasticMessage.agent'
+				&& owner.data === agent.host + '/' + agent.name;
+		}
+		return instance.processId === agent.pid && executable === engineProgram() && Array.isArray(args)
+			&& args[0] === '--home' && args[2] === 'run' && args[3] === agent.host && args[4] === '--name' && args[5] === agent.name;
+	}) : undefined;
 }
 
 /** Shows an agent where it runs. One that has ended can be started again. */
@@ -88,8 +101,9 @@ export async function removeAgent(accessor: ServicesAccessor, name: string): Pro
 	const find = () => model.state.agents.find(agent => agent.name === name);
 	const running = () => { const agent = find(); return agent && agent.state !== 'gone' ? agent : undefined; };
 	const agent = running();
+	const original = agent && terminalOf(agent, terminalService);
 	if (agent) {
-		if (!terminalOf(agent, terminalService)) {
+		if (!original) {
 			notificationService.info(localize('elsewhere.stop', "{0} runs in another window or terminal. Stop it there first.", displayName(name)));
 			return;
 		}
@@ -105,12 +119,13 @@ export async function removeAgent(accessor: ServicesAccessor, name: string): Pro
 			return;
 		}
 	}
-	model.remove(name);
-	// While the question was open it may have ended, or been started again.
 	const now = running();
-	if (now) {
-		terminalOf(now, terminalService)?.dispose(TerminalExitReason.User);
+	if (now && (!original || now.pid !== agent?.pid || terminalOf(now, terminalService) !== original)) {
+		notificationService.warn('The agent changed while confirmation was open. Check Agents and try again.');
+		return;
 	}
+	model.remove(name);
+	if (now) { original?.dispose(TerminalExitReason.User); }
 }
 
 /** A terminal narrower than this is hard to read; then the next agent gets a tab instead of a place at the side. */
@@ -165,11 +180,15 @@ export async function startAgent(accessor: ServicesAccessor, known: { readonly h
 	const agent = { inference: answer.inference, isolated: answer.isolated, name: answer.name, host: answer.host, tasksFrom: answer.tasksFrom, folder: answer.folder.uri.toString() };
 	await sessions.ready;
 	const session = sessions.id;
-	const checkout = await checkoutFor(agent, session, createCheckout(agent, sessions.record?.agents ?? []), engine, trust);
+	const create = createCheckout(agent, sessions.record?.agents ?? []);
+	let checkout: string | undefined;
 	const inference = await inferenceFor(agent, engine);
 	if (session !== sessions.id) { throw new Error('Session changed. Start the agent again.'); }
 	// Before it runs, so that the session is there when the engine names it as running.
-	await sessions.remember(agent);
+	await sessions.remember(agent, async () => {
+		checkout = await checkoutFor(agent, session, create, engine, trust);
+	});
+	if (session !== sessions.id) { throw new Error('Session changed. Resume the agent from the original session.'); }
 	await goals.set(agent.name, answer.goal, answer.work);
 	await openTerminal(agent, sessions, engine, terminalService, editorGroupsService, log, model.allAgents.some(agent => terminalOf(agent, terminalService)), checkout, inference);
 }
@@ -215,6 +234,7 @@ async function openTerminal(agent: IKnownAgent, sessions: IAgentSessions, engine
 			name: displayName(agent.name),
 			icon: Codicon.hubot,
 			executable: engineProgram(),
+			reconnectionProperties: { ownerId: 'elasticMessage.agent', data: agent.host + '/' + agent.name },
 			args: startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout, inference),
 			cwd: URI.parse(agent.folder),
 			hideFromUser: !!inference,

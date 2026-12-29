@@ -7,8 +7,10 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { buildRefs, validBranch } from '../src/vs/platform/elasticMessage/node/mergeBuild.ts';
-import { candidateDesign } from '../src/vs/platform/elasticMessage/node/candidateDesign.ts';
+import './git-modules.mjs';
+const { checkFilters, gitEnvironment, gitOptions } = await import('../src/vs/platform/elasticMessage/node/gitSafety.ts');
+const { buildRefs, validBranch } = await import('../src/vs/platform/elasticMessage/node/mergeBuild.ts');
+const { candidateDesign } = await import('../src/vs/platform/elasticMessage/node/candidateDesign.ts');
 import { validateCandidate } from '../src/vs/workbench/contrib/elasticMessage/browser/design.ts';
 
 const [source, target, ...args] = process.argv.slice(2);
@@ -31,7 +33,8 @@ const program = args.shift();
 if (!program || source === target || ![source, target].every(validBranch)) {
 	throw new Error(usage);
 }
-const gitInput = (input, ...argv) => execFileSync('git', ['--no-replace-objects', '-c', 'core.hooksPath=/dev/null', ...argv], { encoding: 'utf8', input, stdio: 'pipe' }).trim();
+const gitInput = (input, ...argv) => execFileSync('git', [...gitOptions, ...argv], { encoding: 'utf8', input, stdio: 'pipe', env: gitEnvironment(), timeout: 60000, maxBuffer: 16 * 1024 * 1024 }).trim();
+checkFilters(gitInput(undefined, 'config', '--null', '--name-only', '--list'));
 const git = (...argv) => gitInput(undefined, ...argv);
 const head = name => git('rev-parse', '--verify', 'refs/heads/' + name);
 const from = head(source), base = head(target);

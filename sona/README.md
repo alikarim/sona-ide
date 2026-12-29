@@ -296,3 +296,20 @@ Then change `UPSTREAM`, build, and run the tests. Code - OSS brings Electron and
 ## License
 
 Code - OSS is under the MIT license; `LICENSE.txt` and `ThirdPartyNotices.txt` stay as they are and must go along with the program. Our own files are under the Apache License 2.0, see `LICENSE` and `NOTICE` here; our changes in files of upstream stay under MIT. Ours are also `README.md`, `CONTRIBUTING.md` and `SECURITY.md` in the main folder, and the pictures that `sona/icon.sh` writes, though they stand in places of upstream. The swan was made with an image generator and traced to a drawing.
+
+## Isolation and recovery checks
+
+Sona runs Git with system and global configuration disabled and ignores inherited
+Git overrides. Worktree creation and local build checks reject repositories
+with configured external filters. Project verification commands still execute
+code from the project with your permissions. Review and trust a project before
+running them.
+
+A session ID contains 4 to 32 lowercase ASCII letters and digits. New ones
+use eight hexadecimal digits. The shared process checks the project folders
+from the main process when binding a saved session and limits each window to
+100 IPC calls and subscriptions per second. These checks do not isolate
+programs running as the same system user.
+
+The build includes Rust dependency notices. See [Release checks](RELEASE.md)
+for signing, smoke tests and notarization.

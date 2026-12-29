@@ -6,8 +6,9 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { agentWorktree } from '../src/vs/platform/elasticMessage/node/agentWorktree.ts';
-import { buildRefs, mergeBuild, validBranch } from '../src/vs/platform/elasticMessage/node/mergeBuild.ts';
+import './git-modules.mjs';
+const { agentWorktree } = await import('../src/vs/platform/elasticMessage/node/agentWorktree.ts');
+const { buildRefs, mergeBuild, validBranch } = await import('../src/vs/platform/elasticMessage/node/mergeBuild.ts');
 
 test('missing check option values print usage before touching Git', () => {
 	for (const flag of ['--protect', '--verify-with']) {
@@ -30,13 +31,24 @@ test('agent checkouts stay separate, resume safely and keep a shared repository'
 	writeFileSync(join(repo, 'fixture'), 'two tools');
 	commit(repo);
 	const open = (name, create = true) => agentWorktree(repo, '1234abcd', name, create);
+	git(repo, 'config', 'filter.local.smudge', 'cat');
+	await assert.rejects(open('filtered'), /filters/);
+	git(repo, 'config', '--unset', 'filter.local.smudge');
 	const [builder, checker] = await Promise.all([open('builder'), open('checker')]);
 	writeFileSync(join(builder, 'feature'), 'ready');
 	commit(builder);
 	assert.equal(git(checker, 'status', '--porcelain'), '');
 	assert.equal(git(repo, 'status', '--porcelain'), '');
 	assert.equal(git(checker, 'show', 'sona/1234abcd/builder:feature'), 'ready');
-	assert.equal(await open('builder', false), builder);
+	const saved = process.env.GIT_DIR;
+	try {
+		process.env.GIT_DIR = join(repo, 'missing');
+		assert.equal(await open('builder', false), builder);
+		const attempts = await Promise.allSettled([open('builder', false), open('builder', false)]);
+		assert.equal(attempts.filter(r => r.status === 'fulfilled').length, 1);
+	} finally {
+		if (saved === undefined) { delete process.env.GIT_DIR; } else { process.env.GIT_DIR = saved; }
+	}
 	await assert.rejects(open('builder'), /already exists/);
 	await assert.rejects(open('../other'), /Invalid/);
 	await assert.rejects(open('missing', false));

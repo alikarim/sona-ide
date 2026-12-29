@@ -22,7 +22,7 @@ interface IProcess {
 
 /** The arguments are not asked for: they may hold a password or a key. */
 export function listProcesses(): Promise<string> {
-	return new Promise((resolve, reject) => execFile('/bin/ps', ['-axo', 'pid=,ppid=,tty=,stat=,%cpu=,rss=,etime=,comm='],
+	return new Promise((resolve, reject) => execFile(process.platform === 'linux' ? '/usr/bin/ps' : '/bin/ps', ['-axo', 'pid=,ppid=,tty=,stat=,%cpu=,rss=,etime=,comm='],
 		{ env: { LC_ALL: 'C' }, timeout: 5000, maxBuffer: 8 * 1024 * 1024 }, (error, out) => error ? reject(error) : resolve(out)));
 }
 
@@ -56,21 +56,29 @@ export function commandsOf(table: string, agent: number): IEmCommand[] {
 	const children = new Map<number, IProcess[]>();
 	for (const process of all.values()) {
 		if (!process.ended && process.pid !== process.parent) {
-			children.set(process.parent, [...children.get(process.parent) ?? [], process]);
+			const list = children.get(process.parent) ?? [];
+			list.push(process);
+			children.set(process.parent, list);
 		}
 	}
+	const seen = new Set<number>([root.pid]);
 	const below = (from: IProcess): IProcess[] => {
 		const found = [from];
 		for (const process of found) {
-			found.push(...children.get(process.pid) ?? []);
+			for (const child of children.get(process.pid) ?? []) {
+				if (!seen.has(child.pid)) { seen.add(child.pid); found.push(child); }
+			}
 		}
 		return found;
 	};
 	const commands: IEmCommand[] = [];
-	const look = (parent: IProcess) => {
+	const parents = [root];
+	for (const parent of parents) {
 		for (const process of children.get(parent.pid) ?? []) {
-			if (process.tty === root.tty) {
-				look(process);
+			if (seen.has(process.pid)) { continue; }
+			seen.add(process.pid);
+			if (process.tty === root.tty && !/^\?+$/.test(root.tty)) {
+				parents.push(process);
 				continue;
 			}
 			const tree = below(process);
@@ -80,7 +88,6 @@ export function commandsOf(table: string, agent: number): IEmCommand[] {
 				commands.push({ pid: process.pid, program, seconds: process.seconds, cpu: sum(({ cpu }) => cpu), memory: sum(({ memory }) => memory) });
 			}
 		}
-	};
-	look(root);
+	}
 	return commands.sort((a, b) => b.seconds - a.seconds || a.pid - b.pid);
 }

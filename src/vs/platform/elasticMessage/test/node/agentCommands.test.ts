@@ -42,6 +42,12 @@ suite('Commands of an agent', () => {
 		assert.deepStrictEqual(commandsOf(table, 99), []);
 	});
 
+	test('bounds cycles and tracks commands without a controlling terminal', () => {
+		const cycle = '10 11 ?? S 0.0 100 00:01 em\n11 10 ?? S 1.0 20 00:01 cargo';
+		assert.deepStrictEqual(commandsOf(cycle, 10).map(c => [c.pid, c.memory]), [[11, 20480]]);
+		assert.deepStrictEqual(commandsOf(cycle.replaceAll('??', 'ttys008'), 10), []);
+	});
+
 	test('reads the processes of this computer', async function () {
 		if (process.platform === 'win32') {
 			this.skip();

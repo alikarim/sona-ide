@@ -1,0 +1,53 @@
+name: Sona macOS
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: sona-ide
+          persist-credentials: false
+      - id: engine
+        working-directory: sona-ide
+        run: |
+          grep -Eq '^em/0\.3 [0-9a-f]{40}$' sona/ENGINE
+          echo "sha=$(cut -d ' ' -f2 sona/ENGINE)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: alikarim/elasticmessage
+          ref: ${{ steps.engine.outputs.sha }}
+          path: em
+          persist-credentials: false
+      - name: Build with the pinned engine and verify the bundle
+        working-directory: sona-ide
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(git -C ../em rev-parse HEAD)" = "$(cut -d ' ' -f2 sona/ENGINE)"
+          SONA_OUT="$RUNNER_TEMP/package" sh sona/build.sh ../em
+          echo "$PWD/.tools/pnpm/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "$PWD/.tools/node/bin" >> "$GITHUB_PATH"
+      - name: Typecheck and test
+        working-directory: sona-ide
+        run: |
+          mkdir -p bin
+          cp ../em/target/release/em sona/model-agent.mjs bin/
+          node sona/chat/build.mjs
+          pnpm run typecheck-client
+          pnpm run valid-layers-check
+          pnpm run transpile-client
+          node --test sona/checkout-test.mjs sona/models-test.mjs sona/model-agent-test.mjs
+          for t in src/vs/platform/elasticMessage/test/node/*.test.ts; do pnpm run test-node --run "$t"; done
+          for t in src/vs/workbench/contrib/elasticMessage/test/browser/*.test.ts; do scripts/test.sh --run "$t"; done
+      - name: Smoke test the packaged app with scripted agents
+        working-directory: sona-ide
+        run: |
+          app="$RUNNER_TEMP/package/Sona.app"
+          test -s "$app/Contents/Resources/app/ThirdPartyNotices-ElasticMessage.txt"
+          PARTS=1,9,15,16 node sona/agents-test.mjs "$app"

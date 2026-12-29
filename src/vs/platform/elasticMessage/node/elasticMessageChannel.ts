@@ -1,9 +1,9 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
-import { promises } from 'fs';
+import { constants, promises } from 'fs';
 import { Event } from '../../../base/common/event.js';
 import { parse } from '../../../base/common/json.js';
 import { toDisposable } from '../../../base/common/lifecycle.js';
-import { isAbsolute } from '../../../base/common/path.js';
+import { isAbsolute, join } from '../../../base/common/path.js';
 import { extUri } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import type { IServerChannel } from '../../../base/parts/ipc/common/ipc.js';
@@ -20,7 +20,9 @@ const model = (s: unknown) => typeof s === 'string' && /^[a-f0-9]{24}$/.test(s);
 /** The renderer supplies arguments, never the list of allowed project roots. */
 export async function windowFolders(native: INativeHostService, id: number): Promise<string[]> {
 	const windows = await native.getWindows({ includeAuxiliaryWindows: false });
-	const workspace = windows.find(w => w.id === id)?.workspace;
+	const window = windows.find(w => w.id === id);
+	if (!window) { throw new Error('Unknown Sona window.'); }
+	const workspace = window.workspace;
 	const local = (uri: URI) => uri.scheme === 'file' && !uri.authority;
 	if (isSingleFolderWorkspaceIdentifier(workspace) && local(workspace.uri)) { return [workspace.uri.fsPath]; }
 	if (!isWorkspaceIdentifier(workspace) || !local(workspace.configPath)) { return []; }
@@ -35,22 +37,69 @@ export async function windowFolders(native: INativeHostService, id: number): Pro
 
 /** Each window has one session subscription. Releasing both events releases the binding. */
 export class ElasticMessageChannel implements IServerChannel {
-	private readonly sessions = new Map<string, { session: string; count: number }>();
-	constructor(private readonly service: IServerChannel, private readonly roots: (id: number) => Promise<string[]>) { }
+	private readonly sessions = new Map<string, { session: string; count: number; ready: Promise<boolean> }>();
+	private readonly rates = new Map<string, { since: number; count: number }>();
+
+	private allow(ctx: string): boolean {
+		const now = performance.now();
+		const bucket = this.rates.get(ctx);
+		if (bucket && now - bucket.since < 1000) { return ++bucket.count <= 100; }
+		for (const [key, value] of this.rates) {
+			if (now - value.since >= 1000) { this.rates.delete(key); }
+		}
+		if (this.rates.size >= 256) { return false; }
+		this.rates.set(ctx, { since: now, count: 1 });
+		return true;
+	}
+
+	// Read session metadata independently of the requesting renderer. A new
+	// session may have no record yet, but cannot inherit an existing broker.
+	private async matchesWindow(id: number, session: string): Promise<boolean> {
+		const [root, folders] = await Promise.all([this.home(), this.roots(id)]);
+		const dir = join(root, session);
+		try {
+			if (!(await promises.lstat(dir)).isDirectory()) { return false; }
+			const file = await promises.open(join(dir, 'sona.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+			try {
+				const stat = await file.stat();
+				if (!stat.isFile() || stat.size > 16 * 1024 * 1024) { return false; }
+				const record = JSON.parse(await file.readFile('utf8'));
+				return Array.isArray(record.folders) && record.folders.some((uri: unknown) =>
+					typeof uri === 'string' && folders.some(folder => URI.file(folder).toString() === uri));
+			} finally {
+				await file.close();
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { return false; }
+			const files = await promises.readdir(dir).catch(e => (e as NodeJS.ErrnoException).code === 'ENOENT' ? [] as string[] : ['em.db']);
+			return !files.includes('em.db') && !files.includes('broker.sock') && !files.includes('sona.json');
+		}
+	}
+	constructor(private readonly service: IServerChannel, private readonly roots: (id: number) => Promise<string[]>, private readonly home: () => Promise<string>) { }
 
 	listen<T>(ctx: string, event: string, session: unknown): Event<T> {
 		if (typeof ctx !== 'string' || !windowId.test(ctx) || !validSession(session) ||
 			!['onDynamicDidChangeState', 'onDynamicDidReceiveMessages'].includes(event)) { return Event.None; }
 		return (listener, self, disposables) => {
-			const binding = this.sessions.get(ctx) ?? { session, count: 0 };
-			if (binding.session !== session || [...this.sessions].some(([owner, b]) => owner !== ctx && b.session === session)) {
+			if (!this.allow(ctx)) { return Event.None(listener); }
+			const binding = this.sessions.get(ctx) ?? {
+				session, count: 0, ready: this.matchesWindow(Number(ctx.slice(7)), session).catch(() => false)
+			};
+			if (binding.count >= 2 || binding.session !== session || [...this.sessions].some(([owner, b]) => owner !== ctx && b.session === session)) {
 				return Event.None(listener);
 			}
-			const subscription = this.service.listen<T>(ctx, event, session)(listener, self);
+			let subscription: { dispose(): void } | undefined;
+			let active = true;
+			binding.ready.then(ok => {
+				if (ok && active && this.sessions.get(ctx) === binding) {
+					subscription = this.service.listen<T>(ctx, event, session)(listener, self);
+				}
+			});
 			this.sessions.set(ctx, binding);
 			binding.count++;
 			const result = toDisposable(() => {
-				subscription.dispose();
+				active = false;
+				subscription?.dispose();
 				if (--binding.count === 0) { this.sessions.delete(ctx); }
 			});
 			if (Array.isArray(disposables)) { disposables.push(result); } else { disposables?.add(result); }
@@ -61,8 +110,13 @@ export class ElasticMessageChannel implements IServerChannel {
 	async call<T>(ctx: string, command: string, args: unknown = []): Promise<T> {
 		const match = typeof ctx === 'string' && windowId.exec(ctx);
 		if (!match || !Array.isArray(args)) { throw new Error('Expected a window request.'); }
+		if (!this.allow(ctx)) { throw new Error('Too many requests from this window.'); }
+		const binding = this.sessions.get(ctx);
+		if (binding && command !== 'getHome' && command !== 'getOpen' && !(await binding.ready)) {
+			throw new Error('Session outside this window.');
+		}
 		const [a, b, c, d] = args;
-		const owns = (s: unknown) => validSession(s) && this.sessions.get(ctx)?.session === s;
+		const owns = (s: unknown) => validSession(s) && binding?.session === s && this.sessions.get(ctx) === binding;
 		const folder = async () => typeof a === 'string' && isAbsolute(a) && !a.includes('\0') && (await this.roots(Number(match[1]))).includes(a);
 		let allowed = false;
 		switch (command) {

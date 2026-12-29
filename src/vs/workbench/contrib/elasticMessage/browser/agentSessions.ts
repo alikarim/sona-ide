@@ -95,7 +95,7 @@ export interface IAgentSessions {
 	readonly record: ISessionRecord | undefined;
 	/** The agents to start again because the person continues this session. Answers once. */
 	takeInterrupted(): readonly IKnownAgent[];
-	remember(agent: IKnownAgent): Promise<void>;
+	remember(agent: IKnownAgent, prepare?: () => Promise<void>): Promise<void>;
 	noteRunning(names: readonly string[]): void;
 	setRemoved(names: readonly string[]): void;
 	setGoal(goal: string): Promise<void>;
@@ -241,13 +241,14 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 
 	// Compute each update inside the queue. A later write must not serialize a
 	// failed proposal, even when it changes an unrelated part of the session.
-	private change(update: (before: ISessionRecord) => Partial<ISessionRecord> | undefined, force = false): Promise<void> {
+	private change(update: (before: ISessionRecord) => Partial<ISessionRecord> | undefined, force = false, prepare?: () => Promise<void>): Promise<void> {
 		if (this.ending) {
 			return Promise.reject(new Error('The session is closing.'));
 		}
 		const home = this.home;
 		const saved = this.writes.queue(async () => {
 			if (!isEqual(home, this.home)) { throw new Error('The session changed.'); }
+			await prepare?.();
 			const before = this._record ?? { folders: this.folders(), used: 0, agents: [], running: [], removed: [] };
 			const patch = update(before);
 			if (!patch) { return; }
@@ -316,7 +317,7 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		return agents;
 	}
 
-	remember(agent: IKnownAgent): Promise<void> {
+	remember(agent: IKnownAgent, prepare?: () => Promise<void>): Promise<void> {
 		this.starting.add(agent.name);
 		return this.change(({ folders, agents }) => {
 			const work = agent.work ?? agents.find(({ name }) => name === agent.name)?.work;
@@ -324,7 +325,7 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 				folders: [...new Set([...folders, agent.folder])],
 				agents: [...agents.filter(({ name }) => name !== agent.name), work ? { ...agent, work } : agent]
 			};
-		});
+		}, false, prepare).catch(error => { this.starting.delete(agent.name); throw error; });
 	}
 
 	noteRunning(names: readonly string[]): void {
@@ -387,7 +388,10 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		await this.writes.whenIdle();
 		const here = this.folders();
 		if (here.length && !this._record && equals([...here].sort(), [...session.folders].sort())) {
-			await this.use(session.id, true);
+			await this.writes.queue(async () => {
+				if (this._record || this.ending) { throw new Error('The current session changed. Try again.'); }
+				await this.use(session.id, true);
+			});
 			this._onDidChange.fire();
 		} else {
 			await this.openWindow(session.id, session.folders, !here.length);

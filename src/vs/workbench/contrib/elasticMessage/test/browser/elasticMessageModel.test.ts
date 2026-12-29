@@ -17,7 +17,7 @@ import { testWorkspace } from '../../../../../platform/workspace/test/common/tes
 import { IAgentGoals } from '../../browser/agentGoals.js';
 import { navigationCounts } from '../../browser/navigation.js';
 import { IAgentSessions, ISessionRecord } from '../../browser/agentSessions.js';
-import { ElasticMessageModel, decisionArguments, deliveryLabel, firstLine, hostLabel, plainText, shellWord, whatWasFound, whyStopped } from '../../browser/elasticMessageModel.js';
+import { ElasticMessageModel, decisionArguments, deliveryLabel, displayName, firstLine, hostLabel, plainText, shellWord, whatWasFound, whyStopped } from '../../browser/elasticMessageModel.js';
 
 function message(seq: number, thread: string, reply_to?: string): IEmMessage {
 	return { id: `msg_${seq}`, seq, thread, from: 'a', to: ['b'], kind: 'inform', parts: [{ type: 'text', text: `${seq}` }], reply_to, created_at: '' };
@@ -41,6 +41,13 @@ class TestSessions extends mock<IAgentSessions>() {
 }
 
 suite('ElasticMessageModel', () => {
+	test('keeps direction controls and line separators out of terminal commands', () => {
+		const text = 'a\u0085\u202e\u2028\u2029b';
+		assert.strictEqual(displayName(text), 'Ab');
+		assert.doesNotMatch(shellWord(text), /[\u0085\u202e\u2028\u2029]/u);
+		assert.throws(() => decisionArguments(request('--help', 'open')));
+	});
+
 	test('delivery uses only evidence from the current attempt', () => {
 		const label = (state: string, ...events: string[]) => deliveryLabel({ ...request('r', state), history: events.map(event => ({ event, cause: '', at: 0 })) });
 		assert.strictEqual(label('open', 'asked'), 'sent');
