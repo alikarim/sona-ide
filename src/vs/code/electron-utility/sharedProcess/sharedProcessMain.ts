@@ -22,6 +22,7 @@ import { AgentHostMcpOAuthMetadataService, agentHostMcpOAuthMetadataChannelName 
 import { IChecksumService } from '../../../platform/checksum/common/checksumService.js';
 import { ChecksumService } from '../../../platform/checksum/node/checksumService.js';
 import { ELASTIC_MESSAGE_CHANNEL, IElasticMessageService } from '../../../platform/elasticMessage/common/elasticMessage.js';
+import { ElasticMessageChannel, windowFolders } from '../../../platform/elasticMessage/node/elasticMessageChannel.js';
 import { ElasticMessageService } from '../../../platform/elasticMessage/node/elasticMessageService.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { ConfigurationService } from '../../../platform/configuration/common/configurationService.js';
@@ -495,7 +496,9 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		this.server.registerChannel('checksum', checksumChannel);
 
 		// Elastic Message (Sona)
-		this.server.registerChannel(ELASTIC_MESSAGE_CHANNEL, ProxyChannel.fromService(accessor.get(IElasticMessageService), this._store));
+		const host = accessor.get(INativeHostService);
+		this.server.registerChannel(ELASTIC_MESSAGE_CHANNEL, new ElasticMessageChannel(
+			ProxyChannel.fromService(accessor.get(IElasticMessageService), this._store), id => windowFolders(host, id)));
 
 		// Profiling
 		const profilingChannel = ProxyChannel.fromService(accessor.get(IV8InspectProfilingService), this._store);

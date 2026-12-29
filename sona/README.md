@@ -59,7 +59,7 @@ What it shows and why: `specs/13-view.md` of Elastic Message.
 | `src/vs/workbench/browser/parts/editor/editorGroupWatermark.ts` | Our welcome in place of the empty editor's shortcuts | It has no place for other contents |
 | `build/gulpfile.vscode.ts` | Records the Copilot SDK and runtime versions used during the build. Names our repository and licenses in the finished app | No option for it |
 
-`build.sh` changes the finished app too, so that the source stays close to upstream: `names.py` puts Sona's name into 879 texts, and the extensions for Microsoft sign-in and tunnels are taken out. Licenses and notices stay as they are.
+`build.sh` changes the finished app too, so that the source stays close to upstream: `names.py` puts Sona's name into the translated UI, and the extensions for Microsoft sign-in and tunnels are taken out. Licenses and notices stay as they are.
 
 The built-in assistant is switched off by a default setting in our own part, not by a change.
 
@@ -133,7 +133,11 @@ Sona sees only that an agent rests, not whether it has finished or gone the wron
 - **A role is advice, not a lock.** A reviewer that is told to change no files still can. What an agent may do is set in its own program.
 - They are kept in `~/.sona/roles.json`, for all sessions. A project cannot bring roles along. If the file cannot be read, it is not written over, and the standard roles can still be chosen.
 
-**Activity Bar.** The eight buttons at the top show Agents (running agents), Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Monitor (items under Worth a Look) and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Monitor, Specs, Data Models, Preview and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
+**Side-by-side preview.** Run `SONA_PREVIEW=local SONA_OUT="$PWD/.build/sona-local" sh sona/build.sh ../elasticmessage`. This gives the preview a distinct bundle identifier and a separate profile under `~/Library/Application Support/Sona Local`. Model settings, downloaded weights and EM sessions still use `~/.sona`. Keep each session open in one build at a time. Use `SONA_PREVIEW=chat` with a separate output directory for the Sona Chat profile. For development from sources, run `npm ci --prefix sona/chat --ignore-scripts` and `node sona/chat/build.mjs` from the repository root, then copy both the pinned release binary to `bin/em` and `sona/model-agent.mjs` to `bin/model-agent.mjs`.
+
+**Models.** See [local models and servers](../README.md#local-models-and-servers). Run `node --test sona/models-test.mjs` for offline installation, discovery and gateway tests. UI part 15 checks provider separation and native EM registration with Pi unavailable.
+
+**Activity Bar.** The nine buttons at the top show Agents (running agents), Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Monitor (items under Worth a Look), Models and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Monitor, Specs, Data Models, Preview, Models and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
 
 **Specs.** Use the book icon or **Agents: Specs**. The Specification Writer role helps draft rules and examples. You enter the proposed text into the form. Write each requirement as an observable EARS rule, such as “When a reviewer requests changes, the system shall block completion.” Give it a Gherkin scenario with Given, When and Then steps. A test name or path is optional. **Save draft** shows selectable Markdown with YAML front matter. Documents live in the session’s `sona.json`. Sona does not write project files, validate EARS grammar or run scenarios.
 
@@ -196,7 +200,7 @@ These checks coordinate cooperating agents. Processes running as the same person
 - Subagents are not shown: they work inside the program of their agent.
 - Working means that the program is in a turn. Whether the work is any good, how many tokens it uses, and what it costs are not seen.
 
-`node sona/agents-test.mjs .build/sona/Sona.app` checks the main ways through all of this with scripted stand-ins for Claude Code and Codex. These tests run without models and with workspace trust switched off in temporary profiles. The fourteen parts run concurrently by default. Use `PARTS=13` for full-page navigation or `PARTS=14` for Codex worktree launch arguments.
+`node sona/agents-test.mjs .build/sona/Sona.app` checks the main ways through all of this with scripted stand-ins for Claude Code and Codex. These tests run without models and with workspace trust switched off in temporary profiles. The fifteen parts run concurrently by default. Use `PARTS=13` for full-page navigation or `PARTS=14` for Codex worktree launch arguments.
 
 **Open:** an extension that a person allows can type into any terminal, so also into an agent's. Hiding these terminals from extensions would not stop it, because commands of the editor type too. Extensions being off until allowed is the protection.
 

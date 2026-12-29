@@ -1,15 +1,52 @@
 #!/usr/bin/env python3
-"""Calls the program Sona in every text of a finished app. Usage: names.py FOLDER_OF_THE_APP/Contents/Resources/app
+"""Rename product mentions in packaged translations. Leave code and other product names intact."""
+import json
+import pathlib
+import re
+import sys
 
-Done here and not in the source, because 391 changed lines would collide with every newer upstream. Licenses and notices are not
-touched. Names of other products stay: the format "VS Code extension", VS Code for the Web, VS Code Insiders and so on.
-"""
-import pathlib, re, sys
-app = pathlib.Path(sys.argv[1]); n = 0
-name = re.compile(r"(?:Visual Studio Code|VS Code|Code - OSS)(?! (?:for the Web|Web\b|Insiders|Speech|Server|extension))")
-files = [app / "out/nls.messages.json", app / "out/nls.messages.js", *app.glob("extensions/*/package.nls.json")]
-for f in files:
-    old = f.read_text(); new, k = name.subn("Sona", old); new = new.replace('"Editing evolved"', '"Many agents. One workspace."')
-    if new != old: f.write_text(new); n += k
-if not n: sys.exit("names.py: found nothing to change; upstream may keep its texts elsewhere now")
-print(f"names.py: {n} names in {len(files)} files")
+name = re.compile(
+    r"\b(?:Visual Studio Code|VS Code|Code - OSS)\b"
+    r"(?!\s+(?:for the Web|Web|Insiders|Speech|Servers?|extensions?|APIs?)\b)", re.I)
+protected = re.compile(r"`[^`]*`|(?:[a-z]+://|www\.)[^\s<>]+|\]\([^)]*\)", re.I)
+assignment = re.compile(r"(?m)^globalThis\._VSCODE_NLS_MESSAGES\s*=\s*")
+
+
+def rename(value):
+    if isinstance(value, list):
+        return [rename(item) for item in value]
+    if isinstance(value, dict):
+        return {key: rename(item) for key, item in value.items()}
+    if not isinstance(value, str):
+        return value
+    if value == "Editing evolved":
+        return "Many agents. One workspace."
+    pieces = []
+    start = 0
+    for match in protected.finditer(value):
+        pieces.extend((name.sub("Sona", value[start:match.start()]), match.group()))
+        start = match.end()
+    return "".join(pieces) + name.sub("Sona", value[start:])
+
+
+def run(app):
+    files = [app / "out/nls.messages.json", app / "out/nls.messages.js", *app.glob("extensions/*/package.nls.json")]
+    changed = 0
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        start = assignment.search(text).end() if path.suffix == ".js" else len(text) - len(text.lstrip())
+        data, end = json.JSONDecoder().raw_decode(text, start)
+        if path.suffix == ".js" and not isinstance(data, list):
+            raise ValueError(f"Unexpected translations in {path}")
+        result = rename(data)
+        if result != data:
+            encoded = json.dumps(result, ensure_ascii=True, separators=(",", ":"))
+            path.write_text(text[:start] + encoded + text[end:], encoding="utf-8")
+            changed += 1
+    if not changed:
+        sys.exit("names.py: no product names found")
+    print(f"names.py: updated {changed} of {len(files)} translation files")
+
+
+if __name__ == "__main__":
+    run(pathlib.Path(sys.argv[1]))

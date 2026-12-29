@@ -75,7 +75,7 @@ Built first on 2026-12-27; see "Monitor" in the README. Left out for now:
 
 - The notices of all Rust packages in the engine. The build takes along only the license and notice of Elastic Message itself.
 - A Developer ID and notarization.
-- The shared process answers each window about each session and trusts what the broker sends; only Sona's own windows can ask. Limits for both, and a list of the calls that are allowed.
+- Window IPC has an explicit command list, session subscription checks, project root checks for Git and a 16 MiB broker reply cap. Bind session selection to trusted main-process state and add per-window rate limits. A compromised renderer could still claim an unopened session.
 - Removing an agent finds its terminal by the process number alone.
 
 ## An agent that proposes a plan

@@ -15,6 +15,7 @@ export BUILD_SOURCEVERSION="$version"
 want=$(cut -d" " -f2 sona/ENGINE); have=$(git -C "$em" rev-parse HEAD 2>/dev/null || true)
 [ "$have" = "$want" ] && [ -z "$(git -C "$em" status --porcelain)" ] || echo "Note: this is not the engine that sona/ENGINE names ($want)." >&2
 out=${SONA_OUT:-$root/.build/sona}; made=$root/../VSCode-darwin-arm64 # upstream's build puts the app there, and empties it first
+[ -z "$SONA_PREVIEW" ] || { { [ "$SONA_PREVIEW" = models ] || [ "$SONA_PREVIEW" = local ] || [ "$SONA_PREVIEW" = chat ] || [ "$SONA_PREVIEW" = direct ]; } && [ -n "$SONA_OUT" ]; } || { echo "Use SONA_PREVIEW=models, chat, direct or local with a separate SONA_OUT."; exit 1; }
 others() { # FOLDER NAME...: whether it holds anything with another name, or cannot be read. Names are not parsed: they may hold anything
 	in=$1; shift; for n; do set -- "$@" ! -name "$n"; shift; done
 	found=$(find "$in" -mindepth 1 -maxdepth 1 "$@" -print) || return 0
@@ -27,11 +28,21 @@ ours() { # there is nothing, or an empty folder, or one with nothing but a finis
 	[ -e "$1/Sona.app" ] || [ -L "$1/Sona.app" ] || return 0
 	[ ! -L "$1/Sona.app" ] || return 1
 	if others "$1/Sona.app" Contents; then return 1; fi
-	[ "$(plutil -extract CFBundleIdentifier raw "$1/Sona.app/Contents/Info.plist" 2>/dev/null)" = "$(plutil -extract darwinBundleIdentifier raw product.json)" ]
+	id=$(plutil -extract CFBundleIdentifier raw "$1/Sona.app/Contents/Info.plist") || return 1
+	expected=$(plutil -extract darwinBundleIdentifier raw product.json) || return 1
+	[ "$id" = "$expected" ] || { { [ "$SONA_PREVIEW" = models ] || [ "$SONA_PREVIEW" = local ] || [ "$SONA_PREVIEW" = chat ] || [ "$SONA_PREVIEW" = direct ]; } && [ "$id" = "$expected.$SONA_PREVIEW" ]; }
 }
-check() { for d in "$out" "$made"; do ours "$d" || { echo "$d holds something else than a finished Sona. It would be deleted, so nothing was done. Look at it, and move it away." >&2; exit 1; }; done; }
+check() {
+	for d in "$out" "$made"; do
+		ours "$d" || { echo "$d holds something else than a finished Sona. Move it away before building."; exit 1; }
+		if [ -d "$d/Sona.app" ]; then
+			appPath=$(cd -P "$d/Sona.app" && pwd)/Contents/MacOS/Sona
+			processes=$(ps -A -o comm=)
+			if printf '%s\n' "$processes" | grep -Fxq -- "$appPath"; then echo "$appPath is running. Choose another output folder."; exit 1; fi
+		fi
+	done
+}
 check
-if [ -z "$SONA_OUT" ] && pgrep -f "^$out/Sona.app/Contents/MacOS/Sona" >/dev/null; then echo "Sona is open. Quit it first: replacing it now would break it." >&2; exit 1; fi
 node=v$(cat .nvmrc); name=node-$node-darwin-arm64
 
 if [ "$(.tools/node/bin/node --version 2>/dev/null)" != "$node" ]; then
@@ -40,7 +51,20 @@ if [ "$(.tools/node/bin/node --version 2>/dev/null)" != "$node" ]; then
 fi
 export PATH="$root/.tools/node/bin:$root/.tools/pnpm/node_modules/.bin:$PATH"
 pnpm=$(node -p "require('./package.json').packageManager.split('@')[1].split('+')[0]")
-[ "$(pnpm --version 2>/dev/null)" = "$pnpm" ] || npm install --silent --prefix .tools/pnpm "pnpm@$pnpm"
+[ "$pnpm" = 12.26.0 ] || { echo "Update the pinned pnpm checksums for $pnpm."; exit 1; }
+binary=.tools/pnpm/node_modules/.bin/pnpm
+verify_pnpm() { echo "2f270311bf8fe3ba29dc957fb2705198d444986f769017058e8f0f6d9a6630ee  $1" | shasum -a 256 -c - >/dev/null; }
+if ! [ -x "$binary" ] || ! verify_pnpm "$binary"; then
+	(
+		tmp=$(mktemp -d "$root/.tools/pnpm.XXXXXX")
+		trap 'rm -r "$tmp"' EXIT
+		curl -fsSL "https://registry.npmjs.org/@pnpm/exe.darwin-arm64/-/exe.darwin-arm64-$pnpm.tgz" -o "$tmp/archive"
+		echo "e4cf399951d6166e9843bf50c07a9139c5b5f7af023dfcf181b689809c0f8c3a  $tmp/archive" | shasum -a 256 -c -
+		tar -xOf "$tmp/archive" package/pnpm > "$tmp/pnpm"
+		verify_pnpm "$tmp/pnpm"
+		chmod +x "$tmp/pnpm"; mkdir -p "$(dirname "$binary")"; mv -f "$tmp/pnpm" "$binary"
+	)
+fi
 pnpm install --frozen-lockfile --store-dir "$root/.tools/pnpm-store"
 
 (cd "$em" && cargo build --release -q -p em)
@@ -56,9 +80,13 @@ fi
 check
 app=$made/Sona.app
 cp "$em/target/release/em" "$app/Contents/Resources/app/bin/em"
+npm ci --prefix sona/chat --ignore-scripts --no-audit --no-fund
+node sona/chat/build.mjs "$app/Contents/Resources/app/bin"
+cp sona/model-agent.mjs "$app/Contents/Resources/app/bin/model-agent.mjs"
 cp "$em/LICENSE" "$app/Contents/Resources/app/LICENSE-ElasticMessage.txt"; cp "$em/NOTICE" "$app/Contents/Resources/app/NOTICE-ElasticMessage.txt"
 cp sona/LICENSE "$app/Contents/Resources/app/LICENSE-Sona.txt"; cp sona/NOTICE "$app/Contents/Resources/app/NOTICE-Sona.txt"
 rm -r "$app/Contents/Resources/app/extensions/microsoft-authentication" "$app/Contents/Resources/app/extensions/tunnel-forwarding"
+if [ -n "$SONA_PREVIEW" ]; then python3 sona/preview.py "$app" "$SONA_PREVIEW"; fi
 python3 sona/names.py "$app/Contents/Resources/app"
 find "$app/Contents/Resources/app" -name "*.map" -delete # 322 MB that only help to debug upstream
 # Signed for this computer only. Distribution needs a Developer ID and notarization.

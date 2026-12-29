@@ -13,7 +13,8 @@ import { join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { IEmMessage, IEmState } from '../../common/elasticMessage.js';
-import { BrokerWatch, ElasticMessageService } from '../../node/elasticMessageService.js';
+import { ElasticMessageChannel } from '../../node/elasticMessageChannel.js';
+import { BrokerConnection, BrokerWatch, ElasticMessageService } from '../../node/elasticMessageService.js';
 
 /** Speaks the broker's side of the socket, with messages that the test adds. */
 class FakeBroker {
@@ -84,6 +85,69 @@ suite('ElasticMessageService', () => {
 	teardown(async () => {
 		await broker.stop().catch(() => { });
 		rmSync(home, { recursive: true, force: true });
+	});
+
+	test('limits a partial broker reply and preserves errors without a message', async () => {
+		const path = join(home, 'replies.sock');
+		let first = true;
+		const server = createServer(socket => {
+			socket.on('error', () => { /* The maximum frame disconnects the peer. */ });
+			socket.once('data', () => {
+				if (first) {
+					first = false;
+					socket.end(JSON.stringify({ id: 1, error: { code: 51, data: { name: 'too_busy' } } }) + '\n');
+				} else {
+					socket.end(Buffer.alloc(16 * 1024 * 1024 + 1, 97));
+				}
+			});
+		});
+		await new Promise<void>(resolve => server.listen(path, resolve));
+		try {
+			const a = store.add(await BrokerConnection.open(path));
+			await assert.rejects(a.call('get', {}), /too_busy/);
+			const b = store.add(await BrokerConnection.open(path));
+			await assert.rejects(b.call('get', {}), /16 MiB/);
+			await assert.rejects(b.call('again', {}), /16 MiB/);
+		} finally { server.close(); }
+	});
+
+	test('the final unsubscribe stops catch-up before requesting another page', async () => {
+		await broker.start();
+		const active = service.onDidChangeState(() => {});
+		await Event.toPromise(service.onDidChangeState);
+		await service.getMessages();
+		broker.seqs.push(...Array.from({ length: 450 }, (_, i) => i + 1));
+		store.add(service.onDidReceiveMessages(() => active.dispose()));
+		await Event.toPromise(service.onDidReceiveMessages);
+		await new Promise(resolve => setTimeout(resolve, 80));
+		assert.strictEqual(received.length, 200);
+		assert.strictEqual(broker.asked.filter(method => method === 'messages.list').length, 2);
+	});
+
+	test('IPC requires the subscribed window, valid arguments and an open project root', async () => {
+		const channel = new ElasticMessageChannel({
+			listen: () => Event.None,
+			async call<T>() { return true as T; }
+		}, async id => id === 1 ? ['/shop'] : []);
+		const active = channel.listen('window:1', 'onDynamicDidChangeState', 'abcd')(() => {});
+		assert.strictEqual(await channel.call('window:1', 'getState', ['abcd']), true);
+		assert.strictEqual(await channel.call('window:1', 'getMergeBuild', ['/shop', 'release/1.2', 'main']), true);
+		const other = channel.listen('window:2', 'onDynamicDidChangeState', 'abcd')(() => {});
+		await assert.rejects(channel.call('window:2', 'getState', ['abcd']));
+		const draft = { kind: 'ask', to: 'codex', text: 'Review this' };
+		await assert.rejects(channel.call('window:2', 'prepareComposer', ['abcd', 'model']));
+		await assert.rejects(channel.call('window:2', 'sendDraft', ['abcd', 'model', 123, draft]));
+		await assert.rejects(channel.call('window:1', 'sendDraft', ['abcd', 'model', 123, { ...draft, kind: 'answer' }]));
+		await assert.rejects(channel.call('window:1', 'sendDraft', ['abcd', 'model', 123, { ...draft, to: 'model' }]));
+		await assert.rejects(channel.call('window:1', 'getCommands', ['efgh']));
+		await assert.rejects(channel.call('window:1', 'getMessages', ['abcd', -1]));
+		await assert.rejects(channel.call('window:1', 'agentWorktree', ['/other', 'abcd', 'test', true]));
+		await assert.rejects(channel.call('window:1', 'getCandidateDesign', ['/other', 'a'.repeat(40)]));
+		await assert.rejects(channel.call('window:1', 'dispose', []));
+		await assert.rejects(channel.call('main', 'getHome', []));
+		other.dispose();
+		active.dispose();
+		await assert.rejects(channel.call('window:1', 'getMessages', ['abcd']));
 	});
 
 	test('reads the state and hands on only messages that are new, in order and complete', async () => {

@@ -50,6 +50,7 @@ export interface IAgentWork {
 /** How an agent was started, to start it again in the same way. */
 export interface IKnownAgent {
 	readonly isolated?: boolean;
+	readonly inference?: string;
 	readonly name: string;
 	readonly host: string;
 	readonly tasksFrom: readonly string[];
@@ -124,7 +125,7 @@ export function isRecord(record: unknown): record is ISessionRecord {
 	return all(folders, folder) && !!folders?.length && typeof used === 'number' && all(running, isAgentName) && all(removed, isAgentName) && text(goal ?? '') && (plan === undefined || validPlan(plan))
 		&& Array.isArray(agents) && new Set(agents.map(agent => agent?.name)).size === agents.length
 		// It works in a folder of the session, which the list shows, and nowhere else.
-		&& all<IKnownAgent>(agents, agent => !!agent && (agent.isolated === undefined || agent.isolated === false || agent.isolated === true && agent.host === 'codex') && isAgentName(agent.name) && HOSTS.some(({ id }) => id === agent.host) && all(agent.tasksFrom, isAgentName) && folders.includes(agent.folder) && isPlainFolder(URI.parse(agent.folder)) && work(agent.work));
+		&& all<IKnownAgent>(agents, agent => !!agent && (agent.isolated === undefined || agent.isolated === false || agent.isolated === true && agent.host === 'codex') && (agent.inference === undefined || ['model', 'server', 'pi'].includes(agent.host) && typeof agent.inference === 'string' && /^[a-f0-9]{24}$/.test(agent.inference)) && isAgentName(agent.name) && HOSTS.some(({ id }) => id === agent.host) && all(agent.tasksFrom, isAgentName) && folders.includes(agent.folder) && isPlainFolder(URI.parse(agent.folder)) && work(agent.work));
 }
 
 /** A terminal puts something else in place of `${...}` in its folder, so an agent would not work where Sona says. */

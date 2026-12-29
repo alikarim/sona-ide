@@ -3,6 +3,7 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+import { parseDraft } from '../../browser/sendMessage.js';
 import * as assert from 'assert';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
@@ -13,6 +14,18 @@ import { freeName, nameFrom, nameProblem, projectOf } from '../../browser/agentN
 import { createCheckout, startArguments } from '../../browser/agentTerminals.js';
 
 suite('Agent terminals', () => {
+	test('resolves explicit messages without guessing a provider or a stopped agent', () => {
+		const agents = ['codex-1', 'codex-2'].map(name => ({ name, host: 'codex', state: 'idle', project: '/test' }));
+		for (const kind of ['ask', 'tell', 'task']) {
+			assert.deepStrictEqual(parseDraft('/' + kind + ' codex-1 hello', agents), { kind, to: 'codex-1', text: 'hello' });
+		}
+		assert.strictEqual(typeof parseDraft('@codex hello', agents), 'string');
+		agents[0].state = 'gone';
+		assert.deepStrictEqual(parseDraft('@codex hello', agents), { kind: 'ask', to: 'codex-2', text: 'hello' });
+		assert.strictEqual(typeof parseDraft('/task codex-1 work', agents), 'string');
+		assert.strictEqual(typeof parseDraft('/task codex-2', agents), 'string');
+	});
+
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -32,6 +45,11 @@ suite('Agent terminals', () => {
 		assert.deepStrictEqual(startArguments('/s/aaaa', 'codex', 'tester', ['a', 'b']), ['--home', '/s/aaaa', 'run', 'codex', '--name', 'tester', '--brief', '/s/aaaa/briefs/tester', '--tasks-from', 'a,b', '--resume-or-new']);
 		assert.deepStrictEqual(startArguments('/s/aaaa', 'agy', 'agy-1', []), ['--home', '/s/aaaa', 'run', 'agy', '--name', 'agy-1', '--brief', '/s/aaaa/briefs/agy-1', '--resume-or-new']);
 		assert.deepStrictEqual(startArguments('/s/aaaa', 'pi', 'pi-1', ['agy-1']), ['--home', '/s/aaaa', 'run', 'pi', '--name', 'pi-1', '--brief', '/s/aaaa/briefs/pi-1', '--tasks-from', 'agy-1', '--resume-or-new']);
+		const model = ['--config', '/path with spaces/model.json'];
+		for (const host of ['model', 'server']) {
+			assert.deepStrictEqual(startArguments('/s', host, 'agent', [], undefined, model).slice(-3), ['--', ...model]);
+		}
+		assert.deepStrictEqual(startArguments('/s', 'pi', 'agent', [], undefined, model), startArguments('/s', 'pi', 'agent', []));
 	});
 
 	test('proposes names that nobody has, also not an agent that has ended', () => {

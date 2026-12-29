@@ -17,6 +17,8 @@ export const HOSTS = [
 	{ id: 'codex', label: 'Codex' },
 	{ id: 'agy', label: 'Antigravity' },
 	{ id: 'pi', label: 'Pi' },
+	{ id: 'model', label: 'Local Model' },
+	{ id: 'server', label: 'OpenAI-Compatible Server' },
 ];
 
 /** The engine that comes with Sona. */

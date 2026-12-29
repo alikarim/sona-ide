@@ -77,8 +77,9 @@ export function checkPlan(plan: IPlan): void {
 		}
 		if (t.mr !== undefined) {
 			const mr: IMergeRequest = t.mr;
-			if (!mr || !t.owner || ![mr.source, mr.target].every(v => typeof v === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_/-]*$/.test(v) && !v.includes('//') && !v.endsWith('/')) || mr.source === mr.target) {
-				throw new Error('Choose an owner and distinct local branches using letters, digits, underscores, slashes or hyphens.');
+			if (!mr || !t.owner || ![mr.source, mr.target].every(v => typeof v === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(v)
+				&& !v.includes('..') && !v.endsWith('.') && v.split('/').every(part => !!part && !part.startsWith('.') && !part.endsWith('.lock'))) || mr.source === mr.target) {
+				throw new Error('Choose an owner and distinct local branches using letters, digits, dots, underscores, slashes or hyphens.');
 			}
 			if (!Array.isArray(mr.reviewers) || !mr.reviewers.length || new Set(mr.reviewers).size !== mr.reviewers.length || mr.reviewers.some(name => !isAgentName(name) || name === t.owner)) {
 				throw new Error('Select distinct reviewers other than the owner.');

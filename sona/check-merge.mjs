@@ -7,7 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { buildRefs } from '../src/vs/platform/elasticMessage/node/mergeBuild.ts';
+import { buildRefs, validBranch } from '../src/vs/platform/elasticMessage/node/mergeBuild.ts';
 import { candidateDesign } from '../src/vs/platform/elasticMessage/node/candidateDesign.ts';
 import { validateCandidate } from '../src/vs/workbench/contrib/elasticMessage/browser/design.ts';
 
@@ -28,7 +28,7 @@ while (args[0] === '--protect' || args[0] === '--verify-with') {
 	}
 }
 const program = args.shift();
-if (!program || source === target || ![source, target].every(v => /^[a-zA-Z0-9_][a-zA-Z0-9_/-]*$/.test(v))) {
+if (!program || source === target || ![source, target].every(validBranch)) {
 	throw new Error(usage);
 }
 const gitInput = (input, ...argv) => execFileSync('git', ['--no-replace-objects', '-c', 'core.hooksPath=/dev/null', ...argv], { encoding: 'utf8', input, stdio: 'pipe' }).trim();
@@ -80,6 +80,7 @@ async function check(command, argv, cwd) {
 		if (code !== 0) { throw new Error('Command failed: ' + command + ' (' + (signal ?? code) + ')'); }
 	} finally {
 		clearTimeout(escalation);
+		escalation = undefined;
 		worker = undefined;
 	}
 }

@@ -996,3 +996,91 @@
 .sona-design .frame button:disabled { opacity: 0.6; cursor: default; }
 .sona-design .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 12px; }
 .sona-design .tiles article { margin: 0; line-height: 1.8; }
+
+.sona-inference .model-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.sona-inference .model-row > :first-child { flex: 1; min-width: 160px; overflow-wrap: anywhere; }
+.sona-inference .entry { padding: 14px 0; border-bottom: 1px solid var(--vscode-panel-border); }
+.sona-inference .detail { color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; margin: 6px 0; }
+.sona-inference code { display: block; background: var(--vscode-textCodeBlock-background); padding: 10px; }
+.sona-inference h2 { margin: 24px 0 12px; font-size: 16px; }
+.sona-inference .model-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 0 16px; }
+.sona-inference label { display: block; margin: 6px 0 12px; }
+.sona-inference label input, .sona-inference label textarea {
+	display: block;
+	box-sizing: border-box;
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	border: 1px solid var(--vscode-input-border, transparent);
+	width: 100%;
+	margin-top: 5px;
+	padding: 6px;
+	font: inherit;
+}
+
+.sona-chat {
+	container-type: inline-size;
+	display: grid;
+	grid-template-rows: auto minmax(0, 1fr) auto;
+	color: var(--vscode-editor-foreground);
+	background: var(--vscode-editor-background);
+	font: var(--vscode-font-size)/1.6 var(--vscode-font-family);
+	user-select: text;
+}
+.sona-chat header, .sona-chat .identity, .sona-chat label, .sona-chat .actions, .sona-chat .by, .sona-chat .usage {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.sona-chat header { padding: 10px 18px; border-bottom: 1px solid var(--vscode-panel-border); }
+.sona-chat .identity { flex: 1; min-width: 0; }
+.sona-chat .identity strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sona-chat label { min-width: 0; max-width: 58%; }
+.sona-chat select { min-width: 0; padding: 5px; color: inherit; background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, transparent); border-radius: 5px; }
+.sona-chat .status, .sona-chat .hint, .sona-chat .provider, .sona-chat .usage { color: var(--vscode-descriptionForeground); font-size: 12px; }
+.sona-chat .chat-log { overflow: auto; scrollbar-gutter: stable; }
+.sona-chat .thread, .sona-chat footer { width: min(800px, calc(100% - 44px)); margin: auto; overflow-wrap: anywhere; }
+.sona-chat .thread { padding: 16px 0; }
+.sona-chat .intro { text-align: center; padding: min(12vh, 96px) 0 20px; }
+.sona-chat .intro > .codicon { font-size: 38px; color: var(--vscode-textLink-foreground); }
+.sona-chat .intro h2 { margin: 12px 0 0; font-size: 21px; font-weight: 500; }
+.sona-chat .intro p { margin: 6px auto; max-width: 440px; color: var(--vscode-descriptionForeground); }
+.sona-chat article { margin: 12px 0; padding: 12px 14px; font-size: 14px; line-height: 1.6; }
+.sona-chat .by { margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--vscode-descriptionForeground); }
+.sona-chat .plain, .sona-chat pre { white-space: pre-wrap; }
+.sona-chat .user { background: var(--vscode-textCodeBlock-background); border-radius: 12px; }
+.sona-chat .peer { border-left: 3px solid var(--vscode-textLink-foreground); }
+.sona-chat .assistant .codicon { color: var(--vscode-textLink-foreground); }
+.sona-chat .rendered-markdown p { margin: 0 0 8px; }
+.sona-chat code, .sona-chat pre { font-family: var(--monaco-monospace-font); background: var(--vscode-textCodeBlock-background); }
+.sona-chat pre { padding: 12px; border-radius: 6px; }
+.sona-chat details { padding: 4px 14px; color: var(--vscode-descriptionForeground); }
+.sona-chat summary { cursor: pointer; }
+.sona-chat button, .sona-chat .file {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	font: inherit;
+	color: inherit;
+	border: 0;
+	padding: 5px 8px;
+	background: transparent;
+	border-radius: 6px;
+	cursor: pointer;
+}
+.sona-chat button:hover { background: var(--vscode-toolbar-hoverBackground); }
+.sona-chat button:disabled { opacity: 0.55; cursor: default; }
+.sona-chat button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); padding: 5px 13px; }
+.sona-chat button.primary:hover { background: var(--vscode-button-hoverBackground); }
+.sona-chat .file { margin: 4px; background: var(--vscode-list-hoverBackground); }
+.sona-chat .composer { border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: 12px; padding: 10px; background: var(--vscode-input-background); }
+.sona-chat .composer:focus-within { border-color: var(--vscode-focusBorder); }
+.sona-chat textarea { box-sizing: border-box; display: block; width: 100%; padding: 4px 5px; resize: vertical; min-height: 48px; max-height: 26vh; background: transparent; color: var(--vscode-input-foreground); border: 0; font: inherit; font-size: 14px; }
+.sona-chat textarea:focus { outline: none !important; }
+.sona-chat .usage { margin-left: auto; font-variant-numeric: tabular-nums; }
+.sona-chat meter { width: 48px; }
+.sona-chat .hint { margin: 6px 0 10px; text-align: center; }
+.sona-chat .error { color: var(--vscode-errorForeground); padding: 6px; }
+@container (max-width: 520px) {
+	.sona-chat .provider, .sona-chat meter, .sona-chat .status { display: none; }
+	.sona-chat footer, .sona-chat .thread { width: calc(100% - 24px); }
+}
