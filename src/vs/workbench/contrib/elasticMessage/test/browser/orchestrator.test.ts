@@ -138,6 +138,19 @@ suite('Supervised Orchestrator', () => {
 		assert.strictEqual(sessions.savePlan.firstCall.args[0].tasks[0].owner, 'dev');
 	});
 
+	test('a matching reply already visible on a delayed deadline tick wins over timeout', async () => {
+		const { controller, messages, run, warn } = await fixture();
+		await run();
+		await controller.approve(controller.pending!, 'tester');
+		const deadline = controller.check(snap);
+		assert.ok(Number.isFinite(deadline));
+		messages.push({ kind: 'reply', from: 'dev', reply_to: 'msg_1' } as IEmMessage);
+		assert.strictEqual(controller.check({ ...snap, at: deadline + 75 }), Infinity);
+		assert.strictEqual(controller.ledger.history[0].status, 'Verified · reply received');
+		controller.check({ ...snap, at: deadline + 1000 });
+		assert.strictEqual(warn.callCount, 0);
+	});
+
 	test('wrong replies do not verify, timeouts escalate once and suppress repeated questions', async () => {
 		const { controller, messages, sendDraft, run, warn } = await fixture();
 		await run();

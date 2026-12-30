@@ -126,7 +126,8 @@ export class Orchestrator extends Disposable {
 		let changed = false;
 		for (const row of this.data.history) {
 			if (!row.deadline) { continue; }
-			const reply = snapshot.at <= row.deadline && row.message && this.project.model.threads.some(t => t.messages.some(m => m.reply_to === row.message && m.kind === 'reply' && m.from === row.target));
+			// A coalesced update can arrive after the timer was due. Check visible replies first.
+			const reply = row.message && this.project.model.threads.some(t => t.messages.some(m => m.reply_to === row.message && m.kind === 'reply' && m.from === row.target));
 			if (reply || snapshot.at >= row.deadline) {
 				row.status = reply ? 'Verified · reply received' : 'Deadline passed · check Conversations';
 				row.deadline = undefined;
