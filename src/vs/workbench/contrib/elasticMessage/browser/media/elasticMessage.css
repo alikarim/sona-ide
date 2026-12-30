@@ -866,7 +866,7 @@
 
 .sona-live .strip-row {
 	display: grid;
-	grid-template-columns: 190px minmax(160px, 1fr) 210px;
+	grid-template-columns: 198px minmax(160px, 1fr) 368px;
 	gap: 0 14px;
 	align-items: center;
 	padding: 6px 0;
@@ -886,6 +886,13 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.sona-live .who > .live-state {
+	white-space: normal;
+	overflow: visible;
+	overflow-wrap: anywhere;
+	line-height: 1.45;
 }
 
 .sona-live .who .codicon {
@@ -968,7 +975,11 @@
 	bottom: calc(100% + 2px);
 	z-index: 1;
 	padding: 2px 8px;
-	white-space: nowrap;
+	box-sizing: border-box;
+	width: min(100%, 350px);
+	left: clamp(0px, calc(var(--position, 50%) - 175px), max(0px, 100% - 350px));
+	white-space: normal;
+	overflow-wrap: anywhere;
 	pointer-events: none;
 	color: var(--vscode-editorHoverWidget-foreground);
 	background: var(--vscode-editorHoverWidget-background);
@@ -976,13 +987,19 @@
 	border-radius: 3px;
 }
 
-.sona-live .strip:hover .tip {
+.sona-live .strip:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.sona-live .strip:hover .tip,
+.sona-live .strip:focus-visible .tip {
 	display: block;
 }
 
 .sona-live .sums {
 	display: grid;
-	grid-template-columns: repeat(3, 1fr);
+	grid-template-columns: repeat(4, minmax(0, 1fr));
 	gap: 8px;
 	text-align: right;
 	white-space: nowrap;
@@ -990,20 +1007,47 @@
 	font-variant-numeric: tabular-nums;
 }
 
-/* Beside a terminal the times go below their strip. */
-@container (max-width: 640px) {
+.sona-live .sum-value { display: block; }
+
+.sona-live .sum-label {
+	display: none;
+	color: var(--vscode-descriptionForeground);
+}
+
+.sona-live .sums > span {
+	white-space: normal;
+}
+
+@container (max-width: 870px) {
 	.sona-live .strip-row {
-		grid-template-columns: 150px minmax(0, 1fr);
+		grid-template-columns: 174px minmax(0, 1fr);
 	}
 
-	.sona-live .who > span {
-		white-space: normal;
-	}
+	.sona-live .axis-row .sums { display: none; }
 
 	.sona-live .sums {
 		grid-column: 2;
-		margin-top: 4px;
+		margin-top: 5px;
+		text-align: left;
 	}
+
+	.sona-live .sum-label { display: block; }
+	.sona-live .ticks span:nth-child(even) { display: none; }
+}
+
+@container (max-width: 570px) {
+	.sona-live .strip-row {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 6px;
+	}
+
+	.sona-live .axis-row .who { display: none; }
+	.sona-live .sums { grid-column: 1; }
+}
+
+@container (max-width: 355px) {
+	.sona-live .sums { grid-template-columns: 1fr 1fr; }
+	.sona-live .ticks span:nth-child(3) { display: none; }
 }
 
 /* The person's plan */

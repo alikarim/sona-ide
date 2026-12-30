@@ -20,7 +20,7 @@ import { IThemeService } from '../../../../platform/theme/common/themeService.js
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ActivityBarPosition, LayoutSettings } from '../../../services/layout/browser/layoutService.js';
-import { IAgentActivity, ISegment, segmentsOf, sinceWhen, totalOf } from './agentActivity.js';
+import { activityWindow, IAgentActivity, IWindowSegment, sinceWhen, totalOf } from './agentActivity.js';
 import { IAgentGoals } from './agentGoals.js';
 
 import { revealAgent } from './agentTerminals.js';
@@ -100,19 +100,20 @@ export class MonitorEditor extends LivePage {
 			return [$('p.detail', undefined, state.connected ? localize('monitor.empty', "No agent works in this session yet. From the first one on, this page shows who works, rests or waits.") : state.problem ?? localize('connecting', "Connecting to the Elastic Message broker…"))];
 		}
 		const from = now - this.range;
-		const rows = agents.map(agent => ({ agent, segments: segmentsOf(this.activity.spans, agent.name, from, now) }));
+		const spans = this.activity.spans;
+		const rows = agents.map(agent => ({ agent, ...activityWindow(spans, agent.name, from, now) }));
 		const total = (state: string) => rows.reduce((sum, { segments }) => sum + totalOf(segments, state), 0);
 		const ran = rows.reduce((sum, { segments }) => sum + segments.reduce((sum, { from, to }) => sum + to - from, 0), 0);
 		const running = agents.filter(({ state }) => state !== 'gone');
 		const count = (state: string) => running.filter(agent => agent.state === state).length;
 		const waiting = count('blocked') + this.model.needsYou.length;
-		const resting = running.filter(({ state }) => state === 'idle').map(({ name }) => sinceWhen(this.activity.spans, name)?.at ?? now);
+		const resting = running.filter(({ state }) => state === 'idle').map(({ name }) => sinceWhen(spans, name)).sort((a, b) => (a?.at ?? now) - (b?.at ?? now))[0];
 		const attention = this.attention(now);
 		const leftovers = this.project.snapshot.inventory?.rows.filter(row => row.leftover).length ?? 0;
 		return [
 			$('.tiles', undefined,
 				this.tile(localize('tile.working', "Working Now"), String(count('working')), localize('tile.working.detail', "of {0} running", running.length)),
-				this.tile(localize('tile.idle', "Idle"), String(count('idle')), resting.length ? localize('tile.idle.detail', "longest {0}", durationLabel(now - Math.min(...resting))) : localize('tile.idle.none', "nobody rests")),
+				this.tile(localize('tile.idle', "Idle"), String(count('idle')), resting ? 'longest now ' + (resting.exact ? '' : '≥ ') + elapsed(now - resting.at) : localize('tile.idle.none', "nobody rests")),
 				this.tile(localize('tile.waits', "Waits for You"), String(waiting), waiting ? localize('tile.waits.detail', "see below") : localize('tile.waits.none', "nothing to decide"), !!waiting),
 				this.tile(localize('tile.busy', "Time Working"), ran ? localize('percent', "{0} %", Math.round(total('working') / ran * 100)) : '–', localize('tile.busy.detail', "of the time agents ran")),
 				this.tile(localize('tile.lost', "Waited for You"), ran ? sumLabel(total('blocked')) : '–', localize('tile.lost.detail', "all agents together")),
@@ -122,8 +123,10 @@ export class MonitorEditor extends LivePage {
 			this.section(localize('monitor.commands', "Commands Running Now"), this.running(agents.map(({ name }) => name))),
 			...this.usage(),
 			...this.processOverview(now),
-			this.section(localize('monitor.time', "Agents Over Time"), this.legend(), $('.strips', undefined, this.axis(from, now), ...rows.map(({ agent, segments }) => this.row(agent.name, agent.host, agent.state, segments, from, now)))),
-			$('p.detail', undefined, localize('monitor.what', "Recorded while this window is open; the rest stays empty. Sona sees whether an agent works, not whether its work is good.")),
+			this.section(localize('monitor.time', "Agents Over Time"), this.legend(),
+				$('p.detail', undefined, 'Idle total covers the selected range. Last idle shows the most recent completed idle period in that range. Hover or use the arrow keys to inspect each interval.'),
+				$('.strips', undefined, this.axis(from, now), ...rows.map(({ agent, segments, lastIdle }) => this.row(agent.name, agent.host, agent.state, segments, lastIdle, from, now)))),
+			$('p.detail', undefined, localize('monitor.what', "Gaps are unrecorded. ≥ marks a duration whose start or end was outside the recorded history.")),
 		];
 	}
 
@@ -252,7 +255,7 @@ export class MonitorEditor extends LivePage {
 
 	private since(agent: string, now: number): string {
 		const since = sinceWhen(this.activity.spans, agent);
-		const time = durationLabel(since ? now - since.at : 0);
+		const time = elapsed(since ? now - since.at : 0);
 		return since?.exact ? localize('for', "for {0}", time) : localize('forAtLeast', "for at least {0}", time);
 	}
 
@@ -297,42 +300,81 @@ export class MonitorEditor extends LivePage {
 			}
 			at.setMinutes(at.getMinutes() + step * 60);
 		}
-		return $('.strip-row', { 'aria-hidden': 'true' }, $('.who'), axis, $('.sums.detail', undefined, $('span', undefined, localize('agent.working', "Working")), $('span', undefined, localize('sum.waited', "Waited")), $('span', undefined, localize('agent.idle', "Idle"))));
+		return $('.strip-row.axis-row', { 'aria-hidden': 'true' }, $('.who'), axis,
+			$('.sums.detail', undefined, ...sumNames.map(label => $('span', undefined, label))));
 	}
 
-	private row(name: string, host: string, state: string, segments: readonly ISegment[], from: number, now: number): HTMLElement {
+	private row(name: string, host: string, state: string, segments: readonly IWindowSegment[], lastIdle: IWindowSegment | undefined, from: number, now: number): HTMLElement {
 		const { icon, tone } = agentIcon(state);
 		const why = state === 'gone' ? '' : this.why(name, state);
 		const who = $('button.who', { type: 'button' },
 			$('span.name', undefined, displayName(name)),
-			$('span.detail', undefined, $(`span${ThemeIcon.asCSSSelector(icon)}${tone ? `.${tone}` : ''}`), [agentStateLabel(state), state === 'gone' ? hostLabel(host) : this.since(name, now)].filter(Boolean).join(' ')),
+			$('span.detail.live-state', undefined, $(`span${ThemeIcon.asCSSSelector(icon)}${tone ? `.${tone}` : ''}`), [agentStateLabel(state), state === 'gone' ? hostLabel(host) : this.since(name, now)].filter(Boolean).join(' ')),
 			...why ? [$('span.detail.why', undefined, why)] : []);
 		this.key(`agent ${name}`, who);
 		this.inContent.add(addDisposableListener(who, 'click', () => { this.instantiationService.invokeFunction(revealAgent, name); }));
 
 		const sums = [totalOf(segments, 'working'), totalOf(segments, 'blocked'), totalOf(segments, 'idle')].map(sumLabel);
-		const strip = $('.strip', { role: 'img', 'aria-label': localize('strip.label', "{0}: worked {1}, waited for you {2}, idle {3}", displayName(name), ...sums) });
+		sums.push(lastIdle ? (lastIdle.knownStart ? '' : '≥ ') + elapsed(lastIdle.to - lastIdle.started) : '–');
+		const label = [displayName(name), ...sumNames.map((title, i) => title + ' ' + sums[i])].join(', ');
+		const strip = $('.strip', { role: 'group', 'aria-label': label, tabIndex: segments.length ? 0 : -1 });
+		this.key('timeline ' + name, strip);
 		for (const { state, from: begin, to } of segments) {
 			if (state === 'blocked' || to - begin >= this.range / 1500) { // of the others, less than a pixel is not drawn; the sums have it
 				const part = append(strip, $(`.part.${state}`));
-				part.style.left = `${(begin - from) / this.range * 100}%`;
+				// Keep the minimum-width marker for a brief wait inside the right edge.
+				part.style.left = `min(${(begin - from) / this.range * 100}%, calc(100% - ${state === 'blocked' ? 3 : 1}px))`;
 				part.style.width = `${(to - begin) / this.range * 100}%`;
 			}
 		}
-		const tip = append(strip, $('.tip'));
+		const tip = append(strip, $('.tip', { 'aria-live': 'polite' }));
+		const time = (at: number) => new Date(at).toLocaleString([], {
+			...(this.range >= 24 * HOUR || new Date(at).toDateString() !== new Date(now).toDateString() ? { month: 'short', day: 'numeric' } as const : {}),
+			hour: 'numeric', minute: '2-digit', second: '2-digit'
+		});
+		const inspect = (near: IWindowSegment | undefined, at: number) => {
+			if (near) {
+				const current = near.to === now && !near.knownEnd && near.state === state;
+				const minimum = !near.knownStart || (!near.knownEnd && !current);
+				const duration = (minimum ? '≥ ' : '') + elapsed(near.to - near.started);
+				const inRange = near.started < from ? ' · ' + elapsed(near.to - near.from) + ' in range' : '';
+				tip.textContent = agentStateLabel(near.state) + ' · ' + duration + ' · ' + time(near.started) + ' to ' + (current ? 'now' : time(near.to)) + inRange;
+			} else {
+				tip.textContent = localize('strip.none', "{0}: not running or not recorded", time(at));
+			}
+			tip.style.setProperty('--position', ((at - from) / this.range * 100) + '%');
+		};
+		let index = segments.length - 1;
+		const select = () => {
+			const near = segments[index];
+			if (near) { inspect(near, (near.from + near.to) / 2); }
+		};
+		this.inContent.add(addDisposableListener(strip, 'focus', select));
+		this.inContent.add(addDisposableListener(strip, 'keydown', event => {
+			if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') { return; }
+			event.preventDefault();
+			event.stopPropagation();
+			index = Math.max(0, Math.min(segments.length - 1, index + (event.key === 'ArrowLeft' ? -1 : 1)));
+			select();
+		}));
 		this.inContent.add(addDisposableListener(strip, 'pointermove', event => {
 			const box = strip.getBoundingClientRect();
-			const x = (event.clientX - box.left) / box.width;
-			const at = from + x * this.range;
-			// The nearest within some pixels: a short one is hard to hit.
-			const distance = (segment: ISegment) => Math.max(segment.from - at, at - segment.to, 0);
-			const near = segments.filter(segment => distance(segment) <= this.range / box.width * 4).sort((a, b) => distance(a) - distance(b) || (a.to - a.from) - (b.to - b.from)).at(0);
-			const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-			tip.textContent = near ? localize('strip.tip', "{0} {1}, {2} to {3}", agentStateLabel(near.state), durationLabel(near.to - near.from), time(near.from), time(near.to)) : localize('strip.none', "{0}: not running or not recorded", time(at));
-			tip.style.left = `${Math.min(Math.max(event.clientX - box.left - tip.offsetWidth / 2, 0), box.width - tip.offsetWidth)}px`;
+			const at = from + (event.clientX - box.left) / box.width * this.range;
+			const near = segments.find(s => s.from <= at && at < s.to);
+			if (near) { index = segments.indexOf(near); }
+			inspect(near, at);
 		}));
-		return $('.strip-row', undefined, who, strip, $('.sums', undefined, ...sums.map(sum => $('span', undefined, sum))));
+		return $('.strip-row', undefined, who, strip, $('.sums', undefined, ...sums.map((sum, i) =>
+			$('span', undefined, $('span.sum-label', undefined, sumNames[i]), $('span.sum-value', undefined, sum)))));
 	}
+}
+
+const sumNames = ['Working', 'Waited', 'Idle total', 'Last idle'];
+
+function elapsed(ms: number): string {
+	if (ms < 48 * HOUR) { return durationLabel(Math.max(0, ms)); }
+	const minutes = Math.round(ms / 60000);
+	return Math.floor(minutes / 60) + ' hr ' + minutes % 60 + ' min';
 }
 
 function memoryLabel(bytes: number): string {
@@ -342,7 +384,7 @@ function memoryLabel(bytes: number): string {
 
 /** Nothing is nothing, not one second. */
 function sumLabel(ms: number): string {
-	return ms < 500 ? '–' : durationLabel(ms);
+	return ms < 500 ? '–' : elapsed(ms);
 }
 
 export class MonitorAction extends Action2 {

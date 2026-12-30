@@ -340,8 +340,33 @@ async function monitor() {
 	await sleep(3000); const written = readFileSync(file(), 'utf8'); ok('states are written down, and nothing that was said', written.includes('"blocked"') && !written.includes('parser')); ok('the strip shows also a short wait for the person', await agentRow('Reviewer').locator('.part.blocked').count() === 1); await on('select[aria-label="Time"]').selectOption('Last Hour'); await until('the work', () => agentRow('Reviewer').locator('.part.working').count()); ok('in an hour, short work too', true);
 	answerDone(); await until('done', () => status().requests[0].state === 'answered'); hook('reviewer', 'stop'); await says('Reviewer', 'Idle for'); await says('Architect', 'Idle for'); quit(); await ended();
 	// Six made-up hours before, with one in which Sona was closed.
-	const before = []; const now = Date.now(); let seed = 7; const random = () => (seed = seed * 16807 % 2147483647) / 2147483647; const states = { architect: 'idle', reviewer: 'idle' }; for (let at = now - 7 * 3600e3; at < now - 10 * 60e3; at += 60e3) { if (at > now - 4 * 3600e3 && at < now - 3 * 3600e3) { continue; } for (const n in states) { if (random() < 0.08) { states[n] = ['working', 'working', 'idle', 'blocked'][Math.floor(random() * 4)]; } } before.push(JSON.stringify({ at, states })); } writeFileSync(file(), before.join('\n') + '\n' + readFileSync(file(), 'utf8'));
-	await reopen(); await both(); await command('Agents: Monitor'); await agentRow('Reviewer').waitFor(); await until('the earlier hours', async () => await agentRow('Reviewer').locator('.part').count() > 10); ok('what was before is still there after quitting', /\d+ hr/.test(await agentRow('Reviewer').locator('.sums').innerText())); const strip = agentRow('Reviewer').locator('.strip'), box = await strip.boundingBox(); const tip = (share, text) => until(text, async () => { await page.mouse.move(box.x + box.width * share, box.y + 9); await page.mouse.move(box.x + box.width * share, box.y + 10); return (await strip.locator('.tip').innerText()).includes(text); }, 5); await tip(0.55, 'not recorded'); ok('a time nobody saw is not made up', true); await tip(0.3, ' to '); ok('a pointer names state and time', true); ok('its label is not cut off', await strip.locator('.tip').evaluate(e => { const page = e.closest('.sona-live').getBoundingClientRect(), tip = e.getBoundingClientRect(); return tip.right <= page.right && tip.left >= page.left; })); await picture('26-history');
+	const now = Date.now();
+	const before = [JSON.stringify({ at: now - 22 * 3600e3, to: now - 7 * 3600e3, states: { reviewer: 'idle' } })];
+	let seed = 7; const random = () => (seed = seed * 16807 % 2147483647) / 2147483647; const states = { architect: 'idle', reviewer: 'idle' }; for (let at = now - 7 * 3600e3; at < now - 10 * 60e3; at += 60e3) { if (at > now - 4 * 3600e3 && at < now - 3 * 3600e3) { continue; } for (const n in states) { if (random() < 0.08) { states[n] = ['working', 'working', 'idle', 'blocked'][Math.floor(random() * 4)]; } } before.push(JSON.stringify({ at, states })); } writeFileSync(file(), before.join('\n') + '\n' + readFileSync(file(), 'utf8'));
+	await reopen(); await both(); await command('Agents: Monitor'); await agentRow('Reviewer').waitFor(); await until('the earlier hours', async () => await agentRow('Reviewer').locator('.part').count() > 10); ok('what was before is still there after quitting', /\d+ hr/.test(await agentRow('Reviewer').locator('.sums').innerText())); const strip = agentRow('Reviewer').locator('.strip'), box = await strip.boundingBox(); const tip = (share, text) => until(text, async () => { await page.mouse.move(box.x + box.width * share, box.y + 9); await page.mouse.move(box.x + box.width * share, box.y + 10); return (await strip.locator('.tip').innerText()).includes(text); }, 5); await tip(0.55, 'not recorded'); ok('a time nobody saw is not made up', true); await tip(0.3, ' to '); ok('a pointer names state and time', true); ok('its label is not cut off', await strip.locator('.tip').evaluate(e => { const page = e.closest('.sona-live').getBoundingClientRect(), tip = e.getBoundingClientRect(); return tip.right <= page.right && tip.left >= page.left; })); await tip(0.05, 'in range');
+	ok('hover shows the full idle period and the part in range', /Idle.*15 hr.*in range/s.test(await strip.locator('.tip').innerText()));
+	const values = agentRow('Reviewer').locator('.sum-value');
+	ok('idle total and last completed interval have separate values', await values.count() === 4 && !['', '–'].includes(await values.nth(3).innerText()));
+	await strip.focus();
+	await page.keyboard.press('ArrowLeft');
+	ok('keyboard reveals a recorded interval', (await strip.locator('.tip').innerText()).includes(' to '));
+	await picture('26-history');
+	await page.evaluate(() => window.resizeTo(790, 760));
+	await until('narrow summary layout', () => agentRow('Reviewer').locator('.sum-label').first().isVisible());
+	await agentRow('Reviewer').scrollIntoViewIfNeeded();
+	ok('durations fit in a narrow editor', await agentRow('Reviewer').evaluate(e => [...e.querySelectorAll('.live-state,.sum-value')].every(s => s.scrollWidth <= s.clientWidth + 1 && s.scrollHeight <= s.clientHeight + 1) && e.scrollWidth <= e.clientWidth + 1));
+	ok('a long current idle streak wraps without truncating', await agentRow('Reviewer').locator('.live-state').evaluate(e => {
+		const copy = e.cloneNode(false);
+		copy.textContent = 'Idle for at least 14 hr 55 min';
+		copy.style.width = '145px';
+		e.after(copy);
+		const fits = copy.scrollWidth <= copy.clientWidth && copy.clientHeight > e.clientHeight;
+		copy.remove();
+		return fits;
+	}));
+	await strip.evaluate(e => e.blur());
+	await page.mouse.move(5, 5);
+	await picture('26-narrow');
 }
 async function reviews() {
 	const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: shop, encoding: 'utf8' }).trim();

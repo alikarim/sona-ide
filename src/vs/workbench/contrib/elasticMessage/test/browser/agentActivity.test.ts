@@ -16,7 +16,7 @@ import { FileService } from '../../../../../platform/files/common/fileService.js
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
-import { AgentActivity, ISpan, note, readSpans, segmentsOf, sinceWhen, totalOf, writeSpans } from '../../browser/agentActivity.js';
+import { activityWindow, AgentActivity, ISpan, note, readSpans, segmentsOf, sinceWhen, totalOf, writeSpans } from '../../browser/agentActivity.js';
 import { IAgentSessions } from '../../browser/agentSessions.js';
 import { IProjectState } from '../../browser/projectState.js';
 import { IntervalTimer } from '../../../../../base/common/async.js';
@@ -27,6 +27,36 @@ suite('Agent activity', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const MIN = 60_000;
 	const file = URI.file('/s/aaaa/activity.jsonl');
+
+	test('shows an uninterrupted 15-hour idle streak across an eight-hour window without inventing a completed one', () => {
+		const hour = 60 * MIN;
+		const spans: ISpan[] = [
+			{ from: 0, to: 15 * hour, states: { dev: 'idle' } },
+			{ from: 15 * hour, to: 15 * hour, states: { dev: 'idle', other: 'working' } }
+		];
+		const { segments, lastIdle } = activityWindow(spans, 'dev', 7 * hour, 15 * hour);
+		assert.strictEqual(totalOf(segments, 'idle'), 8 * hour);
+		assert.strictEqual(segments[0].started, 0);
+		assert.strictEqual(segments[0].knownStart, false);
+		assert.strictEqual(lastIdle, undefined);
+	});
+
+	test('separates completed idle time, current idle time and unobserved gaps', () => {
+		const spans = [
+			{ from: 0, to: 1, states: { dev: 'working' } },
+			{ from: 1, to: 6, states: { dev: 'idle' } },
+			{ from: 6, to: 7, states: { dev: 'working' } },
+			{ from: 7, to: 8, states: { dev: 'idle' } },
+			{ from: 12, to: 20, states: { dev: 'idle' } },
+		];
+		const { segments, lastIdle } = activityWindow(spans, 'dev', 4, 20);
+		assert.strictEqual(totalOf(segments, 'idle'), 11);
+		assert.strictEqual(lastIdle?.started, 1);
+		assert.strictEqual(lastIdle?.to, 6);
+		assert.strictEqual(lastIdle?.knownStart, true);
+		assert.strictEqual(segments.at(-1)?.knownStart, false);
+		assert.strictEqual(activityWindow(spans, 'dev', 6, 20).lastIdle, undefined);
+	});
 
 	test('what was seen is put together, and what nobody saw stays empty', () => {
 		const spans: ISpan[] = [];

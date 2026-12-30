@@ -121,6 +121,32 @@ export function segmentsOf(spans: readonly ISpan[], agent: string, from: number,
 	return segments;
 }
 
+export interface IWindowSegment extends ISegment {
+	readonly started: number;
+	readonly knownStart: boolean;
+	readonly knownEnd: boolean;
+}
+
+/** Clip only the bars and totals. Preserve observed transitions for the last idle period and the inspector. */
+export function activityWindow(spans: readonly ISpan[], agent: string, from: number, now: number) {
+	const boundaries = new Set<number>();
+	for (let i = 1; i < spans.length; i++) {
+		if (spans[i - 1].to === spans[i].from && stateOf(spans[i - 1], agent) !== stateOf(spans[i], agent)) {
+			boundaries.add(spans[i].from);
+		}
+	}
+	const segments: IWindowSegment[] = [];
+	let lastIdle: IWindowSegment | undefined;
+	for (const part of segmentsOf(spans, agent, -Infinity, now)) {
+		if (part.to <= from) { continue; }
+		const segment = { ...part, started: part.from, from: Math.max(from, part.from),
+			knownStart: boundaries.has(part.from), knownEnd: boundaries.has(part.to) };
+		segments.push(segment);
+		if (part.state === 'idle' && segment.knownEnd) { lastIdle = segment; }
+	}
+	return { segments, lastIdle };
+}
+
 /** Since when the agent is in its present state. `exact` if the change was seen; else it may be longer. */
 export function sinceWhen(spans: readonly ISpan[], agent: string): { readonly at: number; readonly exact: boolean } | undefined {
 	const last = spans.at(-1);
