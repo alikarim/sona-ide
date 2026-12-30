@@ -5,3 +5,5 @@ Sona is built on Code - OSS, Copyright (c) Microsoft Corporation, under the MIT 
 
 Elastic Message and its bundled dependencies are covered by LICENSE-ElasticMessage.txt,
 NOTICE-ElasticMessage.txt and ThirdPartyNotices-ElasticMessage.txt in the application.
+
+See bin/model-notices.txt for the dependencies bundled with model chat.

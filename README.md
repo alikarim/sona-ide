@@ -14,7 +14,7 @@ The agents ask each other questions and give each other tasks over [Elastic Mess
 
 *The checkout example uses scripted agents and simulated activity.*
 
-[Why](#why) · [What it does](#what-it-does) · [How agents talk](#how-the-agents-talk-elastic-message) · [What is different](#what-is-different) · [What it does not do](#what-it-does-not-do) · [Build it](#build-it) · [Where it is going](#where-it-is-going)
+[Why](#why) · [What it does](#what-it-does) · [Events](#events-and-schedules) · [Orchestrator](#supervised-orchestrator) · [Meetings](#meetings) · [How agents talk](#how-the-agents-talk-elastic-message) · [What is different](#what-is-different) · [What it does not do](#what-it-does-not-do) · [Build it](#build-it) · [Where it is going](#where-it-is-going)
 
 ## Why
 
@@ -27,6 +27,8 @@ One coding agent is easy to follow. With four, you become the messenger: you cop
 | **Overview.** You see terminals, not work | Tasks, states and decisions stand in one window |
 
 ## What it does
+
+Open a project or continue a session to see all 13 Sona buttons in the Activity Bar. Open **Events** to schedule work, **Meetings** to bring agents together and **Monitor** to check progress. You can reach **Orchestrator** from **Events** or **Project Context**.
 
 ### Local models and servers
 
@@ -123,6 +125,14 @@ Session limits cover Orchestrator calls only. Sona reserves the prompt byte coun
 
 Settings, budget counters and the last 100 review entries including summaries stay in the local profile. The session's `interventions.jsonl` excludes summaries, prompts and reply text. Pending proposals expire on reload. Missed deadlines do not trigger an automatic retry.
 
+### Meetings
+
+Choose **Meetings → New Meeting**, write an agenda and pick a sender and up to 16 attendees. Start now, schedule once or repeat. **Log Only** previews the meeting in Events. Turn it off and confirm to send questions. Unavailable agents are listed as absent.
+
+Agents are asked to report without editing files. You can ask one respondent a follow-up about a conflict or dependency. Write minutes yourself or ask Orchestrator to draft them using your review budget. The configured model may receive the agenda and excerpts from replies.
+
+Choose **Save minutes and adjourn** to send each attendee their own decisions and return them to work. Apply agreed changes separately in **Plan**. See [meeting rules and timeouts](sona/README.md#meetings).
+
 ### Monitor: what is going on
 
 Who works, who rests, and who has been waiting for you, now and over the last hour up to 7 days. **Worth a Look** names what is stuck. No model is asked. States are recorded while the window is open.
@@ -211,7 +221,7 @@ These are choices, and each has a price.
 | **Uncertain is a state of its own** | Work that may be half done is not blindly repeated, and not called failed | You may be asked to decide |
 | **You lead.** There is no agent in charge that starts others or sets goals | Every agent in the list was started by you | You plan the work yourself, for now. An agent may still start subagents of its own, which Sona does not show |
 | **What is shown is observed.** States come from the programs, tasks from the messages. There is no percentage, because nobody knows one | No tokens for reports | Sona sees that an agent works, not whether the work is good |
-| **Local.** No account, no telemetry, no server of ours | Messages and history are files on your Mac | One computer, one person. The files are not encrypted. Agents can send messages and the content of files to the companies that run their models |
+| **Local.** No Sona account or outbound Sona telemetry | Messages and history stay on your Mac. Optional local OpenTelemetry (OTLP) collection is off by default | One computer, one person. The files are not encrypted. Agents can send messages and the content of files to the companies that run their models |
 
 ## What it does not do
 

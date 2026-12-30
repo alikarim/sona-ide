@@ -13,7 +13,14 @@ for (const [entry, platform, filename] of [['stream.mjs', 'node', 'model-stream.
 		if (!pkg || notices.has(pkg)) { continue; }
 		const { name, version, license } = JSON.parse(readFileSync(resolve(pkg, 'package.json'), 'utf8'));
 		const files = readdirSync(pkg).filter(f => /^(license|notice|copying)(\.|$)/i.test(f));
-		notices.set(pkg, [name + ' ' + version + ' (' + license + ')', ...files.map(f => readFileSync(resolve(pkg, f), 'utf8'))].join('\n'));
+		const texts = files.map(f => readFileSync(resolve(pkg, f), 'utf8'));
+		// Both 1.12.0 tarballs omit the repository license. Recheck on upgrades.
+		// https://github.com/earendil-works/pi/blob/145f6b3a1f9239e82e587ad60a17290227ae1b55/LICENSE
+		if (!files.length && ['@earendil-works/pi-ai', '@earendil-works/pi-telemetry'].includes(name) && version === '1.12.0' && license === 'MIT') {
+			texts.push(readFileSync(resolve(import.meta.dirname, 'pi-LICENSE.txt'), 'utf8'));
+		}
+		if (!texts.some(text => text.trim())) { throw new Error('Missing bundled notices for ' + name + '@' + version); }
+		notices.set(pkg, [name + ' ' + version + ' (' + license + ')', ...texts].join('\n'));
 	}
 }
 writeFileSync(resolve(out, 'model-notices.txt'), [...notices.values()].join('\n\n'));

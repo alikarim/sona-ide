@@ -41,6 +41,7 @@ What it shows and why: `specs/13-view.md` of Elastic Message.
 | File | Change | Why no other way |
 |---|---|---|
 | `README.md`, `CONTRIBUTING.md`, `SECURITY.md` | Ours | Upstream's speak for Microsoft, and send reports there |
+| `.github/copilot-instructions.md` | Removes a reference to the upstream design skill | The public snapshot omits those skill files |
 | `build/lib/electron.ts` | Names us in the application's own data, beside Microsoft | The build has no option for it |
 | `build/npm/postinstall.ts` | Does not change the Git settings of the clone | They name commits that are not here |
 | `.gitignore` | Leaves out the tools that `build.sh` downloads | |
@@ -152,7 +153,7 @@ Insert blocks wherever you need them in a role, for example `{{policies}}` and `
 
 **Models.** See [local models and servers](../README.md#local-models-and-servers). Run `node --test sona/models-test.mjs` for offline installation, discovery and gateway tests. UI part 15 checks provider separation and native EM registration with Pi unavailable.
 
-**Activity Bar.** Without an open folder, Sona shows only Roles and Models alongside the standard editor tools. Open a project or continue a session to see all thirteen buttons. They show Project Context, Agents (running agents), Roles, Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Meetings, Events, Monitor (items under Worth a Look), Models and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Monitor, Specs, Data Models, Preview, Models and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
+**Activity Bar.** Without an open folder, Sona shows only Roles and Models alongside the standard editor tools. Open a project or continue a session to see all thirteen buttons. They show Project Context, Agents (running agents), Roles, Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Meetings, Events, Monitor (items under Worth a Look), Models and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Meetings, Events, Monitor, Specs, Data Models, Preview, Models and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
 
 **Specs.** Use the book icon or **Agents: Specs**. The Specification Writer role helps draft rules and examples. You enter the proposed text into the form. Write each requirement as an observable EARS rule, such as “When a reviewer requests changes, the system shall block completion.” Give it a Gherkin scenario with Given, When and Then steps. A test name or path is optional. **Save draft** shows selectable Markdown with YAML front matter. Documents live in the session’s `sona.json`. Sona does not write project files, validate EARS grammar or run scenarios.
 
@@ -210,7 +211,7 @@ These checks coordinate cooperating agents. Processes running as the same person
 
 A failed scan or missing process resets the idle countdown. For Antigravity and Pi, an empty result is inconclusive. Local and server models have no shell tools. After 15 minutes by default, a command associated with an idle agent and open objective appears for review. Duration and CPU usage alone do not establish progress or failure. A missed short turn can leave an agent flagged without an automatic wake because Sona did not observe it working.
 
-The recent history lists the latest 50 changes from the session’s `monitoring.jsonl`. It stores only timestamps, agent names and event codes. The journal compacts to 500 entries after 600. A queued reminder can expire before pickup. Resumed work is an observation and does not verify completion. No Coordinator runs or changes the plan.
+The recent history lists the latest 50 changes from the session’s `monitoring.jsonl`. It stores only timestamps, agent names and event codes. The journal compacts to 500 entries after 600. A queued reminder can expire before pickup. Resumed work is an observation and does not verify completion. Idle reminders run without a model. The optional supervised Orchestrator requires approval for plan changes.
 
 ### Meetings
 
@@ -308,7 +309,7 @@ The engine does not open the store of another version, and Sona says so in the v
 | Size of `Sona.app` | 598 MB, of which Electron 278 MB |
 | Window until the workbench is ready | 1.0 s the first time, 0.6 s after (2 runs) |
 | Memory | 1,141 MB in 10 processes. Not compared with unchanged Code - OSS |
-| Changed upstream files | 18 on 2026-12-25; `sona/divergence.sh` lists them |
+| Changed upstream files | 25 modified on 2026-12-30 against Code - OSS 1.151.1. `sona/divergence.sh` counts the 206 deletions separately |
 
 ## Signing
 
