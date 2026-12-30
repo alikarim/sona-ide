@@ -4,7 +4,7 @@ A desktop application for working with several coding agents at once. It is buil
 
 **Status:** early developer preview. It starts agents when the person asks for it, shows them with their requests, conversations, tasks and states, and decides nothing by itself. macOS on Apple silicon only.
 
-See the [Chat and meeting design](CHAT.md) for the proposed sidebar, approval flow and group conversations.
+See the [Chat and meeting design](CHAT.md) for the proposed sidebar, local client pairing and group conversations. The current build still sends meeting invitations through a worker.
 
 ## Build
 
@@ -15,6 +15,8 @@ git clone https://github.com/alikarim/elasticmessage.git && git clone https://gi
 git -C elasticmessage checkout "$(cut -d' ' -f2 sona-ide/sona/ENGINE)"
 cd sona-ide && sona/build.sh ../elasticmessage     # makes .build/sona/Sona.app
 ```
+
+The build installs the pinned pnpm package and platform binary together. It checks for the bundled node-gyp and repairs older standalone installs.
 
 It has to be a clone: the build asks Git for its version. Node and the packages go into `.tools` and `node_modules`, Rust and node-gyp use their own caches, Rust also the folder of Elastic Message, and macOS is told of the finished app.
 

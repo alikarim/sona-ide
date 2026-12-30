@@ -50,21 +50,7 @@ if [ "$(.tools/node/bin/node --version 2>/dev/null)" != "$node" ]; then
 	(cd .tools && curl -sSfLO "https://nodejs.org/dist/$node/$name.tar.gz" && curl -sSfL "https://nodejs.org/dist/$node/SHASUMS256.txt" | grep " $name.tar.gz$" | shasum -a 256 -c - && tar xzf "$name.tar.gz" && mv "$name" node && rm "$name.tar.gz")
 fi
 export PATH="$root/.tools/node/bin:$root/.tools/pnpm/node_modules/.bin:$PATH"
-pnpm=$(node -p "require('./package.json').packageManager.split('@')[1].split('+')[0]")
-[ "$pnpm" = 12.26.0 ] || { echo "Update the pinned pnpm checksums for $pnpm."; exit 1; }
-binary=.tools/pnpm/node_modules/.bin/pnpm
-verify_pnpm() { echo "2f270311bf8fe3ba29dc957fb2705198d444986f769017058e8f0f6d9a6630ee  $1" | shasum -a 256 -c - >/dev/null; }
-if ! [ -x "$binary" ] || ! verify_pnpm "$binary"; then
-	(
-		tmp=$(mktemp -d "$root/.tools/pnpm.XXXXXX")
-		trap 'rm -r "$tmp"' EXIT
-		curl -fsSL "https://registry.npmjs.org/@pnpm/exe.darwin-arm64/-/exe.darwin-arm64-$pnpm.tgz" -o "$tmp/archive"
-		echo "e4cf399951d6166e9843bf50c07a9139c5b5f7af023dfcf181b689809c0f8c3a  $tmp/archive" | shasum -a 256 -c -
-		tar -xOf "$tmp/archive" package/pnpm > "$tmp/pnpm"
-		verify_pnpm "$tmp/pnpm"
-		chmod +x "$tmp/pnpm"; mkdir -p "$(dirname "$binary")"; mv -f "$tmp/pnpm" "$binary"
-	)
-fi
+sh sona/pnpm.sh
 pnpm install --frozen-lockfile --store-dir "$root/.tools/pnpm-store"
 
 (cd "$em" && cargo build --locked --release -q -p em)

@@ -64,11 +64,6 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           test "$(git -C ../em rev-parse HEAD)" = "$(cut -d ' ' -f2 sona/ENGINE)"
-          # Standalone pnpm lacks a bundled node-gyp. Use the copy in the pinned Node distribution.
-          export npm_config_node_gyp="$PWD/.tools/node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js"
-          mkdir -p "$RUNNER_TEMP/native-tools"
-          ln -sf "$npm_config_node_gyp" "$RUNNER_TEMP/native-tools/node-gyp"
-          export PATH="$RUNNER_TEMP/native-tools:$PATH"
           SONA_OUT="$RUNNER_TEMP/package" sh sona/build.sh ../em
           echo "$PWD/.tools/pnpm/node_modules/.bin" >> "$GITHUB_PATH"
           echo "$PWD/.tools/node/bin" >> "$GITHUB_PATH"
