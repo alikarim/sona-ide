@@ -1,5 +1,6 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
 import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { equals } from '../../../../base/common/objects.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IElasticMessageService, IEmAgent, IEmCommand, IEmState, IProcessReport, IProcessSample } from '../../../../platform/elasticMessage/common/elasticMessage.js';
@@ -169,7 +170,7 @@ export class ProjectState extends Disposable implements IProjectState {
 		}
 		this.current = { telemetry: this.telemetry, subagents: [], terminals: this.terminals.snapshot(), inventory: fresh ? this.report : undefined, session, state, plan: record?.plan, at, commands, observations, sampledAt: fresh ? this.sampledAt : undefined };
 		this.timer.cancel();
-		if (tracking || (state.connected && (live.length || state.requests.length))) {
+		if (tracking || (state.connected && (live.length || state.requests.length || this.telemetry?.listening))) {
 			// A disconnected broker should recover through its own subscription.
 			const limit = Math.min(15000, idle ? this.config.active * 1000 : 15000);
 			const deadline = tracking && !this.busy ? this.lastAttempt + interval : Infinity;
@@ -188,6 +189,7 @@ export class ProjectState extends Disposable implements IProjectState {
 		if (this._store.isDisposed) { return; }
 		if (config === this.config && session === this.sessions.id) {
 			this.lastRead = Date.now();
+			if (equals(this.telemetry, result)) { return; }
 			this.telemetry = result;
 		}
 		this.refresh();

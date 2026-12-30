@@ -7,6 +7,8 @@ import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createInterface } from 'node:readline';
+import { setTimeout as wait } from 'node:timers/promises';
 import { telemetryLaunch } from '../out/vs/platform/elasticMessage/common/telemetry.js';
 import { TelemetryCollector } from '../out/vs/platform/elasticMessage/node/telemetryCollector.js';
 
@@ -68,23 +70,49 @@ for (const host of ['claude', 'codex']) {
 		const args = [];
 		if (host === 'claude') {
 			Object.assign(env, { ANTHROPIC_BASE_URL: endpoint, ANTHROPIC_API_KEY: 'fixture', CLAUDE_CONFIG_DIR: home, DISABLE_AUTOUPDATER: '1', DISABLE_ERROR_REPORTING: '1' });
-			args.push('-p', prompt, '--model', 'claude-sonnet-4-6', '--tools', '', '--no-session-persistence', '--setting-sources', '');
+			args.push('-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', 'claude-sonnet-4-6', '--tools', '', '--no-session-persistence', '--setting-sources', '');
 		} else {
 			Object.assign(env, { CODEX_HOME: home, OPENAI_API_KEY: 'fixture' });
-			args.push('exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '-m', 'gpt-5.4-mini',
+			args.push('app-server', '-c', 'model="gpt-5.4-mini"',
 				'-c', 'model_provider="fixture"', '-c', 'model_providers.fixture.name="fixture"', '-c', 'model_providers.fixture.base_url="' + endpoint + '/v1"',
-				'-c', 'model_providers.fixture.wire_api="responses"', ...flags.slice(1), prompt);
+				'-c', 'model_providers.fixture.wire_api="responses"', ...flags.slice(1));
 		}
 		assert.ok(!args.join(' ').includes(launch.token));
 		const profile = '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:' + fixture.address().port + '"))';
-		const child = spawn('/usr/bin/sandbox-exec', ['-p', profile, '/usr/bin/env', host, ...args], { env, cwd: home, stdio: 'ignore', timeout: 60000 });
-		const [code] = await once(child, 'exit');
+		const child = spawn('/usr/bin/sandbox-exec', ['-p', profile, '/usr/bin/env', host, ...args], { env, cwd: home, stdio: ['pipe', 'pipe', 'ignore'], timeout: 60000 });
+		const exit = once(child, 'exit');
+		const lines = createInterface({ input: child.stdout });
+		const send = msg => child.stdin.write(JSON.stringify(msg) + '\n');
+		let turns = 0;
+		let threadId;
+		const turn = () => send(host === 'claude'
+			? { type: 'user', message: { role: 'user', content: prompt } }
+			: { id: turns + 3, method: 'turn/start', params: { threadId, input: [{ type: 'text', text: prompt }] } });
+		if (host === 'claude') { turn(); }
+		else { send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'sona_probe', version: '1' } } }); }
+		for await (const line of lines) {
+			const msg = JSON.parse(line);
+			if (host === 'codex' && msg.error) { child.stdin.end(); throw new Error('app-server request failed ' + msg.id + ' ' + msg.error.code); }
+			if (host === 'codex' && msg.id === 1) {
+				send({ method: 'initialized' });
+				send({ id: 2, method: 'thread/start', params: { ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never', cwd: home } });
+			} else if (host === 'codex' && msg.id === 2) {
+				threadId = msg.result.thread.id;
+				turn();
+			} else if (msg.type === 'result' || msg.method === 'turn/completed') {
+				if (++turns === 2) { await wait(5500); child.stdin.end(); }
+				else { await wait(6500); turn(); }
+			}
+		}
+		const [code] = await exit;
+		assert.equal(turns, 2);
 		assert.equal(code, 0);
 		assert.deepEqual([...leaks], []);
 		assert.deepEqual([...rejected], []);
 		const { rows: [row] } = await collector.snapshot('test', 10);
 		assert.deepEqual(row.signals.sort(), ['logs', 'metrics', 'traces']);
-		assert.equal(row.tokens, 13);
+		assert.equal(row.tokens, 26);
+		assert.equal(row.partial, false);
 		if (host === 'claude') { assert.ok(row.cost > 0); } else { assert.equal(row.cost, undefined); }
 		const file = await readFile(join(home, 'test', 'telemetry.jsonl'), 'utf8');
 		assert.ok(![launch.token, prompt, answer].some(s => file.includes(s)));

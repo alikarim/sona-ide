@@ -54,8 +54,11 @@ suite('Project monitoring', () => {
 		await clock.tickAsync(10);
 		for (let i = 0; i < 100; i++) { project.refresh(); }
 		assert.strictEqual(telemetry.callCount, 1);
+		const prior = project.snapshot.telemetry;
+		telemetry.resolves({ rows: [], listening: false });
 		await clock.tickAsync(15000);
 		assert.strictEqual(telemetry.callCount, 2);
+		assert.strictEqual(project.snapshot.telemetry, prior);
 		project.configure(defaults);
 		assert.ok(stop.calledOnceWithExactly('aaaa'));
 		await clock.tickAsync(30000);

@@ -48,10 +48,10 @@ suite('Opt-in usage', () => {
 		assert.strictEqual(m.row().cost, undefined);
 	});
 
-	async function fixture() {
+	async function fixture(write?: ConstructorParameters<typeof TelemetryCollector>[1]) {
 		const home = await fs.mkdtemp(join(tmpdir(), 'sona-otel-'));
 		await fs.mkdir(join(home, 'aaaa'));
-		const service = store.add(new TelemetryCollector(home));
+		const service = store.add(new TelemetryCollector(home, write));
 		const launch = await service.prepare('aaaa', 'dev', 'claude');
 		const post = async (signal: string, data: string, token = launch.token) => {
 			const reply = await fetch(launch.endpoint + '/v1/' + signal, { method: 'POST',
@@ -61,6 +61,54 @@ suite('Opt-in usage', () => {
 		};
 		return { home, service, launch, post, file: join(home, 'aaaa', 'telemetry.jsonl') };
 	}
+	test('idle time between turns does not mean a delta export was lost', () => {
+		const meter = new Measurements('dev', 'claude');
+		meter.receive('metrics', metrics(counter(13, 1, 2, 1), counter(13, 100, 101, 1)));
+		assert.strictEqual(meter.row().tokens, 26);
+		assert.strictEqual(meter.row().partial, false);
+		meter.receive('metrics', metrics(counter(7, 99, 102, 1)));
+		assert.strictEqual(meter.row().tokens, 26);
+		assert.strictEqual(meter.row().partial, true);
+	});
+
+	test('revokes while a write is blocked and persists only the newest unsaved totals once', async () => {
+		let release!: () => void;
+		const blocked = new Promise<void>(resolve => release = resolve);
+		const totals: number[] = [];
+		const { home, service, launch, post } = await fixture(async (_home, _session, rows) => {
+			totals.push(rows[0].tokens!);
+			await blocked;
+		});
+		try {
+			await service.prepare('aaaa', 'other', 'claude');
+			await post('metrics', JSON.stringify(metrics(counter(4, 1, 2, 1))));
+			const first = service.snapshot('aaaa', 10);
+			await post('metrics', JSON.stringify(metrics(counter(5, 2, 3, 1))));
+			service.stop('aaaa', launch.launch);
+			assert.equal(await post('logs', '{}'), 401);
+			assert.deepStrictEqual(totals, [4]);
+			release();
+			await first;
+			const result = await service.snapshot('aaaa', 10);
+			assert.deepStrictEqual(totals, [4, 9]);
+			assert.deepStrictEqual(result.rows.map(r => r.agent), ['other']);
+		} finally { release(); await fs.rm(home, { recursive: true, force: true }); }
+	});
+
+	test('broker lifecycle keeps a fresh launch through old gone state, revokes on its own exit', async () => {
+		const { home, service } = await fixture();
+		try {
+			const gone = { name: 'dev', host: 'claude', state: 'gone' };
+			service.observe('aaaa', [gone]);
+			assert.ok((await service.snapshot('aaaa', 10)).listening);
+			service.observe('aaaa', [{ ...gone, state: 'working', pid: 42 }]);
+			service.observe('bbbb', [gone]);
+			assert.ok((await service.snapshot('aaaa', 10)).listening);
+			service.observe('aaaa', [gone]);
+			assert.ok(!(await service.snapshot('aaaa', 10)).listening);
+		} finally { await fs.rm(home, { recursive: true, force: true }); }
+	});
+
 	test('checks launch credentials, rejects large and malformed bodies, isolates sessions and rotates tokens', async () => {
 		const { home, service, post } = await fixture();
 		try {

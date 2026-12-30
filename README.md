@@ -120,7 +120,7 @@ A process that detaches between samples may be missed. A shared process group su
 
 Sona passes each supported launch its own credential in the environment. Processes running under the same user or inside an agent may access it. The receiver accepts only loopback requests, drops raw payloads and retains selected numerical measurements, timestamps, agent names and signal types. It does not forward data. The provider itself can still contact its own services. The unencrypted session file `telemetry.jsonl` is limited to 10–500 summaries (100 by default), 512 KiB and 14 days on write. Monitoring does not change broker obligations, plan assignments or reminders.
 
-To check compatibility on macOS after `pnpm run transpile-client`, run `node --test sona/telemetry-probe.mjs` with the Claude Code and Codex CLIs installed. It uses disposable homes and scripted model endpoints with outbound IP connections restricted to a local fixture. It checks for prompt and response markers on all three export routes and verifies totals against the receiver. This covers CLI probes, not a live account or the interactive Codex app-server session.
+To check compatibility on macOS after `pnpm run transpile-client`, run `node --test sona/telemetry-probe.mjs` with the Claude Code and Codex CLIs installed. It uses disposable homes and scripted model endpoints with outbound IP connections restricted to a local fixture. It checks for prompt and response markers on all three export routes and verifies totals against the receiver. The probe sends two scripted turns to Claude Code and Codex app-server over standard input, without a live account.
 
 ### Goals and roles: what each agent is there for
 

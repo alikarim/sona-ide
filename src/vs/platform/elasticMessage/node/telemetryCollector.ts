@@ -3,6 +3,8 @@ import { randomBytes } from 'crypto';
 import { constants, promises as fs } from 'fs';
 import { createServer, IncomingMessage, Server, ServerResponse } from 'http';
 import { join } from 'path';
+import { equals } from '../../../base/common/objects.js';
+import type { IEmAgent } from '../common/elasticMessage.js';
 import { SESSION_ID } from '../common/sessionId.js';
 import { ITelemetryLaunch, ITelemetryRow, ITelemetrySnapshot } from '../common/telemetry.js';
 import { Measurements } from './telemetryMetrics.js';
@@ -13,6 +15,7 @@ interface Entry {
 	session: string;
 	launch: string;
 	meter: Measurements;
+	pid?: number;
 	key: string;
 	expires: number;
 	second: number;
@@ -54,10 +57,10 @@ export class TelemetryCollector {
 	private server?: Server;
 	private opening?: Promise<string>;
 	private readonly entries = new Map<string, Entry>();
-	private readonly pending = new Map<string, Promise<ITelemetrySnapshot>>();
+	private readonly pending = new Map<string, Promise<boolean>>();
 	private disposed = false;
 
-	constructor(private readonly home: string) { }
+	constructor(private readonly home: string, private readonly write = persist) { }
 
 	private open(): Promise<string> {
 		if (this.opening) { return this.opening; }
@@ -92,11 +95,23 @@ export class TelemetryCollector {
 		return { endpoint, token, launch };
 	}
 
+	/** Broker observations survive renderer reloads. A previous launch may still be gone when preparing its replacement. */
+	observe(session: string, agents: readonly Pick<IEmAgent, 'name' | 'host' | 'pid' | 'state'>[]) {
+		for (const entry of this.entries.values()) {
+			if (entry.session !== session) { continue; }
+			const agent = agents.find(a => a.name === entry.meter.agent && a.host === entry.meter.host);
+			const pid = agent && agent.state !== 'gone' ? agent.pid : undefined;
+			if (entry.expires < Date.now() || (entry.pid !== undefined && entry.pid !== pid)) {
+				this.stop(session, entry.launch);
+			} else if (pid) { entry.pid = pid; }
+		}
+	}
+
 	stop(session: string, launch?: string) {
 		for (const [key, entry] of this.entries) {
 			if (entry.session !== session || (launch && entry.launch !== launch)) { continue; }
 			// Flush short-lived launches that end before the next shared tick. Revoke immediately.
-			if (launch && entry.meter.row().observedAt) { void this.snapshot(session, entry.limit); }
+			if (launch && entry.meter.row().observedAt) { void this.flush(session, entry.limit, [entry]); }
 			this.entries.delete(key);
 		}
 		if (!this.entries.size && this.server?.listening) { this.close(); }
@@ -145,29 +160,32 @@ export class TelemetryCollector {
 		});
 	}
 
-	snapshot(session: string, limit: number): Promise<ITelemetrySnapshot> {
-		if (!SESSION_ID.test(session) || !Number.isInteger(limit) || limit < 10 || limit > 500) { throw new Error('Invalid telemetry request'); }
-		const busy = this.pending.get(session);
-		if (busy) { return busy; }
-		const rows: ITelemetryRow[] = [];
-		const changed: ITelemetryRow[] = [];
-		const owners = new Map<ITelemetryRow, Entry>();
-		for (const entry of this.entries.values()) {
-			if (entry.session !== session || entry.expires < Date.now()) { continue; }
-			entry.limit = limit;
-			const row = entry.meter.row();
-			rows.push(row);
-			if (row.observedAt && entry.recent.at(-1)?.observedAt !== row.observedAt) { changed.push(row); owners.set(row, entry); }
-		}
-		const result = { rows, listening: rows.length > 0 };
-		if (!changed.length) { return Promise.resolve(result); }
-		const write = persist(this.home, session, changed, limit).then(() => {
-			for (const [row, entry] of owners) {
+	// Capture the rows before revocation. Compare after the previous write settles, including same-millisecond updates.
+	private flush(session: string, limit: number, entries: Entry[]): Promise<boolean> {
+		const captured = entries.map(entry => ({ entry, row: entry.meter.row() })).filter(({ row }) => row.observedAt);
+		const prior = this.pending.get(session);
+		const work = async () => {
+			const changed = captured.filter(({ entry, row }) => !equals(entry.recent.at(-1), row));
+			if (!changed.length) { return true; }
+			await this.write(this.home, session, changed.map(item => item.row), limit);
+			for (const { entry, row } of changed) {
 				entry.recent = [...entry.recent, row].slice(-Math.min(limit, 64));
 			}
-			return result;
-		}, () => ({ ...result, storageError: true })).finally(() => this.pending.delete(session));
-		this.pending.set(session, write);
-		return write;
+			return true;
+		};
+		const pending = (prior ? prior.then(work) : work()).catch(() => false).finally(() => {
+			if (this.pending.get(session) === pending) { this.pending.delete(session); }
+		});
+		this.pending.set(session, pending);
+		return pending;
+	}
+
+	async snapshot(session: string, limit: number): Promise<ITelemetrySnapshot> {
+		if (!SESSION_ID.test(session) || !Number.isInteger(limit) || limit < 10 || limit > 500) { throw new Error('Invalid telemetry request'); }
+		const entries = [...this.entries.values()].filter(entry => entry.session === session && entry.expires >= Date.now());
+		for (const entry of entries) { entry.limit = limit; }
+		const saved = await this.flush(session, limit, entries);
+		const rows = entries.filter(entry => this.entries.get(entry.key) === entry).map(entry => entry.meter.row());
+		return { rows, listening: rows.length > 0, storageError: !saved };
 	}
 }

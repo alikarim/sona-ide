@@ -692,7 +692,18 @@ async function localTelemetry() {
 	ok('partial data and missing cost stay visible', /Partial.*metrics.*27.*Unavailable/s.test(await row.innerText()));
 	ok('summary saved', readFileSync(join(sessions().at(-1), 'telemetry.jsonl'), 'utf8').includes('"tokens":27'));
 	await picture('27-telemetry');
+	const pid = agent('builder').pid;
+	await command('Developer: Reload Window');
+	await sleep(3000);
+	await window();
+	await until('same builder after reload', () => agent('builder')?.pid === pid && agent('builder').state === 'idle');
 	await settings();
+	await context.locator('.telemetry-status:has-text("Listening on loopback")').waitFor();
+	if (pid <= 1 || agent('builder')?.pid !== pid) { throw new Error('Test agent changed'); }
+	process.kill(pid);
+	await until('scripted agent gone', () => agent('builder')?.state === 'gone');
+	await context.locator('.telemetry-status:has-text("waiting for a new agent")').waitFor();
+	ok('restored agent exit revokes its receiver', true);
 	await enabled.uncheck();
 	await save.click();
 	await context.getByText('Receiver off', { exact: true }).waitFor();

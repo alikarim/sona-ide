@@ -171,6 +171,7 @@ export class BrokerWatch extends Disposable {
 		private readonly home: string,
 		private readonly program: string,
 		private readonly logService: ILogService,
+		private readonly observe?: (agents: readonly IEmAgent[]) => void,
 	) {
 		super();
 	}
@@ -221,6 +222,7 @@ export class BrokerWatch extends Disposable {
 			if (!current()) { return; }
 			const [agents, requests] = await Promise.all([broker.call<IEmAgent[]>('participants.list', {}), broker.call<IEmRequest[]>('requests.list', {})]);
 			if (!current()) { return; }
+			this.observe?.(agents);
 			this.setState({ connected: true, agents, requests });
 			for (let more = this.seq !== undefined; more && current();) {
 				const page = await broker.call<IEmPage>('messages.list', { after: this.seq, limit: 200 });
@@ -392,7 +394,7 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		}
 		let watch = this.watches.get(session);
 		if (!watch) {
-			this.watches.set(session, watch = new BrokerWatch(join(this.home, session), this.program, this.logService));
+			this.watches.set(session, watch = new BrokerWatch(join(this.home, session), this.program, this.logService, agents => this.telemetry.observe(session, agents)));
 		}
 		return watch;
 	}

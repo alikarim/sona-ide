@@ -93,7 +93,7 @@ export class Measurements {
 					if (value < old.value) { this.partial = true; continue; }
 					increment -= old.value;
 				} else if (start < old.end && start !== 0n) { this.partial = true; continue; }
-				else if (mode === 1 && start > old.end && this.host !== 'model' && this.host !== 'server') { this.partial = true; }
+				// Disjoint delta intervals may have idle time between them. A gap alone does not establish loss.
 			}
 			this.series.set(key, { start, end, value, mode });
 			if (cost) { this.cost = (this.cost ?? 0) + increment; }
