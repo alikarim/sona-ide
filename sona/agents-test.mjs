@@ -618,7 +618,7 @@ async function navigation() {
 	ok('each destination has its own native icon', ['library', 'agent', 'organization', 'book', 'database', 'preview', 'type-hierarchy', 'checklist', 'pulse', 'chip', 'bell'].every((icon, index) => icons[index].includes('codicon-' + icon)));
 	await button('Tasks').click();
 	await page.locator('.tab.active:has-text("Tasks")').waitFor();
-	await button('Agents').focus();
+	await button('Project Context').focus();
 	for (let i = 0; i < 8; i++) { await page.keyboard.press('ArrowDown'); }
 	await until('keyboard focus on Monitor', async () => button('Monitor').evaluate(e => e.contains(e.ownerDocument.activeElement)), 3);
 	await page.keyboard.press('Enter');
