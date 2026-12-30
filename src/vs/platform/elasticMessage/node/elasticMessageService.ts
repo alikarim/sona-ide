@@ -28,6 +28,23 @@ import { ListenerDirectories, ProcessInventory, scanProcesses } from './processI
 
 const POLL = 1000;
 const TIMEOUT = 5000;
+// Renew before the broker's 30s idle socket timeout on the ordinary RPC connection.
+const WATCH_SECONDS = 20;
+const COALESCE = 75;
+
+class BrokerRefusal extends Error {
+	constructor(message: string, readonly code?: number, readonly reason?: string) { super(message); }
+	get unsupported(): boolean { return this.code === -32601 || this.reason === 'unknown_method'; }
+}
+
+interface Cursor { epoch: string; rev: number; changed: boolean; reach?: boolean }
+function cursor(value: Cursor): Cursor {
+	if (!value || typeof value.epoch !== 'string' || !value.epoch || value.epoch.length > 64 ||
+		!Number.isSafeInteger(value.rev) || value.rev < 0 || typeof value.changed !== 'boolean') {
+		throw new Error('Invalid broker change cursor.');
+	}
+	return value;
+}
 /** A broker that does not come up is not started again and again. */
 const START_AGAIN_AFTER = 30_000;
 
@@ -39,6 +56,8 @@ export class BrokerConnection extends Disposable {
 	private rest = '';
 	private buffered = 0;
 	private closed: Error | undefined;
+
+	get ended(): boolean { return !!this.closed; }
 
 	private constructor(private readonly socket: Socket) {
 		super();
@@ -59,7 +78,7 @@ export class BrokerConnection extends Disposable {
 		});
 	}
 
-	call<T>(method: string, params: object): Promise<T> {
+	call<T>(method: string, params: object, timeout = TIMEOUT): Promise<T> {
 		if (this.closed) {
 			return Promise.reject(this.closed);
 		}
@@ -67,7 +86,7 @@ export class BrokerConnection extends Disposable {
 		const result = new DeferredPromise<unknown>();
 		this.calls.set(id, result);
 		// Not only this call is lost: later answers could not be trusted to be in time either.
-		const timer = setTimeout(() => this.fail(new Error(`The broker did not answer ${method}.`)), TIMEOUT);
+		const timer = setTimeout(() => this.fail(new Error(`The broker did not answer ${method}.`)), timeout);
 		this.socket.write(JSON.stringify({ v: 'em/0.3', id, method, params }) + '\n');
 		return result.p.finally(() => clearTimeout(timer)) as Promise<T>;
 	}
@@ -99,7 +118,7 @@ export class BrokerConnection extends Disposable {
 			if (answer.error) {
 				const { message, code, data } = answer.error;
 				const detail = typeof message === 'string' && message.trim() ? message : JSON.stringify({ code, data: data ?? answer.error });
-				call?.error(new Error(detail.slice(0, 2048)));
+				call?.error(new BrokerRefusal(detail.slice(0, 2048), code, data?.name));
 			} else {
 				call?.complete(answer.result);
 			}
@@ -193,6 +212,9 @@ export class BrokerWatch extends Disposable {
 	}
 
 	private connect(): Promise<BrokerConnection> {
+		// A broker restart can close both sockets between updates. Re-probe the new
+		// connection before reading state, even if the previous broker was legacy.
+		if (this.connection?.ended) { this.disconnect(); }
 		if (this.connection) {
 			return Promise.resolve(this.connection);
 		}
@@ -213,6 +235,34 @@ export class BrokerWatch extends Disposable {
 	}
 
 	private generation = 0;
+	private watcher?: BrokerConnection;
+	private retryWatch = 0;
+	private supportsReach = false;
+
+	private fallback(error: unknown): void {
+		this.watcher?.dispose();
+		this.watcher = undefined;
+		// Unsupported is sticky only for this connection. A busy observer pool can recover.
+		this.retryWatch = error instanceof BrokerRefusal && error.unsupported ? Infinity : Date.now() + 30_000;
+	}
+
+	private async beforeRead(current: () => boolean): Promise<Cursor | undefined> {
+		if (Date.now() < this.retryWatch) { return undefined; }
+		try {
+			if (!this.watcher) {
+				const watcher = await BrokerConnection.open(join(this.home, 'broker.sock'));
+				if (!current()) { watcher.dispose(); return undefined; }
+				this.watcher = watcher;
+			}
+			// Capture before reading any lists. A change during pagination will wake the next wait.
+			const before = cursor(await this.watcher.call<Cursor>('changes.wait', {}));
+			if (current()) { this.supportsReach = before.reach === true; }
+			return before;
+		} catch (error) {
+			if (current()) { this.fallback(error); }
+			return undefined;
+		}
+	}
 
 	private async update(): Promise<void> {
 		const generation = this.generation;
@@ -220,7 +270,9 @@ export class BrokerWatch extends Disposable {
 		try {
 			const broker = await this.connect();
 			if (!current()) { return; }
-			const [agents, requests] = await Promise.all([broker.call<IEmAgent[]>('participants.list', {}), broker.call<IEmRequest[]>('requests.list', {})]);
+			const before = await this.beforeRead(current);
+			if (!current()) { return; }
+			const [agents, requests] = await Promise.all([broker.call<IEmAgent[]>('participants.list', this.supportsReach ? { include_reach: true } : {}), broker.call<IEmRequest[]>('requests.list', {})]);
 			if (!current()) { return; }
 			this.observe?.(agents);
 			this.setState({ connected: true, agents, requests });
@@ -232,6 +284,21 @@ export class BrokerWatch extends Disposable {
 				if (page.messages.length) {
 					this.seq = page.messages.at(-1)!.seq;
 					this._onDidReceiveMessages.fire(page.messages);
+				}
+			}
+			if (before && this.watcher && current()) {
+				try {
+					const next = cursor(await this.watcher.call<Cursor>('changes.wait', {
+						epoch: before.epoch, after_rev: before.rev, seconds: WATCH_SECONDS
+					}, WATCH_SECONDS * 1000 + TIMEOUT));
+					if (!current()) { return; }
+					// One refresh per burst, including changes that happened while reading.
+					// The periodic renewal also checks that both sockets are still usable.
+					this.poll.schedule(next.changed ? COALESCE : POLL);
+					return;
+				} catch (error) {
+					if (!current()) { return; }
+					this.fallback(error);
 				}
 			}
 		} catch (error) {
@@ -280,6 +347,10 @@ export class BrokerWatch extends Disposable {
 	}
 
 	private disconnect(): void {
+		this.retryWatch = 0;
+		this.supportsReach = false;
+		this.watcher?.dispose();
+		this.watcher = undefined;
 		this.connection?.dispose();
 		this.connection = undefined;
 	}

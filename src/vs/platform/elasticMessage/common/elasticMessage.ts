@@ -42,6 +42,9 @@ export interface IEmPart {
 }
 
 export interface IEmAgent {
+	/** Inert operator metadata. Never launch a program or dial a URL from this value. */
+	readonly reach?: { readonly via: string; readonly target: string; readonly resume?: boolean };
+	readonly delivery_waiting?: boolean;
 	readonly name: string;
 	readonly host: string;
 	readonly state: string;
