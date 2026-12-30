@@ -2,7 +2,7 @@
 import * as assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IProcess, parse } from '../../node/agentCommands.js';
-import { ProcessInventory } from '../../node/processInventory.js';
+import { ListenerDirectories, ProcessInventory } from '../../node/processInventory.js';
 
 suite('Session process inventory', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -45,5 +45,37 @@ suite('Session process inventory', () => {
 		assert.equal(quiet.quietSince, 1000);
 		assert.deepStrictEqual(quiet.ports, [5173]);
 		assert.equal(inventory.update(scan(root, { ...job, cpu: 10 }), [owner], []).rows[0].quietSince, undefined);
+	});
+
+	test('inferred rows retain low CPU history without inheriting an owner', () => {
+		const inventory = new ProcessInventory();
+		const shared = { ...job, parent: 1 };
+		const listener = { ...shared, pid: 12, group: 12 };
+		const sample = { ...scan(root, shared, listener), dirs: new Map([[12, '/project/ui']]) };
+		inventory.update(sample, [owner], ['/project']);
+		const rows = inventory.update({ ...sample, at: 301000 }, [owner], ['/project']).rows;
+		assert.deepStrictEqual(rows.map(row => [row.source, row.quietSince]), [['group', 1000], ['folder', 1000]]);
+		assert.deepStrictEqual(inventory.update(scan(shared, listener), [], []).rows, []);
+	});
+
+	test('listener cache expires, invalidates PID reuse and retries failed reads', async () => {
+		const cache = new ListenerDirectories();
+		const { all } = scan(job);
+		let calls = 0;
+		const read = (at: number) => cache.read([11], all, at, async () => {
+			calls++;
+			return calls === 3 ? undefined : 'p11\0n/' + calls + '\0';
+		});
+		assert.equal((await read(100)).dirs.get(11), '/1');
+		assert.equal((await read(29999)).dirs.get(11), '/1');
+		assert.equal(calls, 1);
+		assert.equal((await read(30100)).dirs.get(11), '/2');
+		all.set(11, { ...job, started: 'day2' });
+		assert.ok((await read(30101)).limited);
+		assert.equal((await read(30102)).dirs.get(11), '/4');
+		all.set(11, { ...job, started: 'day2', program: 'python' });
+		assert.equal((await read(30103)).dirs.get(11), '/5');
+		await cache.read([], all, 30104);
+		assert.equal((await read(30105)).dirs.get(11), '/6');
 	});
 });

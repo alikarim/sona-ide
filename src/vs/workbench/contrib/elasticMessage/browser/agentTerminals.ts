@@ -278,6 +278,7 @@ export class ContinueAgents extends Disposable implements IWorkbenchContribution
 		};
 		this._register(project.model.onDidChange(bind));
 		this._register(terminalService.onDidChangeInstances(bind));
+		this._register(terminalService.onAnyInstanceProcessIdReady(bind));
 		bind();
 		this._register(sessions.onDidChange(() => this.start()));
 		if (lifecycleService.startupKind !== StartupKind.ReloadedWindow) {

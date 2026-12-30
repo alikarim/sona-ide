@@ -84,6 +84,12 @@ async function startingAndReopening() {
 
 	await command('Developer: Reload Window'); await sleep(3000); await window(); await until('terminals again', async () => await page.locator('.editor-group-container .terminal-wrapper').count() === 2);
 	ok('a reload keeps the same programs', ['architect', 'reviewer'].every((n, i) => agent(n).pid === pids[i]) && starts().length === 2);
+	await command('Agents: Monitor');
+	await until('restored terminal observations', async () => {
+		const lines = await page.locator('.sona-live .terminal-activity').allInnerTexts();
+		return ['Architect', 'Reviewer'].every((name, i) => lines.some(line => line.includes(name + ' · PID ' + pids[i])));
+	});
+	ok('Monitor reattaches both terminals after window reload', true);
 	await row('Agents', 'Reviewer').click(); await until('its terminal', async () => await page.locator('.editor-group-container.active .tab.active:has-text("reviewer")').count()); ok('and still knows which terminal is whose', true);
 
 	await sleep(1500); quit(); await page.waitForSelector('.monaco-dialog-box:has-text("reviewer is still working")', { timeout: 10000 }); await picture('4-quit'); await page.click('.monaco-dialog-box .monaco-button:has-text("Cancel")'); await sleep(1500);

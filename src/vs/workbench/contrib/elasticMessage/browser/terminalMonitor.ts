@@ -22,9 +22,14 @@ export class TerminalMonitor extends Disposable {
 		const events = new DisposableStore();
 		const entry = { instance: instance as ITerminalInstance | undefined, events, activity: { pid: instance.processId } as TerminalActivity };
 		this.entries.set(name, entry);
+		if (instance.processId) { this.notify(); }
 		let pending = 0;
 		events.add(instance.onProcessIdReady(() => {
-			if (entry.activity.pid !== instance.processId) { entry.activity = { pid: instance.processId }; }
+			const pid = instance.processId;
+			if (!pid || pid === entry.activity.pid) { return; }
+			// Keep early input only for the initial launch. A reused terminal starts a new lifetime.
+			entry.activity = entry.activity.pid === undefined ? { ...entry.activity, pid } : { pid };
+			this.notify();
 		}));
 		events.add(instance.onDidInputData(() => {
 			if (++pending !== 1) { return; }

@@ -18,8 +18,42 @@ function lsof(args: string[]): Promise<string | undefined> {
 		(error, out, err) => resolve(!error || (error.code === 1 && !err) ? out : undefined)));
 }
 
-// Keep addresses and working directories inside this scan. Only port numbers leave the shared process.
-export async function scanProcesses(): Promise<Scan> {
+/** Cache only the last scan's listener identities. Missing lookups also expire, and errors are retried. */
+export class ListenerDirectories {
+	private cache = new Map<number, { started: string; program: string; at: number; dir?: string }>();
+
+	async read(ids: number[], all: Map<number, IProcess>, at: number, query = lsof) {
+		const dirs = new Map<number, string>();
+		const next: typeof this.cache = new Map();
+		const missing: number[] = [];
+		for (const pid of ids) {
+			const p = all.get(pid);
+			const cached = this.cache.get(pid);
+			if (p && cached && cached.started === p.started && cached.program === p.program && at >= cached.at && at - cached.at < 30000) {
+				next.set(pid, cached);
+				if (cached.dir) { dirs.set(pid, cached.dir); }
+			} else { missing.push(pid); }
+		}
+		const paths = missing.length ? await query(['-p', missing.join(','), '-d', 'cwd', '-Fpn0']) : '';
+		if (paths !== undefined) {
+			let pid = 0;
+			for (const field of paths.split('\0')) {
+				const key = field.trimStart();
+				if (key.startsWith('p')) { pid = Number(key.slice(1)); }
+				if (key.startsWith('n/') && missing.includes(pid)) { dirs.set(pid, key.slice(1)); }
+			}
+			for (const id of missing) {
+				const p = all.get(id);
+				if (p?.started) { next.set(id, { started: p.started, program: p.program, at, dir: dirs.get(id) }); }
+			}
+		}
+		this.cache = next;
+		return { dirs, limited: paths === undefined };
+	}
+}
+
+// Addresses and directories stay in the shared process. Only port numbers cross IPC.
+export async function scanProcesses(cache = new ListenerDirectories()): Promise<Scan> {
 	const at = Date.now();
 	const all = parse(await listProcesses());
 	if (!all.size) { throw new Error('No process data'); }
@@ -37,24 +71,19 @@ export async function scanProcesses(): Promise<Scan> {
 			ports.set(pid, list);
 		}
 	}
-	const dirs = new Map<number, string>();
 	const ids = [...ports.keys()].slice(0, 256);
-	const paths = ids.length ? await lsof(['-p', ids.join(','), '-d', 'cwd', '-Fpn0']) : '';
-	pid = 0;
-	for (const field of paths?.split('\0') ?? []) {
-		const key = field.trimStart();
-		if (key.startsWith('p')) { pid = Number(key.slice(1)); }
-		if (key.startsWith('n/')) { dirs.set(pid, key.slice(1)); }
-	}
-	return { all, at, ports, dirs, limited: paths === undefined || ports.size > ids.length };
+	const { dirs, limited } = await cache.read(ids, all, at);
+	return { all, at, ports, dirs, limited: limited || ports.size > ids.length };
 }
 
 interface Owner { name: string; pid: number }
-interface Tracked { owner: Owner; started: string; program: string; quietSince?: number }
+interface Tracked { owner: Owner; started: string; program: string }
 
 /** Only previously seen descendants can survive the loss of a launcher. Inferences never seed ownership. */
 export class ProcessInventory {
 	private tracked = new Map<number, Tracked>();
+	// CPU continuity is independent of ownership. An inferred listener cannot become a known descendant.
+	private quiet = new Map<number, { started: string; program: string; since: number }>();
 
 	update(scan: Scan, roots: Owner[], folders: string[]): IProcessReport {
 		const { all, at, ports, dirs } = scan;
@@ -78,15 +107,19 @@ export class ProcessInventory {
 			children.set(p.parent, list);
 		}
 		const next = new Map<number, Tracked>();
+		const quiet: typeof this.quiet = new Map();
 		const add = (p: IProcess, source: IProcessRow['source'], owner?: Owner) => {
 			if (rows.length >= 1024) { limited = true; return; }
-			const previous = this.tracked.get(p.pid);
-			const same = previous && previous.started === p.started && previous.program === p.program && at >= (previous.quietSince ?? 0);
-			const quietSince = p.cpu < 1 ? (same && previous.quietSince !== undefined ? previous.quietSince : at) : undefined;
+			const previous = this.quiet.get(p.pid);
+			const same = previous && previous.started === p.started && previous.program === p.program && at >= previous.since;
+			const quietSince = p.cpu < 1 ? (same ? previous.since : at) : undefined;
+			if (quietSince !== undefined && p.started) {
+				quiet.set(p.pid, { started: p.started, program: p.program, since: quietSince });
+			}
 			const direct = source === 'tree';
 			const history = source === 'history';
 			if (owner && p.started && (direct || history)) {
-				next.set(p.pid, { owner, started: p.started, program: p.program, quietSince });
+				next.set(p.pid, { owner, started: p.started, program: p.program });
 			}
 			rows.push({ pid: p.pid, parent: p.parent, program: p.program, agent: owner?.name, source,
 				confidence: direct ? 'confirmed' : history ? 'previously observed' : 'inferred',
@@ -127,6 +160,7 @@ export class ProcessInventory {
 				return folder !== sep && path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path);
 			})) { add(p, 'folder'); }
 		}
+		this.quiet = quiet;
 		return { samples, rows, limited };
 	}
 }

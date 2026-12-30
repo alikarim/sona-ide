@@ -23,7 +23,7 @@ import { join } from '../../../base/common/path.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
 import { IElasticMessageService, IEmAgent, IProcessReport, IEmMessage, IEmPage, IEmRequest, IEmState, SESSION_ID } from '../common/elasticMessage.js';
-import { ProcessInventory, scanProcesses } from './processInventory.js';
+import { ListenerDirectories, ProcessInventory, scanProcesses } from './processInventory.js';
 
 const POLL = 1000;
 const TIMEOUT = 5000;
@@ -346,6 +346,7 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 	}
 
 	// Share the OS scan, but keep ownership history scoped to each broker.
+	private readonly directories = new ListenerDirectories();
 	private scanning?: ReturnType<typeof scanProcesses>;
 
 	async getCommands(session: string, folders: string[] = []): Promise<IProcessReport> {
@@ -355,7 +356,7 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		if (!state.connected) { throw new Error('Broker disconnected'); }
 		const roots = state.agents.flatMap(a => a.state !== 'gone' && a.pid && a.host !== 'model' && a.host !== 'server'
 			? [{ name: a.name, pid: a.pid }] : []);
-		const scan = await (this.scanning ??= scanProcesses().finally(() => this.scanning = undefined));
+		const scan = await (this.scanning ??= scanProcesses(this.directories).finally(() => this.scanning = undefined));
 		return inventory.update(scan, roots, folders);
 	}
 
