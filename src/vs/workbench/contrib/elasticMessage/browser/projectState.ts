@@ -51,6 +51,7 @@ export interface IProjectState {
 	readonly snapshot: IProjectSnapshot;
 	readonly settings: IMonitoringSettings;
 	readonly model: IElasticMessageModel;
+	meeting?: ReadonlySet<string>;
 	readonly terminals: TerminalMonitor;
 	configure(settings: IMonitoringSettings): void;
 	setEventDeadline(at: number): void;
@@ -123,6 +124,7 @@ export class ProjectState extends Disposable implements IProjectState {
 		return toDisposable(() => { this.viewers--; this.refresh(); });
 	}
 
+	meeting?: ReadonlySet<string>;
 	private eventDeadline = Infinity;
 	setEventDeadline(at: number): void {
 		this.eventDeadline = at;
@@ -149,6 +151,7 @@ export class ProjectState extends Disposable implements IProjectState {
 		const state = this.model.state;
 		const session = this.sessions.id;
 		if (this.current && this.current.session !== session) {
+			this.meeting = undefined;
 			this.terminals.clear();
 			this.telemetry = undefined;
 			this.lastRead = -Infinity;

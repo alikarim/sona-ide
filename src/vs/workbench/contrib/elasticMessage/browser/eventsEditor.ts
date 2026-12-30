@@ -194,6 +194,7 @@ export class EventsEditor extends EditorPane {
 		clearNode(this.log);
 		if (!this.events.rules.length) { append(this.list, $('p', undefined, 'No rules yet. Start with Log Only to preview a rule.')); }
 		for (const r of this.events.rules) {
+			if (r.action === 'start_meeting') { append(this.list, $('p', undefined, r.name + ' · Manage on the Meetings page')); continue; }
 			const row = append(this.list, $('.event-row.entry'));
 			const info = append(row, $('div.details'));
 			append(info, $('strong', undefined, r.name));
@@ -241,7 +242,7 @@ export class EventsEditor extends EditorPane {
 		};
 		const name = input('Rule name', old?.name ?? '');
 		name.maxLength = 80;
-		const when = select('When', Object.entries(triggers), old?.when ?? 'agent.idle');
+		const when = select('When', Object.entries(triggers).filter(([k]) => k !== 'manual'), old?.when ?? 'agent.idle');
 		const available = old?.last === undefined ? 0 : old.last + old.cooldown * 60000;
 		const suggested = Math.ceil(Math.max(Date.now() + 600000, available) / 60000) * 60000;
 		const start = input('First run', localTime(resume ? suggested : old?.next ?? suggested), 'datetime-local');

@@ -2,6 +2,8 @@
 import { SequencerByKey } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { IElasticMessageService } from '../../../../platform/elasticMessage/common/elasticMessage.js';
+import { Meetings } from './meetings.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -27,6 +29,7 @@ interface Book {
 export const IProjectEvents = createDecorator<ProjectEvents>('sonaEvents');
 export class ProjectEvents extends Disposable {
 	declare readonly _serviceBrand: undefined;
+	readonly meetings: Meetings;
 	private readonly changed = this._register(new Emitter<void>());
 	readonly onDidChange = this.changed.event;
 	private readonly writes = new SequencerByKey<string>();
@@ -50,9 +53,11 @@ export class ProjectEvents extends Disposable {
 		@INotificationService private readonly notifications: INotificationService,
 		@IFileService private readonly files: IFileService,
 		@IWorkspaceTrustManagementService private readonly trust: IWorkspaceTrustManagementService,
-		@IOrchestrator readonly orchestrator: Orchestrator
+		@IOrchestrator readonly orchestrator: Orchestrator,
+		@IElasticMessageService em: IElasticMessageService
 	) {
 		super();
+		this.meetings = this._register(new Meetings(project, sessions, storage, files, notifications, trust, em, orchestrator));
 		this._register(project.onDidChange(() => this.tick()));
 		this._register(goals.onDidChange(() => {
 			// Goal edits can arrive between samples. During a shared refresh the new
@@ -128,7 +133,7 @@ export class ProjectEvents extends Disposable {
 			const saved = this.storage.getObject<Book>(this.key, StorageScope.PROFILE);
 			this.book = { rules: saved?.rules?.filter(r => !validate(r) && Number.isSafeInteger(r.count) && r.count >= 0).slice(0, 50) ?? [], log: saved?.log?.slice(0, 300) ?? [] };
 		}
-		const verification = this.orchestrator.check(s);
+		const verification = Math.min(this.orchestrator.check(s), this.meetings.check());
 		const last = this.log[0];
 		if (!s.state.connected) { this.idleSince.clear(); }
 		if (s.state.connected) {
@@ -174,7 +179,8 @@ export class ProjectEvents extends Disposable {
 		const idle = this.idleSince.get(name)?.at;
 		const fields = new Map([['idle_duration', idle === undefined ? '' : Math.floor((at - idle) / 1000) + 's'], ['agent', name], ['event', e.kind], ['task', task ? 'T' + task.id + ' ' + task.title : ''], ['objective', work?.objective ?? '']]);
 		let missing = false;
-		const message = r.text.replace(/\{\{(\w+)\}\}/g, (_, key) => {
+		const meeting = r.action === 'start_meeting';
+		const message = meeting ? r.text : r.text.replace(/\{\{(\w+)\}\}/g, (_, key) => {
 			const value = fields.get(key);
 			if (!value) { missing = true; }
 			return value ?? '';
@@ -187,13 +193,24 @@ export class ProjectEvents extends Disposable {
 			: r.task && !this.target(r) ? 'Task has no owner'
 			: missing ? 'Missing template value'
 			: !message || message.length > 3000 ? 'Empty or oversized instruction'
+			: instruct && this.project.meeting?.has(name) ? 'In meeting'
 			: !instruct ? undefined
 			: !this.trust.isWorkspaceTrusted() ? 'Workspace untrusted'
 			: this.pending.has(name) || this.rules.some(other => other.action === 'instruct_agent' && !other.logOnly && this.target(other) === name && other.last !== undefined && at - other.last < 60000) ? 'Recent instruction'
 			: r.when === 'agent.idle' && work?.remind ? 'Goal reminder enabled'
 			: guard(s, name, work, r.task);
 		if (reason) { return log('Skipped · ' + reason); }
-		if (r.logOnly) { return log('Log Only · ' + (review ? 'Would review' : instruct ? 'Would instruct' : 'Would notify')); }
+		if (r.logOnly) { return log('Log Only · ' + (meeting ? 'Would start meeting' : review ? 'Would review' : instruct ? 'Would instruct' : 'Would notify')); }
+		if (meeting) {
+			if (!this.trust.isWorkspaceTrusted() || this.pending.size) { return log('Skipped · untrusted workspace or instruction pending'); }
+			const reason = this.meetings.start(r, at, () => {
+				r.last = at;
+				r.count++;
+				if (r.when === 'once') { r.enabled = false; }
+				this.commit();
+			});
+			return log(reason ? 'Skipped · ' + reason : 'Meeting started');
+		}
 		if (review) {
 			const reason = this.orchestrator.blocked();
 			if (reason) { return log('Skipped · ' + reason); }
@@ -227,7 +244,7 @@ export class ProjectEvents extends Disposable {
 		const current = () => {
 			const snapshot = this.project.snapshot;
 			return !this._store.isDisposed && this.book === book && this.rules.includes(r) && s.session === this.sessions.id
-				&& this.trust.isWorkspaceTrusted() && snapshot.state.agents.some(a => a.name === name && a.pid === pid)
+				&& !this.project.meeting?.has(name) && this.trust.isWorkspaceTrusted() && snapshot.state.agents.some(a => a.name === name && a.pid === pid)
 				&& !guard(snapshot, name, this.goals.workOf(name), r.task);
 		};
 		const finish = (queued: boolean) => {

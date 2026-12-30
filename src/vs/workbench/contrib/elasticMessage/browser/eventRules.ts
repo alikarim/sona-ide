@@ -5,7 +5,7 @@ import type { IProjectSnapshot } from './projectState.js';
 import { matchesTask } from './plan.js';
 
 export const triggers = {
-	once: 'Once', interval: 'Every N minutes', 'agent.idle': 'Idle with an open objective',
+	manual: 'Manual', once: 'Once', interval: 'Every N minutes', 'agent.idle': 'Idle with an open objective',
 	'agent.exited': 'Agent exited', 'agent.rate_limited': 'Rate limited', 'agent.reset_due': 'Reset time passed',
 	'agent.auth_required': 'Sign-in required', 'agent.access_denied': 'Access denied', 'agent.recovered': 'Provider recovered',
 	'delivery.waiting': 'Delivery waiting offline', 'em.uncertain': 'Uncertain work', 'em.escalated': 'Request escalated',
@@ -19,7 +19,14 @@ export interface ProjectEvent {
 	task?: number;
 	key?: string;
 }
+export interface MeetingSpec {
+	sender: string;
+	attendees: string[];
+	rounds: 1 | 2;
+	facilitator: 'human' | 'orchestrator';
+}
 export interface Rule {
+	meeting?: MeetingSpec;
 	id: string;
 	name: string;
 	when: Trigger;
@@ -27,7 +34,7 @@ export interface Rule {
 	task?: number;
 	next?: number;
 	minutes: number;
-	action: 'notify' | 'instruct_agent' | 'orchestrator_cycle';
+	action: 'notify' | 'instruct_agent' | 'orchestrator_cycle' | 'start_meeting';
 	text: string;
 	logOnly: boolean;
 	enabled: boolean;
@@ -44,11 +51,21 @@ export const timed = (kind: Trigger) => kind === 'once' || kind === 'interval';
 export function validate(r: Rule): string | undefined {
 	const within = (n: number, max: number) => Number.isSafeInteger(n) && n > 0 && n <= max;
 	if (!r || typeof r.id !== 'string' || !r.id || typeof r.name !== 'string' || !r.name.trim() || r.name.length > 80 || !Object.hasOwn(triggers, r.when)
-		|| typeof r.enabled !== 'boolean' || typeof r.logOnly !== 'boolean' || !['instruct_agent', 'notify', 'orchestrator_cycle'].includes(r.action)) { return 'Enter a name and choose a trigger and action.'; }
+		|| typeof r.enabled !== 'boolean' || typeof r.logOnly !== 'boolean' || !['instruct_agent', 'notify', 'orchestrator_cycle', 'start_meeting'].includes(r.action)) { return 'Enter a name and choose a trigger and action.'; }
 	if (r.agent !== undefined && (typeof r.agent !== 'string' || !r.agent || r.task !== undefined) || r.task !== undefined && !within(r.task, Number.MAX_SAFE_INTEGER)) { return 'Choose one target.'; }
 	if (timed(r.when) && (!within(r.next!, 8640000000000000) || !within(r.minutes, 525600))) { return 'Choose a date and a positive interval of up to one year.'; }
 	if (!within(r.cooldown, 525600) || !within(r.max, 100)) { return 'Use a positive cooldown and a run limit from 1 to 100.'; }
 	if (typeof r.text !== 'string' || !r.text.trim() || r.text.length > 3000) { return 'Enter up to 3,000 characters.'; }
+	if (r.action === 'start_meeting') {
+		const m = r.meeting;
+		const name = (v: unknown) => typeof v === 'string' && !!v && v.length <= 128;
+		if (!m || !name(m.sender) || !Array.isArray(m.attendees) || !m.attendees.length || m.attendees.length > 16
+			|| m.attendees.some(a => !name(a) || a === m.sender) || new Set(m.attendees).size !== m.attendees.length
+			|| ![1, 2].includes(m.rounds) || !['human', 'orchestrator'].includes(m.facilitator)
+			|| r.agent || r.task || r.text.length > 1200 || !timed(r.when) && r.when !== 'manual') {
+			return 'Choose a sender, 1–16 other attendees and an agenda of up to 1,200 characters.';
+		}
+	} else if (r.when === 'manual' || r.meeting) { return 'Choose a rule trigger.'; }
 	if (r.action !== 'notify' && advisory(r.when) || r.action === 'instruct_agent' && !r.agent && !r.task) { return 'Choose an agent or task. Recovery events only allow notifications.'; }
 	return undefined;
 }

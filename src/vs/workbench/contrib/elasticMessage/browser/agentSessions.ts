@@ -434,6 +434,7 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		}
 		await this.fileService.del(joinPath(this.sessions, id), { recursive: true });
 		this.storageService.remove(eventStorageKey(id), StorageScope.PROFILE);
+		this.storageService.remove('sona.meetings.v1.' + id, StorageScope.PROFILE);
 		this.storageService.remove('sona.orchestrator.v1.' + id, StorageScope.PROFILE);
 	}
 }

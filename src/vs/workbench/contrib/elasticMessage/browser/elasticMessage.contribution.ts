@@ -45,6 +45,7 @@ import { AgentsContainer } from './agentsContainer.js';
 import { ConversationView, DecisionsView } from './conversationViews.js';
 import { ElasticMessageModel, IElasticMessageModel } from './elasticMessageModel.js';
 import { AgentsView, ConversationsView, NeedsYouView, OpenView } from './elasticMessageViews.js';
+import { MeetingsAction, MeetingsEditor, MeetingsInput } from './meetingsEditor.js';
 import { EventsAction, EventsEditor, EventsInput } from './eventsEditor.js';
 import { IOrchestrator, Orchestrator } from './orchestrator.js';
 import { IProjectEvents, ProjectEvents } from './projectEvents.js';
@@ -97,6 +98,7 @@ registerAction2(PreviewAction);
 registerAction2(PlanAction);
 registerAction2(TasksAction);
 registerAction2(MonitorAction);
+registerAction2(MeetingsAction);
 registerAction2(EventsAction);
 registerSingleton(IAgentSessions, AgentSessions, InstantiationType.Delayed);
 registerSingleton(IAgentRoles, AgentRoles, InstantiationType.Delayed);
@@ -120,6 +122,7 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(TasksEditor, TasksEditor.ID, localize('tasks', "Tasks")), [new SyncDescriptor(TasksInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(MonitorEditor, MonitorEditor.ID, localize('monitor', "Monitor")), [new SyncDescriptor(MonitorInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(EventsEditor, EventsEditor.ID, localize('events', "Events")), [new SyncDescriptor(EventsInput)]);
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(MeetingsEditor, MeetingsEditor.ID, localize('meetings', "Meetings")), [new SyncDescriptor(MeetingsInput)]);
 
 const containers = Registry.as<IViewContainersRegistry>(Extensions.ViewContainersRegistry);
 const views = Registry.as<IViewsRegistry>(Extensions.ViewsRegistry);
@@ -207,6 +210,8 @@ CompositeBar.shortcuts = services => {
 				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.plan'))),
 			new NavigationAction('elasticMessage.tasks', localize('nav.tasks', "Tasks"), Codicon.checklist, 'tasks',
 				n => localize('nav.tasks.count', "Unfinished tasks: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.tasks'))),
+			new NavigationAction('elasticMessage.meetings', localize('nav.meetings', "Meetings"), Codicon.commentDiscussion, undefined,
+				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.meetings'))),
 			new NavigationAction('elasticMessage.events', localize('nav.events', "Events"), Codicon.calendar, undefined,
 				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.events'))),
 			new NavigationAction('elasticMessage.monitor', localize('nav.monitor', "Monitor"), Codicon.pulse, 'monitor',

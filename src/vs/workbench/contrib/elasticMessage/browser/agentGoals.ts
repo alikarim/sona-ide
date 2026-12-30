@@ -303,7 +303,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 				rest.worked = state !== 'gone' && (rest.worked || state === 'working');
 				const work = this.workOf(name);
 				const observation = observations.get(name);
-				const unavailable = this.project.snapshot.warnings?.has(name);
+				const unavailable = this.project.meeting?.has(name) || this.project.snapshot.warnings?.has(name);
 				if (unavailable) {
 					const home = this.sessions.home;
 					const key = joinPath(home, 'briefs', name).toString();
@@ -339,7 +339,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 				else if (state === 'working' || state === 'blocked' || state === 'gone') { this.history.record(name, state); }
 				else if (waiting) { this.history.record(name, 'waiting'); }
 				if (stopped && work?.remind && !work.reminded && rest.worked) {
-					const stillIdle = () => this.rests.get(name) === rest && rest.stopped && this.project.snapshot.state.connected && !this.project.snapshot.warnings?.has(name);
+					const stillIdle = () => this.rests.get(name) === rest && rest.stopped && !this.project.meeting?.has(name) && this.project.snapshot.state.connected && !this.project.snapshot.warnings?.has(name);
 					this.remind(name, undefined, stillIdle).catch(error => {
 						if (!stillIdle()) { return; }
 						this.history.record(name, 'failed');

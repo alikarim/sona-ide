@@ -43,6 +43,7 @@ suite('Project monitoring', () => {
 		};
 		const model = new class extends mock<IElasticMessageModel>() {
 			override readonly onDidChange = change.event;
+			override readonly threads = [];
 			override get state() { return { connected: true, agents: live, requests: [] }; }
 		};
 		const telemetry = sinon.stub().resolves({ rows: [], listening: false });
@@ -69,13 +70,78 @@ suite('Project monitoring', () => {
 			override readonly remind = remind;
 		};
 		const info = sinon.spy();
+		const sendDraft = sinon.stub().resolves('msg_1');
 		const events = store.add(new ProjectEvents(project, sessions, goals, store.add(new InMemoryStorageService()),
 			{ info, warn: sinon.spy() } as unknown as INotificationService,
 			{ stat: sinon.stub().resolves({}), writeFile: sinon.stub().resolves() } as unknown as IFileService,
-			{ isWorkspaceTrusted: () => true } as IWorkspaceTrustManagementService, { check: () => Infinity } as unknown as Orchestrator));
+			{ isWorkspaceTrusted: () => true } as IWorkspaceTrustManagementService, { check: () => Infinity } as unknown as Orchestrator, { sendDraft } as unknown as IElasticMessageService));
 		await clock.tickAsync(0);
-		return { project, events, update, switchTo, changed, stopped, remind, info };
+		return { project, events, update, switchTo, changed, stopped, remind, info, sendDraft };
 	}
+
+	const meeting: Rule = { ...rule, action: 'start_meeting', text: 'Dependencies',
+		meeting: { sender: 'lead', attendees: ['dev', 'offline', 'blocked', 'limited'], rounds: 1, facilitator: 'human' } };
+	const idle = { ...agent, state: 'idle', host: 'model' };
+	const team = [idle, { ...idle, name: 'lead', pid: 45 }, { ...idle, name: 'blocked', pid: 46, state: 'blocked' }, { ...idle, name: 'limited', pid: 47 }];
+
+	test('meetings respect absence, overlap, round limits, deadline and scoped closing', async () => {
+		const { project, events, sendDraft } = await eventFixture(team);
+		await events.save({ ...meeting, when: 'manual' });
+		(project.snapshot.warnings as Map<string, unknown>).set('limited', {});
+		events.run(events.rules[0]);
+		await clock.tickAsync(0);
+		const m = events.meetings.active!;
+		assert.deepStrictEqual(m.seats.map(s => s.absent), [undefined, 'Offline or changed', 'blocked', 'Provider warning']);
+		assert.strictEqual(sendDraft.callCount, 1);
+		assert.strictEqual(sendDraft.firstCall.args[3].kind, 'ask');
+		assert.ok(project.meeting?.has('dev'));
+		await clock.tickAsync(120000);
+		assert.strictEqual(m.stage, 'Review');
+		events.run(events.rules[0]);
+		assert.ok(events.log[0].result.includes('pending'));
+		events.meetings.followUp(m, 'dev', 'Dependency?');
+		assert.strictEqual(sendDraft.callCount, 1);
+		await clock.tickAsync(180000);
+		assert.strictEqual(sendDraft.callCount, 2);
+		assert.strictEqual(sendDraft.lastCall.args[3].kind, 'tell');
+		assert.strictEqual(sendDraft.lastCall.args[3].to, 'dev');
+		assert.strictEqual(project.meeting, undefined);
+		assert.strictEqual(events.meetings.active, undefined);
+	});
+
+	test('meeting clock honors dry runs, disables one-shots and stops at session switch', async () => {
+		const { events, sendDraft, switchTo } = await eventFixture(team);
+		await events.save({ ...meeting, next: 1250, logOnly: true });
+		await clock.tickAsync(1250);
+		assert.strictEqual(sendDraft.callCount, 0);
+		assert.ok(events.log[0].result.includes('Would start'));
+		await events.save({ ...meeting, when: 'once', next: 3000, meeting: { ...meeting.meeting!, attendees: ['dev'] } });
+		await clock.tickAsync(1750);
+		assert.strictEqual(sendDraft.callCount, 1);
+		assert.strictEqual(events.rules[0].enabled, false);
+		switchTo('other');
+		await clock.tickAsync(360000);
+		assert.strictEqual(sendDraft.callCount, 1);
+		assert.strictEqual(events.meetings.active, undefined);
+	});
+
+	test('missed recurring meetings do not replay and a replacement PID receives no closing message', async () => {
+		const { events, sendDraft, switchTo, update } = await eventFixture(team);
+		await events.save({ ...meeting, meeting: { ...meeting.meeting!, attendees: ['dev'] } });
+		switchTo('elsewhere');
+		await clock.tickAsync(180500);
+		switchTo('aaaa');
+		assert.strictEqual(events.log[0].result, 'Missed while inactive');
+		assert.strictEqual(sendDraft.callCount, 0);
+		await clock.tickAsync(750);
+		assert.strictEqual(sendDraft.callCount, 1);
+		const m = events.meetings.active!;
+		update([{ ...idle, pid: 99 }, team[1]]);
+		await events.meetings.end(m, { decisions: 'Private', blockers: '', actions: '' }, new Map([['dev', 'Review']]));
+		assert.strictEqual(sendDraft.callCount, 1);
+		assert.match(m.seats[0].notice!, /skipped/);
+		assert.strictEqual(m.stage, 'Ended');
+	});
 
 	test('rearming a spent one-shot grants a new run, ordinary edits preserve the count', async () => {
 		const { events, info } = await eventFixture();

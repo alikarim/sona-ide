@@ -47,6 +47,23 @@ suite('Supervised Orchestrator', () => {
 		return { controller, project, sendDraft, reviewProject, run, changed, messages, confirm, sessions, warn };
 	}
 
+	test('meeting drafts share reservations, stay isolated and cannot create proposals', async () => {
+		const { controller, project, reviewProject, sendDraft, run } = await fixture();
+		Object.assign(project, { meeting: new Set(['dev']) });
+		assert.strictEqual(await run(), 'Meeting in progress');
+		const accept = sinon.spy();
+		const draft = (text: string) => controller.draftMinutes('Minutes', text, () => true, accept);
+		assert.strictEqual(await draft('Agenda'), 'Meeting minutes drafted');
+		assert.strictEqual(reviewProject.firstCall.args[3], 'Agenda');
+		assert.strictEqual(controller.ledger.tokens, 200);
+		assert.strictEqual(controller.pending, undefined);
+		assert.strictEqual(sendDraft.callCount, 0);
+		await controller.configure({ ...config, tokens: 1024 });
+		assert.match(await draft('x'.repeat(100)), /Paused/);
+		assert.strictEqual(reviewProject.callCount, 1);
+		assert.strictEqual(accept.callCount, 1);
+	});
+
 	test('reject extra instructions, invalid targets and arbitrary action kinds', () => {
 		for (const value of [{ ...ask, topic: 'other' }, { ...ask, agent: '../' }, { ...ask, text: 'extra' }, { action: 'retry', summary: 'x' }]) {
 			assert.throws(() => recommendation(JSON.stringify(value)));

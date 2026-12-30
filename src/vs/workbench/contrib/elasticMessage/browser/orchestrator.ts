@@ -139,7 +139,8 @@ export class Orchestrator extends Disposable {
 		return next;
 	}
 
-	blocked() {
+	blocked(minutes = false) {
+		if (this.project.meeting && !minutes) { return 'Meeting in progress'; }
 		const { config } = this.data;
 		if (!config.enabled || !validReview(config)) { return 'Orchestrator paused'; }
 		if (!this.trust.isWorkspaceTrusted() || this.session !== this.sessions.id || !this.project.snapshot.state.connected) { return 'Project unavailable'; }
@@ -148,9 +149,13 @@ export class Orchestrator extends Disposable {
 		return undefined;
 	}
 
-	async review(rule: string, event: ProjectEvent, instruction: string, idle: (agent: string) => number | undefined, current: () => boolean, charge?: () => void, schedule?: object): Promise<string> {
+	draftMinutes(name: string, prompt: string, current: () => boolean, accept: (text: string) => void) {
+		return this.review('Meeting · ' + name, { kind: 'manual' }, prompt, () => undefined, current, undefined, undefined, accept);
+	}
+
+	async review(rule: string, event: ProjectEvent, instruction: string, idle: (agent: string) => number | undefined, current: () => boolean, charge?: () => void, schedule?: object, minutes?: (text: string) => void): Promise<string> {
 		const record = this.sessions.record;
-		const reason = this.blocked();
+		const reason = this.blocked(!!minutes);
 		if (reason || !record) { return reason ?? 'No session'; }
 		const data = this.data;
 		const config = data.config;
@@ -163,8 +168,8 @@ export class Orchestrator extends Disposable {
 		data.history.unshift(entry);
 		this.save();
 		try {
-			const blocks = await Promise.all(record.folders.slice(0, 4).map(folder => this.roles.context(folder)));
-			const { prompt, facts } = reviewPrompt(config, { snapshot, record, blocks, event, instruction, idle,
+			const blocks = minutes ? [] : await Promise.all(record.folders.slice(0, 4).map(folder => this.roles.context(folder)));
+			const { prompt, facts } = minutes ? { prompt: instruction, facts: new Map<string, string>() } : reviewPrompt(config, { snapshot, record, blocks, event, instruction, idle,
 				open: data.history.filter(h => h.deadline || h.status.startsWith('Deadline')).map(h => [h.target, h.status, h.deadline].join(' ')) }, this.previous);
 			if (!valid() || record.plan !== this.sessions.record?.plan) { return entry.status = 'Superseded'; }
 			const fingerprint = hash([...facts]);
@@ -191,6 +196,10 @@ export class Orchestrator extends Disposable {
 			data.dollars = prior.dollars + entry.cost;
 			if (!valid()) { return entry.status = 'Superseded'; }
 			if (!fits(config, data, 1)) { config.enabled = false; return entry.status = 'Paused · budget reached'; }
+			if (minutes) {
+				minutes(result.text);
+				return entry.status = 'Meeting minutes drafted';
+			}
 			const decision = recommendation(result.text);
 			this.previous = facts;
 			if (event.kind === 'interval' && schedule) { this.intervals.set(schedule, fingerprint); }
@@ -243,7 +252,7 @@ export class Orchestrator extends Disposable {
 	}
 
 	async approve(p: Proposal, from?: string) {
-		if (this.running || p !== this.proposal) { return; }
+		if (this.project.meeting || this.running || p !== this.proposal) { return; }
 		const { decision: d, entry, record, pid } = p;
 		const sender = this.senders.find(a => a.name === from);
 		if (d.action === 'ask' && !sender) { return; }
@@ -251,7 +260,7 @@ export class Orchestrator extends Disposable {
 			message: d.action === 'ask' ? 'Ask ' + d.agent + ' as ' + from + '?' : 'Apply this change?',
 			detail: this.detail(p), primaryButton: d.action === 'ask' ? 'Send question' : 'Apply'
 		});
-		if (!confirmation.confirmed || this.running || p !== this.proposal) { return; }
+		if (this.project.meeting || !confirmation.confirmed || this.running || p !== this.proposal) { return; }
 		this.running = true;
 		const version = this.contextVersion;
 		this.proposal = undefined;

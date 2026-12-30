@@ -1,0 +1,224 @@
+// Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
+import './media/events.css';
+import { $, append, clearNode, Dimension } from '../../../../base/browser/dom.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { localize2 } from '../../../../nls.js';
+import { Action2 } from '../../../../platform/actions/common/actions.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
+import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { PageInput } from './pages.js';
+import { Rule, Schedule, validate } from './eventRules.js';
+import { IProjectEvents, ProjectEvents } from './projectEvents.js';
+
+export class MeetingsInput extends PageInput {
+	override get typeId() { return 'sona.input.meetings'; }
+	override getName() { return 'Meetings'; }
+	override getIcon() { return Codicon.commentDiscussion; }
+}
+
+export class MeetingsAction extends Action2 {
+	constructor() {
+		super({ id: 'elasticMessage.meetings', title: localize2('meetings', "Meetings"), category: localize2('agents', "Agents"), icon: Codicon.commentDiscussion, f1: true });
+	}
+	async run(accessor: ServicesAccessor) {
+		await accessor.get(IEditorService).openEditor(new MeetingsInput(), { pinned: true, revealIfOpened: true });
+	}
+}
+
+function button(parent: HTMLElement, text: string, run: () => void, primary = false) {
+	const b = append(parent, $('button', { type: 'button' }, text)) as HTMLButtonElement;
+	b.classList.toggle('primary', primary);
+	b.onclick = run;
+	return b;
+}
+function localTime(at: number) {
+	return new Date(at - new Date(at).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+export class MeetingsEditor extends EditorPane {
+	static readonly ID = 'sona.editor.meetings';
+	private page!: HTMLElement;
+	private form!: HTMLElement;
+	private list!: HTMLElement;
+	private log!: HTMLElement;
+	private session = '';
+	constructor(group: IEditorGroup,
+		@ITelemetryService telemetry: ITelemetryService,
+		@IThemeService theme: IThemeService,
+		@IStorageService storage: IStorageService,
+		@IProjectEvents private readonly events: ProjectEvents,
+		@IDialogService private readonly dialogs: IDialogService
+	) {
+		super(MeetingsEditor.ID, group, telemetry, theme, storage);
+	}
+
+	protected createEditor(parent: HTMLElement) {
+		this.page = append(parent, $('.sona-events.sona-meetings'));
+		const header = append(this.page, $('.event-row'));
+		append(header, $('h2', undefined, 'Meetings'));
+		const add = button(header, 'New Meeting', () => this.edit(), true);
+		append(this.page, $('p', undefined, 'Schedules use local time and run while this session is open. Missed meetings are skipped. Review runs and skips in Events.'));
+		this.form = append(this.page, $('.event-form'));
+		this.log = append(this.page, $('div'));
+		this.list = append(this.page, $('div'));
+		const refresh = () => {
+			if (this.session !== this.events.id) { this.session = this.events.id; clearNode(this.form); }
+			add.disabled = !this.session;
+			this.schedule();
+		};
+		this._register(this.events.onDidChange(refresh));
+		this._register(this.events.meetings.onDidChange(() => { this.minutes(); this.schedule(); }));
+		refresh();
+		this.minutes();
+	}
+
+	layout(size: Dimension) { this.page.style.height = size.height + 'px'; }
+
+	private schedule() {
+		clearNode(this.list);
+		const rules = this.events.rules.filter(r => r.meeting);
+		append(this.list, $('h3', undefined, 'Meetings & schedules'));
+		if (!rules.length) { append(this.list, $('p', undefined, 'Create a meeting to choose an agenda and attendees.')); }
+		for (const r of rules) {
+			const row = append(this.list, $('.event-row.entry'));
+			const info = append(row, $('div.details'));
+			append(info, $('strong', undefined, r.name));
+			append(info, $('p', undefined, r.text));
+			append(info, $('p', undefined, [r.meeting!.attendees.join(', '), r.when === 'interval' ? 'Every ' + r.minutes + ' min' : r.when,
+				r.enabled && r.next && new Date(r.next).toLocaleString(), r.logOnly && 'Log Only', !r.enabled && 'Paused', r.count + '/' + r.max].filter(Boolean).join(' · ')));
+			button(row, 'Start Now', () => this.events.run(r), true).disabled = !r.enabled || !!this.events.meetings.active;
+			button(row, r.enabled ? 'Pause' : 'Resume', () => {
+				if (!r.enabled && r.next && r.next <= Date.now()) { this.edit(r); }
+				else { void this.events.save({ ...r, enabled: !r.enabled }); }
+			});
+			button(row, 'Edit', () => this.edit(r));
+			button(row, 'Delete', async () => {
+				if ((await this.dialogs.confirm({ message: 'Delete this schedule?', primaryButton: 'Delete' })).confirmed) { this.events.remove(r); }
+			});
+		}
+		const latest = this.events.log.find(e => rules.some(r => r.name === e.rule));
+		if (latest) { append(this.list, $('p', undefined, latest.rule + ' · ' + latest.result)); }
+	}
+
+	private edit(old?: Schedule) {
+		clearNode(this.form);
+		const session = this.session;
+		append(this.form, $('h3', undefined, old ? 'Edit meeting' : 'New meeting'));
+		const fields = append(this.form, $('.fields'));
+		const label = (name: string) => append(fields, $('label', undefined, name));
+		const input = (name: string, value: string, type = 'text') => {
+			const field = append(label(name), $('input', { type })) as HTMLInputElement;
+			field.value = value;
+			return field;
+		};
+		const select = (name: string, list: [string, string][], value: string) => {
+			const field = append(label(name), $('select', { 'aria-label': name })) as HTMLSelectElement;
+			for (const [id, text] of list) { append(field, $('option', { value: id }, text)); }
+			field.value = value;
+			return field;
+		};
+		const name = input('Meeting name', old?.name ?? '');
+		const agenda = append(label('Agenda'), $('textarea', { maxlength: 1200 })) as HTMLTextAreaElement;
+		agenda.value = old?.text ?? '';
+		const names = this.events.targets.map(a => a.name);
+		const sender = select('Send as', names.map(n => [n, n]), old?.meeting?.sender ?? names[0]);
+		const facilitator = select('Facilitator', [['human', 'Human'], ['orchestrator', 'Orchestrator']], old?.meeting?.facilitator ?? 'human');
+		const rounds = select('Rounds', [['1', 'One check-in'], ['2', 'Check-in + optional follow-up']], String(old?.meeting?.rounds ?? 1));
+		const when = select('Schedule', [['manual', 'Manual'], ['once', 'Once'], ['interval', 'Recurring']], old?.when ?? 'manual');
+		const next = input('First run', localTime(old?.next ?? Date.now() + 600000), 'datetime-local');
+		const interval = input('Every (minutes)', String(old?.minutes ?? 60), 'number');
+		when.onchange = () => { next.disabled = when.value === 'manual'; interval.disabled = when.value !== 'interval'; };
+		when.dispatchEvent(new Event('change'));
+		const cooldown = input('Cooldown (minutes)', String(old?.cooldown ?? 10), 'number');
+		const max = input('Run limit', String(old?.max ?? 10), 'number');
+		const reset = old?.count ? input('Reset run count', '', 'checkbox') : undefined;
+		const dry = input('Log Only', '', 'checkbox');
+		dry.checked = old?.logOnly ?? true;
+		const group = append(this.form, $('fieldset.event-row'));
+		append(group, $('legend', undefined, 'Attendees'));
+		const checks = names.map(n => {
+			const box = append(append(group, $('label', undefined, n)), $('input', { type: 'checkbox' })) as HTMLInputElement;
+			box.checked = old?.meeting?.attendees.includes(n) ?? n !== sender.value;
+			return box;
+		});
+		sender.onchange = () => checks.forEach((b, i) => { b.disabled = names[i] === sender.value; if (b.disabled) { b.checked = false; } });
+		sender.dispatchEvent(new Event('change'));
+		button(group, 'Select all', () => checks.forEach(b => b.checked = !b.disabled));
+		append(this.form, $('p', undefined, 'Live meetings send read-only questions through the sender. Orchestrator drafts use the configured review model, including external endpoints, and share its budget.'));
+		const error = append(this.form, $('.error'));
+		const row = append(this.form, $('.event-row'));
+		button(row, 'Save Meeting', async () => {
+			const r: Rule = { id: old?.id ?? generateUuid(), action: 'start_meeting', name: name.value.trim(), text: agenda.value.trim(),
+				when: when.value as Rule['when'], next: next.disabled ? undefined : new Date(next.value).getTime(), minutes: interval.valueAsNumber,
+				cooldown: cooldown.valueAsNumber, max: max.valueAsNumber, enabled: true, logOnly: dry.checked,
+				meeting: { sender: sender.value, attendees: names.filter((_, i) => checks[i].checked), rounds: rounds.value === '2' ? 2 : 1,
+					facilitator: facilitator.value === 'human' ? 'human' : 'orchestrator' } };
+			const issue = validate(r);
+			if (issue || r.next && r.next <= Date.now()) { error.textContent = issue ?? 'Choose a future start time.'; return; }
+			if (!r.logOnly && !(await this.dialogs.confirm({ message: 'Enable live meetings as ' + sender.value + '?',
+				detail: [r.meeting!.attendees.join(', '), r.text, r.meeting!.facilitator === 'orchestrator' ? 'Sends agenda and replies to the configured review model.' : 'Human minutes'].join('\n'), primaryButton: 'Enable meetings' })).confirmed) { return; }
+			if (session !== this.session || old && !this.events.rules.includes(old)) { return; }
+			try { await this.events.save(r, reset?.checked); clearNode(this.form); }
+			catch (e) { error.textContent = String(e); }
+		}, true);
+		button(row, 'Cancel', () => clearNode(this.form));
+		name.focus();
+	}
+
+	private minutes() {
+		clearNode(this.log);
+		const service = this.events.meetings;
+		for (const m of service.history) {
+			const live = m === service.active;
+			const box = append(this.log, $(live ? '.event-form' : 'details.entry'));
+			append(box, $(live ? 'h3' : 'summary', undefined, [m.name, new Date(m.at).toLocaleString(), 'Round ' + m.round, m.stage].join(' · ')));
+			append(box, $('p', undefined, m.agenda + ' · via ' + m.spec.sender + ' · ' + m.spec.facilitator));
+			if (m.note) { append(box, $('p', undefined, m.note)); }
+			for (const s of m.seats) {
+				append(box, $('p', undefined, s.name + ' · ' + (s.absent ? 'Absent · ' + s.absent : [s.notice, s.decision, ...(live ? s.answers : []), s.received !== undefined && s.received + '/' + s.questions.length + ' replies'].filter(Boolean).join(' · ') || 'Awaiting reply')));
+			}
+			if (!live) {
+				for (const line of ['Decisions · ' + m.decisions, 'Blockers · ' + m.blockers, 'Proposed actions · ' + m.actions]) { append(box, $('p', undefined, line)); }
+				continue;
+			}
+			if (m.stage === 'Waiting') {
+				append(box, $('p', undefined, 'Replies due by ' + new Date(m.deadline).toLocaleTimeString()));
+				button(box, 'End early', () => service.end(m, { decisions: '', blockers: '', actions: '' }, new Map()));
+			}
+			if (m.stage !== 'Review') { continue; }
+			append(box, $('p', undefined, 'Auto-adjourn at ' + new Date(m.deadline).toLocaleTimeString() + '. Save before then. Proposals require separate approval in Plan.'));
+			if (m.round === 1 && m.spec.rounds === 2 && m.seats.some(s => s.answers.length)) {
+				append(box, $('p', undefined, 'Ask a follow-up before editing minutes. Round two replaces this draft.'));
+				const row = append(box, $('.fields'));
+				const who = append(row, $('select', { 'aria-label': 'Follow-up attendee' })) as HTMLSelectElement;
+				for (const s of m.seats.filter(s => s.answers.length)) { append(who, $('option', { value: s.name }, s.name)); }
+				const q = append(row, $('input', { placeholder: 'Conflict or dependency', maxlength: 500 })) as HTMLInputElement;
+				const error = append(box, $('.error'));
+				button(row, 'Ask round two', () => {
+					error.textContent = service.followUp(m, who.value, q.value) ?? '';
+				});
+			}
+			const fields = append(box, $('.fields'));
+			const field = (title: string, text = '', maxlength = 1000, parent = fields) => {
+				const el = append(append(parent, $('label', undefined, title)), $('textarea', { maxlength, rows: 3 })) as HTMLTextAreaElement;
+				el.value = text;
+				return el;
+			};
+			const decisions = field('Decisions', m.decisions);
+			const blockers = field('Blockers', m.blockers);
+			const actions = field('Proposed action items', m.actions);
+			append(box, $('p', undefined, 'Only the individual decision below accompanies each return-to-work message.'));
+			const recipients = append(box, $('.fields'));
+			const scoped = new Map(m.seats.filter(s => s.questions.length).map(s => [s.name, field('Decision for ' + s.name, '', 500, recipients)]));
+			button(box, 'Save minutes and adjourn', () => service.end(m, { decisions: decisions.value, blockers: blockers.value, actions: actions.value },
+				new Map([...scoped].map(([name, el]) => [name, el.value]))), true);
+		}
+	}
+}

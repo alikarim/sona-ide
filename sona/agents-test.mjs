@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const parts = await Promise.all((process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21').split(',').map(part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); })));
+	const parts = await Promise.all((process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22').split(',').map(part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); })));
 	process.exit(parts.every(code => code === 0) ? 0 : 1);
 }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), { chromium } = createRequire(join(root, 'package.json'))('playwright-core');
@@ -183,7 +183,7 @@ async function orchestrator() {
 		let body = '';
 		for await (const chunk of req) { body += chunk; }
 		calls.push(JSON.parse(body));
-		const suggestion = calls.length < 3 ? { action: 'assign', task: 1, agent: 'architect', summary: 'Ready to specify the grammar.' } :
+		const suggestion = process.env.PART === '22' ? { decisions: 'Review grammar', blockers: 'Waiting for examples', actions: 'Propose T1' } : calls.length < 3 ? { action: 'assign', task: 1, agent: 'architect', summary: 'Ready to specify the grammar.' } :
 			{ action: 'ask', agent: 'architect', topic: 'environment', summary: 'Check the environment.' };
 		res.writeHead(200, { 'Content-Type': 'application/json' });
 		res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(suggestion) } }], usage: { total_tokens: 123, cost_usd: 0.002 } }));
@@ -235,6 +235,62 @@ async function orchestrator() {
 			await click(item, 'Run Now');
 		};
 		await configure('observe');
+		if (process.env.PART === '22') {
+			await start('Tester');
+			await command('Agents: Meetings');
+			const panel = page.locator('.sona-meetings:visible');
+			await click(panel, 'New Meeting');
+			await panel.getByLabel('Meeting name').fill('Grammar sync');
+			await panel.getByLabel('Agenda').fill('Review dependencies');
+			await panel.getByLabel('Send as').selectOption('reviewer');
+			await click(panel, 'Select all');
+			await panel.getByLabel('Rounds').selectOption('2');
+			await panel.getByLabel('Facilitator').selectOption('orchestrator');
+			await click(panel, 'Save Meeting');
+			await click(panel, 'Start Now');
+			await panel.getByText(/Would start meeting/).waitFor({ timeout: 5000 });
+			ok('dry meeting has no effects', !calls.length && !status().requests.length);
+			await click(panel, 'Edit');
+			await panel.getByLabel('Log Only').uncheck();
+			await click(panel, 'Save Meeting');
+			await confirm('Enable meetings');
+			await panel.getByRole('button', { name: 'Save Meeting' }).waitFor({ state: 'hidden' });
+			await click(panel, 'Start Now');
+			await sleep(2000);
+			await until('two questions', () => status().requests.length === 2);
+			for (const q of status().requests) {
+				ok('one check-in from reviewer to ' + q.to, q.from === 'reviewer' && q.kind === 'ask');
+				hook(q.to, 'tool');
+				tool(q.to, 'answer', { id: q.id, outcome: 'reply', text: 'Private reply ' + q.to });
+				hook(q.to, 'stop');
+			}
+			await panel.getByLabel('Follow-up attendee').waitFor({ timeout: 15000 });
+			ok('metered tool-free minutes', calls.length === 1 && !calls[0].tools && JSON.stringify(calls[0]).includes('Private reply'));
+			await until('attendees idle', () => ['architect', 'tester'].every(n => agent(n).state === 'idle'));
+			await panel.getByLabel('Follow-up attendee').selectOption('architect');
+			await panel.getByPlaceholder('Conflict or dependency').fill('Which examples?');
+			await click(panel, 'Ask round two');
+			await until('single dependency question', () => status().requests.length === 3);
+			const q = status().requests.find(r => r.state !== 'answered');
+			ok('targeted second round', q.to === 'architect');
+			hook('architect', 'tool');
+			tool('architect', 'answer', { id: q.id, outcome: 'reply', text: 'Empty input.' });
+			hook('architect', 'stop');
+			await panel.getByLabel('Decision for architect').waitFor({ timeout: 15000 });
+			ok('round cap', calls.length === 2 && !await panel.getByText('Ask round two').count());
+			await panel.getByLabel('Decision for architect').fill('Review empty input.');
+			await until('architect idle', () => agent('architect').state === 'idle');
+			await picture('meeting-minutes');
+			await click(panel, 'Save minutes and adjourn');
+			await panel.getByText(/Round 2 · Ended/).waitFor({ timeout: 12000 });
+			const minutes = await until('saved minutes', () => {
+				const row = JSON.parse(readFileSync(join(session, 'meetings.jsonl'), 'utf8'));
+				return row.stage === 'Ended' && row;
+			});
+			ok('minutes exclude raw replies and preserve scoped decisions', minutes.decisions === 'Review grammar' && !JSON.stringify(minutes).includes('Private reply') && minutes.seats.every(s => s.notice === 'Adjourned' && !!s.decision === (s.name === 'architect')));
+			ok('no assignment mutation', !assigned());
+			return;
+		}
 		await rule('Dry', true);
 		await view.getByText('Log Only · Would review').waitFor();
 		ok('dry runs spend no tokens', !calls.length);
@@ -837,7 +893,7 @@ async function fullPages() {
 	await open(); await start('Architect'); await start('Reviewer', 'Architect'); await twoTerminals();
 	const visible = () => page.locator('.part.editor .terminal-wrapper:visible').count();
 	await until('initial split', async () => await visible() === 2);
-	for (const name of ['Plan', 'Tasks', 'Events', 'Monitor', 'Specs', 'Data Models', 'Preview', 'Manage Models', 'Roles', 'Project Context']) {
+	for (const name of ['Plan', 'Tasks', 'Meetings', 'Events', 'Monitor', 'Specs', 'Data Models', 'Preview', 'Manage Models', 'Roles', 'Project Context']) {
 		await command('Agents: ' + name);
 		await until(name + ' occupies the editor area', async () => await visible() === 0 && await page.locator('.part.editor .elastic-message-page:visible').count() === 1);
 		ok(name + ' gets the full editor width', await page.locator('.part.editor').evaluate(el => el.querySelector('.elastic-message-page').getBoundingClientRect().width >= el.clientWidth - 5));
@@ -978,7 +1034,7 @@ async function noProject() {
 	const nav = label => bar.locator('.action-label[aria-label^="' + label + '"]').first();
 	await nav('Roles').waitFor();
 	await nav('Models').waitFor();
-	const projectOnly = ['Project Context', 'Agents', 'Specs', 'Data Models', 'Preview', 'Plan', 'Tasks', 'Events', 'Monitor', 'Needs You'];
+	const projectOnly = ['Project Context', 'Agents', 'Specs', 'Data Models', 'Preview', 'Plan', 'Tasks', 'Meetings', 'Events', 'Monitor', 'Needs You'];
 	const visible = await bar.locator('.action-label').evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
 	ok('empty window hides project destinations', projectOnly.every(name => !visible.some(label => label?.startsWith(name))));
 	ok('open project and continue session stay available', await page.locator('.sona-welcome .card').count() === 1 && await page.locator('.sona-welcome').innerText().then(text => text.includes('Continue Session')));
@@ -1005,10 +1061,10 @@ async function navigation() {
 	const button = name => page.locator(`.part.activitybar .action-item:has(.action-label[aria-label^="${name}"])`).first();
 	const badge = name => button(name).locator('.badge-content').textContent();
 	await button('Tasks').waitFor();
-	const labels = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.slice(0, 12).map(item => item.getAttribute('aria-label')));
-	ok('Project Context, Agents, Roles, Specs, Data Models, Preview, Plan, Tasks, Events, Monitor, Models and Needs You lead the activity bar', ['Project Context', 'Agents', 'Roles', 'Specs', 'Data Models', 'Preview', 'Plan', 'Tasks', 'Events', 'Monitor', 'Models', 'Needs You'].every((name, index) => labels[index]?.startsWith(name)));
-	const icons = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.slice(0, 12).map(item => item.className.split(' ')));
-	ok('each destination has its own native icon', ['library', 'agent', 'organization', 'book', 'database', 'preview', 'type-hierarchy', 'checklist', 'calendar', 'pulse', 'chip', 'bell'].every((icon, index) => icons[index].includes('codicon-' + icon)));
+	const labels = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.slice(0, 13).map(item => item.getAttribute('aria-label')));
+	ok('Project Context, Agents, Roles, Specs, Data Models, Preview, Plan, Tasks, Meetings, Events, Monitor, Models and Needs You lead the activity bar', ['Project Context', 'Agents', 'Roles', 'Specs', 'Data Models', 'Preview', 'Plan', 'Tasks', 'Meetings', 'Events', 'Monitor', 'Models', 'Needs You'].every((name, index) => labels[index]?.startsWith(name)));
+	const icons = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.slice(0, 13).map(item => item.className.split(' ')));
+	ok('each destination has its own native icon', ['library', 'agent', 'organization', 'book', 'database', 'preview', 'type-hierarchy', 'checklist', 'comment-discussion', 'calendar', 'pulse', 'chip', 'bell'].every((icon, index) => icons[index].includes('codicon-' + icon)));
 	await button('Tasks').click();
 	await page.locator('.tab.active:has-text("Tasks")').waitFor();
 	await button('Project Context').focus();
@@ -1235,6 +1291,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode) { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

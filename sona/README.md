@@ -152,7 +152,7 @@ Insert blocks wherever you need them in a role, for example `{{policies}}` and `
 
 **Models.** See [local models and servers](../README.md#local-models-and-servers). Run `node --test sona/models-test.mjs` for offline installation, discovery and gateway tests. UI part 15 checks provider separation and native EM registration with Pi unavailable.
 
-**Activity Bar.** Without an open folder, Sona shows only Roles and Models alongside the standard editor tools. Open a project or continue a session to see all eleven buttons. They show Project Context, Agents (running agents), Roles, Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Monitor (items under Worth a Look), Models and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Monitor, Specs, Data Models, Preview, Models and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
+**Activity Bar.** Without an open folder, Sona shows only Roles and Models alongside the standard editor tools. Open a project or continue a session to see all thirteen buttons. They show Project Context, Agents (running agents), Roles, Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Meetings, Events, Monitor (items under Worth a Look), Models and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Monitor, Specs, Data Models, Preview, Models and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
 
 **Specs.** Use the book icon or **Agents: Specs**. The Specification Writer role helps draft rules and examples. You enter the proposed text into the form. Write each requirement as an observable EARS rule, such as “When a reviewer requests changes, the system shall block completion.” Give it a Gherkin scenario with Given, When and Then steps. A test name or path is optional. **Save draft** shows selectable Markdown with YAML front matter. Documents live in the session’s `sona.json`. Sona does not write project files, validate EARS grammar or run scenarios.
 
@@ -211,6 +211,18 @@ These checks coordinate cooperating agents. Processes running as the same person
 A failed scan or missing process resets the idle countdown. For Antigravity and Pi, an empty result is inconclusive. Local and server models have no shell tools. After 15 minutes by default, a command associated with an idle agent and open objective appears for review. Duration and CPU usage alone do not establish progress or failure. A missed short turn can leave an agent flagged without an automatic wake because Sona did not observe it working.
 
 The recent history lists the latest 50 changes from the session’s `monitoring.jsonl`. It stores only timestamps, agent names and event codes. The journal compacts to 500 entries after 600. A queued reminder can expire before pickup. Resumed work is an observation and does not verify completion. No Coordinator runs or changes the plan.
+
+### Meetings
+
+Choose **Meetings → New Meeting**. Give the meeting a name and agenda. Choose a running agent to send questions through Elastic Message and select up to 16 other attendees. **Select all** captures the current list. Choose **Manual**, **Once** or **Recurring**. **Start Now** also respects the cooldown, run limit and **Log Only** setting. Check the Events log for previews and skipped runs. Times are local. A closed session skips missed runs.
+
+Turn off **Log Only** and confirm to allow live questions. The sender and attendees must be idle with clear process observations or no shell, no recent terminal input, no provider warning and no unrelated open request. Check the attendance list for absences. Each round allows two minutes for replies. Questions ask agents to report status without editing files or running commands. Agents retain their existing tools and permissions.
+
+With two rounds enabled, you can send one follow-up to a respondent about a conflict or dependency. Do this before editing minutes. **Orchestrator** sends the agenda, follow-up and abbreviated replies to the configured review model, which may be an external endpoint. Each draft shares the Orchestrator budget and uses its tool-free gateway. If drafting is unavailable, write minutes yourself.
+
+Review the decisions, blockers and proposed actions. Apply any agreed changes separately in **Plan**. Only the decision you enter for each recipient goes out with their return-to-work message. **Save minutes and adjourn** closes the meeting. After three minutes of review Sona closes automatically without sending draft decisions. Check Conversations for unresolved questions or unconfirmed deliveries. Reloading interrupts a meeting without replaying it.
+
+The session keeps the last 30 meetings in `meetings.jsonl`, including agendas, attendance, minutes and scoped decisions. Replies stay in EM conversations. Drafts may summarize their contents.
 
 **Monitor.** **Agents: Monitor**, also a button in the Activity Bar, shows who works, who rests and why, and who waits for the person: how many now, what is worth a look, and for each agent a strip of its last hour, 8 hours, 24 hours or 7 days.
 
