@@ -72,6 +72,8 @@ export function isExplained(agent: string, requests: readonly IEmRequest[]): boo
 	return requests.some(request => request.from === agent || request.to === agent);
 }
 
+interface IReminder { readonly feedback: boolean; readonly goal: string; readonly automatic: boolean }
+
 interface IRest {
 	pid?: number | null;
 	observation?: Observation;
@@ -91,7 +93,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 	private lastLook?: number;
 	private readonly rests = new Map<string, IRest>();
 	private readonly writes = new SequencerByKey<string>();
-	private readonly pending = new Map<string, { feedback: boolean; goal: string }>();
+	private readonly pending = new Map<string, IReminder>();
 
 	constructor(
 		@IAgentSessions private readonly sessions: IAgentSessions,
@@ -222,7 +224,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 		});
 	}
 
-	private async expire(home: URI, agent: string, key: string, token: { feedback: boolean; automatic: boolean }): Promise<void> {
+	private async expire(home: URI, agent: string, key: string, token: IReminder): Promise<void> {
 		await timeout(TAKEN_WITHIN);
 		await this.writes.queue(key, async () => {
 			if (this.pending.get(key) === token && await this.withdraw(home, agent, key)) {
