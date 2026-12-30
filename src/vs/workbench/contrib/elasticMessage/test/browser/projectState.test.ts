@@ -171,7 +171,7 @@ suite('Project monitoring', () => {
 		await events.save({ ...meeting, next: 1250, logOnly: true });
 		await clock.tickAsync(1250);
 		assert.strictEqual(sendDraft.callCount, 0);
-		assert.ok(events.log[0].result.includes('Would start'));
+		assert.strictEqual(events.log[0].result, 'Preview only · No invitations sent');
 		await events.save({ ...meeting, when: 'once', next: 3000, meeting: { ...meeting.meeting!, attendees: ['dev'] } });
 		await clock.tickAsync(1750);
 		assert.strictEqual(sendDraft.callCount, 1);

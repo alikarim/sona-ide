@@ -92,7 +92,7 @@ export class MeetingsEditor extends EditorPane {
 			append(info, $('strong', undefined, r.name));
 			append(info, $('p', undefined, r.text));
 			append(info, $('p', undefined, [r.meeting!.attendees.join(', '), r.when === 'interval' ? 'Every ' + r.minutes + ' min' : r.when,
-				r.enabled && r.next && new Date(r.next).toLocaleString(), r.logOnly ? 'Log Only · No invitations' : 'Live', !r.enabled && 'Paused', r.count + '/' + r.max].filter(Boolean).join(' · ')));
+				r.enabled && r.next && new Date(r.next).toLocaleString(), r.logOnly ? 'Preview only · No invitations' : 'Live', !r.enabled && 'Paused', r.count + '/' + r.max].filter(Boolean).join(' · ')));
 			if (r.logOnly) {
 				button(row, 'Set up live meeting', () => this.edit(r, true), true);
 				button(row, 'Preview', () => this.events.run(r)).disabled = !r.enabled || !!this.events.meetings.active;
@@ -146,11 +146,12 @@ export class MeetingsEditor extends EditorPane {
 		const cooldown = input('Cooldown (minutes)', String(old?.cooldown ?? 10), 'number');
 		const max = input('Run limit', String(old?.max ?? 10), 'number');
 		const reset = old?.count ? input('Reset run count', '', 'checkbox') : undefined;
-		const dry = input('Log Only', '', 'checkbox');
+		const dry = input('Preview only', '', 'checkbox');
 		dry.checked = live ? false : old?.logOnly ?? true;
-		const hint = append(this.form, $('p', { role: 'status' }));
+		const hint = append(fields, $('p', { role: 'status', id: 'sona-meeting-mode-help' }));
+		dry.setAttribute('aria-describedby', hint.id);
 		const explain = () => {
-			hint.textContent = dry.checked ? 'Log Only previews the meeting. No invitations will be sent. Clear Log Only to invite agents.'
+			hint.textContent = dry.checked ? 'No invitations will be sent. Clear Preview only to invite agents.'
 				: when.value === 'manual' ? 'Save and confirm, then choose Start Now to invite agents.'
 					: 'Once confirmed, this schedule will invite available agents automatically. Start Now also sends invitations.';
 		};

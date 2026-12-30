@@ -242,6 +242,7 @@ async function orchestrator() {
 			await command('Agents: Meetings');
 			const panel = page.locator('.sona-meetings:visible');
 			await click(panel, 'New Meeting');
+			ok('meeting preview explains that no invitations are sent', await panel.getByLabel('Preview only').isChecked() && await panel.getByText(/No invitations will be sent/).isVisible());
 			await panel.getByLabel('Meeting name').fill('Grammar sync');
 			await panel.getByLabel('Agenda').fill('Review dependencies');
 			await panel.getByLabel('Send as').selectOption('reviewer');
@@ -250,12 +251,12 @@ async function orchestrator() {
 			await panel.getByLabel('Facilitator').selectOption('orchestrator');
 			await click(panel, 'Save Meeting');
 			await panel.getByRole('button', { name: 'Preview', exact: true }).waitFor();
-			ok('Log Only cannot start live invitations', !await panel.getByRole('button', { name: 'Start Now' }).count());
+			ok('Preview only cannot start live invitations', !await panel.getByRole('button', { name: 'Start Now' }).count());
 			await click(panel, 'Preview');
 			await panel.getByText(/No invitations sent/).waitFor({ timeout: 5000 });
 			ok('dry meeting has no effects', !calls.length && !status().requests.length);
 			await click(panel, 'Set up live meeting');
-			ok('live setup needs confirmation', !await panel.getByLabel('Log Only').isChecked() && !status().requests.length);
+			ok('live setup needs confirmation', !await panel.getByLabel('Preview only').isChecked() && !status().requests.length);
 			await click(panel, 'Save Meeting');
 			await confirm('Enable meetings');
 			await panel.getByRole('button', { name: 'Save Meeting' }).waitFor({ state: 'hidden' });

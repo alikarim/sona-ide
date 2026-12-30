@@ -127,7 +127,7 @@ Settings, budget counters and the last 100 review entries including summaries st
 
 ### Meetings
 
-Choose **Meetings → New Meeting**, write an agenda and pick a sender and up to 16 attendees. Start now, schedule once or repeat. New meetings default to **Log Only**. **Preview** records a run without sending invitations. Choose **Set up live meeting**, save and confirm, then choose **Start Now** or wait for the scheduled time. Unavailable agents are listed as absent.
+Choose **Meetings → New Meeting**, write an agenda and pick a sender and up to 16 attendees. Start now, schedule once or repeat. New meetings default to **Preview only**. **Preview** records a run without sending invitations. Choose **Set up live meeting**, save and confirm, then choose **Start Now** or wait for the scheduled time. Unavailable agents are listed as absent.
 
 Agents are asked to report without editing files. You can ask one respondent a follow-up about a conflict or dependency. Write minutes yourself or ask Orchestrator to draft them using your review budget. The configured model may receive the agenda and excerpts from replies.
 
