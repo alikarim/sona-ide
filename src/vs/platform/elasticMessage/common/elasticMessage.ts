@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { ITelemetryLaunch, ITelemetrySnapshot } from './telemetry.js';
-import type { IModelCatalog, IModelSettings } from './inference.js';
+import type { IModelCatalog, IModelSettings, IReviewResponse } from './inference.js';
 import { Event } from '../../../base/common/event.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 
@@ -168,6 +168,7 @@ export interface IElasticMessageService {
 	stopTelemetry(session: string, launch?: string): Promise<void>;
 	prepareComposer(session: string, name: string): Promise<string>;
 	sendDraft(session: string, from: string, pid: number, draft: IEmDraft): Promise<string>;
+	reviewProject(session: string, id: string, external: boolean, prompt: string): Promise<IReviewResponse>;
 	launchInference(id: string, server: boolean): Promise<string[]>;
 	/** The sessions that a window shows now. */
 	getOpen(): Promise<string[]>;

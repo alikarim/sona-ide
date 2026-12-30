@@ -108,7 +108,7 @@ export class Measurements {
 	private metric(metric: RecordValue) {
 		const codex = this.host === 'codex';
 		const claude = this.host === 'claude';
-		const cost = claude && metric.name === 'claude_code.cost.usage';
+		const cost = claude && metric.name === 'claude_code.cost.usage' || this.host === 'orchestrator' && metric.name === 'sona.review.cost';
 		const name = codex ? 'codex.turn.token_usage' : claude ? 'claude_code.token.usage' : 'sona.tokens';
 		if (!cost && metric.name !== name) { return; }
 		const data = object(codex ? metric.histogram : metric.sum);
@@ -156,4 +156,17 @@ export class Measurements {
 		return { ...(this.warning && { warning: this.warning }), agent: this.agent, host: this.host, observedAt: this.observedAt, source: 'otlp', confidence: 'reported',
 			signals: [...this.signals], tokens: this.tokens, estimated: this.estimated, cost: this.cost, latency: this.latency, partial: this.partial };
 	}
+}
+
+export function measureReview(tokens?: number, cost?: number) {
+	// Reuse the local OTel accumulator. Only numeric usage crosses this boundary.
+	const meter = new Measurements('review', 'orchestrator');
+	const metric = (name: string, value: number) => ({ name, sum: { aggregationTemporality: 1,
+		dataPoints: [{ asDouble: value, timeUnixNano: String(Date.now()) + '000000' }] } });
+	const metrics = [];
+	if (tokens !== undefined) { metrics.push(metric('sona.tokens', tokens)); }
+	if (cost !== undefined) { metrics.push(metric('sona.review.cost', cost)); }
+	meter.receive('metrics', { resourceMetrics: [{ scopeMetrics: [{ metrics }] }] });
+	const row = meter.row();
+	return { tokens: row.tokens, cost: row.cost };
 }

@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { TelemetryCollector } from '../../node/telemetryCollector.js';
-import { Measurements } from '../../node/telemetryMetrics.js';
+import { Measurements, measureReview } from '../../node/telemetryMetrics.js';
 
 const attr = (key: string, stringValue: string) => ({ key, value: { stringValue } });
 const metrics = (...metrics: unknown[]) => ({ resourceMetrics: [{ scopeMetrics: [{ metrics }] }] });
@@ -19,6 +19,12 @@ function counter(value: number, start: number, end: number, mode: number, revers
 
 suite('Opt-in usage', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	test('review OTel meters retain reported costs and leave missing or invalid values unknown', () => {
+		assert.deepStrictEqual(measureReview(123, 0.002), { tokens: 123, cost: 0.002 });
+		assert.deepStrictEqual(measureReview(120), { tokens: 120, cost: undefined });
+		assert.deepStrictEqual(measureReview(-1, NaN), { tokens: undefined, cost: undefined });
+	});
+
 	test('replaces cumulative values, separates resets and ignores stale exports', () => {
 		const m = new Measurements('dev', 'claude');
 		m.receive('metrics', metrics(counter(4, 1, 5, 2), counter(7, 1, 10, 2, true), counter(7, 1, 10, 2), counter(3, 1, 4, 2), counter(2, 11, 14, 2)));

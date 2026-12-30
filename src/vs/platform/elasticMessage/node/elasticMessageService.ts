@@ -7,6 +7,7 @@ import { Composer } from './composer.js';
 import type { IEmDraft } from '../common/elasticMessage.js';
 import { candidateDesign } from './candidateDesign.js';
 import { agentWorktree } from './agentWorktree.js';
+import { measureReview } from './telemetryMetrics.js';
 import { InferencePool } from './inference.js';
 import type { IModelSettings } from '../common/inference.js';
 import { mergeBuild } from './mergeBuild.js';
@@ -406,6 +407,17 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 			throw new Error('The sender or recipient is no longer active.');
 		}
 		return this.composer.send(session, from, pid, draft);
+	}
+
+	private readonly reviewing = new Set<string>();
+	async reviewProject(session: string, id: string, external: boolean, prompt: string) {
+		if (this.reviewing.has(session)) { throw new Error('Review already in progress.'); }
+		this.reviewing.add(session);
+		try {
+			const { text, tokens, cost } = await this.inference.review(id, external, prompt);
+			return { text, ...measureReview(tokens, cost) };
+		}
+		finally { this.reviewing.delete(session); }
 	}
 
 	launchInference(id: string, server: boolean) { return this.inference.launch(id, server); }

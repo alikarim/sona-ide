@@ -76,6 +76,7 @@ suite('ElasticMessageModel', () => {
 			getTelemetry: async () => ({ rows: [], listening: false }),
 			prepareComposer: async () => '',
 			sendDraft: async () => '',
+			reviewProject: async () => ({ text: '' }),
 			launchInference: async () => [],
 			agentWorktree: async () => { throw new Error('No repository'); },
 			getMergeBuild: async () => { throw new Error('No build'); },

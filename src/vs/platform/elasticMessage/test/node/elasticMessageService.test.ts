@@ -266,6 +266,11 @@ suite('ElasticMessageService', () => {
 		await assert.rejects(channel.call('window:2', 'getState', ['abcd']));
 		const draft = { kind: 'ask', to: 'codex', text: 'Review this' };
 		await assert.rejects(channel.call('window:2', 'prepareComposer', ['abcd', 'model']));
+		const review = ['abcd', 'a'.repeat(24), false, 'Review'];
+		assert.strictEqual(await channel.call('window:1', 'reviewProject', review), true);
+		await assert.rejects(channel.call('window:2', 'reviewProject', review));
+		await assert.rejects(channel.call('window:1', 'reviewProject', ['abcd', '../config', false, 'Review']));
+		await assert.rejects(channel.call('window:1', 'reviewProject', [...review.slice(0, 3), 'a'.repeat(20001)]));
 		await assert.rejects(channel.call('window:2', 'sendDraft', ['abcd', 'model', 123, draft]));
 		await assert.rejects(channel.call('window:1', 'sendDraft', ['abcd', 'model', 123, { ...draft, kind: 'answer' }]));
 		await assert.rejects(channel.call('window:1', 'sendDraft', ['abcd', 'model', 123, { ...draft, to: 'model' }]));

@@ -122,3 +122,33 @@ test('two native agents share capacity with separate histories and revocable acc
 	assert.equal((await send(a, 'revoked')).status, 403);
 	await assert.rejects(pool.launch(id, true), /unavailable/);
 });
+
+test('review gateway isolates tools, credentials and ordinary model prompts and bounds responses', async t => {
+	const { pool, settings } = await setup(t);
+	const calls = [];
+	const server = createServer(async (req, res) => {
+		let body = '';
+		for await (const chunk of req) { body += chunk; }
+		calls.push({ body: JSON.parse(body), authorization: req.headers.authorization });
+		if (calls.length === 3) { res.end('a'.repeat(65537)); return; }
+		if (calls.length === 4) { res.writeHead(429).end('PRIVATE_PROVIDER_ERROR'); return; }
+		res.end(JSON.stringify({ usage: { total_tokens: 50, cost_usd: 0.02 }, choices: [{ message: {
+			content: 'summary', ...(calls.length === 2 ? { tool_calls: [{}] } : {})
+		} }] }));
+	});
+	server.listen(0, '127.0.0.1');
+	await once(server, 'listening');
+	t.after(() => { server.closeAllConnections(); server.close(); });
+	await pool.save({ ...settings, prompt: 'private model instructions', endpoints: [{ url: 'http://127.0.0.1:' + server.address().port + '/v1', model: 'test', keyEnv: '' }] });
+	const id = (await pool.catalog()).models[0].id;
+	await assert.rejects(pool.review(id, false, 'review'));
+	assert.deepEqual(await pool.review(id, true, 'review'), { text: 'summary', tokens: 50, cost: 0.02 });
+	assert.equal(calls[0].authorization, undefined);
+	assert.equal(calls[0].body.tools, undefined);
+	assert.equal(calls[0].body.max_tokens, 512);
+	assert.ok(!JSON.stringify(calls[0]).includes('private model instructions'));
+	assert.equal((await pool.review(id, true, 'review')).text, '');
+	await assert.rejects(pool.review(id, true, 'review'), /Review failed/);
+	await assert.rejects(pool.review(id, true, 'review'), error => !String(error).includes('PRIVATE_PROVIDER_ERROR'));
+	assert.equal(calls.length, 4);
+});
