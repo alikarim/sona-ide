@@ -22,6 +22,29 @@ function report(signal, body) {
 		headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + bearer }, body: JSON.stringify(body)
 	}).then(r => r.body?.cancel()).catch(() => {}).finally(() => pendingExports--);
 }
+// Both the streaming SDK and terminal client use this boundary. Do not forward provider error bodies.
+async function providerFetch(input, init) {
+	const start = Date.now();
+	const response = await fetch(input, init);
+	const status = response.status;
+	if (![401, 403, 429].includes(status)) { return response; }
+	const now = Date.now();
+	if (observing) {
+		const attrs = [{ key: 'status_code', value: { intValue: String(status) } }];
+		const retry = status === 429 && response.headers.get('retry-after')?.trim();
+		if (retry) {
+			const at = /^\d{1,12}$/.test(retry) ? now + Number(retry) * 1000
+				: /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(retry) ? Date.parse(retry) : NaN;
+			if (Number.isSafeInteger(at)) { attrs.push({ key: 'sona.reset_ms', value: { intValue: String(Math.max(now, at)) } }); }
+		}
+		const span = { name: 'sona.request_error', traceId: randomUUID().replaceAll('-', ''), spanId: randomUUID().replaceAll('-', '').slice(0, 16),
+			startTimeUnixNano: String(start) + '000000', endTimeUnixNano: String(now) + '000000', attributes: attrs, status: { code: 2 } };
+		report('traces', { resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] });
+	}
+	void response.body?.cancel().catch(() => {});
+	const message = status === 429 ? 'Rate limited' : status === 401 ? 'Authentication required' : 'Access denied';
+	return Response.json({ error: { message } }, { status });
+}
 function measure(start, messages, answer, total) {
 	const end = Math.max(Date.now(), start + 1);
 	const time = ms => String(BigInt(ms) * 1000000n);
@@ -165,12 +188,12 @@ async function complete(turn) {
 		const started = Date.now();
 		if (chat) {
 			const { completion } = await import('./model-stream.mjs');
-			answer = await completion(config, messages, available, request.signal, value => {
+			answer = await completion(config, messages, available, request.signal, providerFetch, value => {
 				if (value.type === 'usage') { total = value.tokens; }
 				emit(value);
 			});
 		} else {
-			const response = await fetch(baseUrl + '/chat/completions', {
+			const response = await providerFetch(baseUrl + '/chat/completions', {
 				method: 'POST', headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
 				body: JSON.stringify({ model: id, messages, tools: functions, stream: false, max_tokens: Math.min(2048, Math.floor(context / 4)) }),
 				signal: request.signal

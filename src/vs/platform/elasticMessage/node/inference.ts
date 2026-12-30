@@ -363,7 +363,9 @@ export class InferencePool {
 				method: 'POST', headers, body: JSON.stringify(data), redirect: 'error',
 				signal: AbortSignal.any([controller.signal, AbortSignal.timeout(1800000)])
 			});
-			res.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') ?? 'application/json' });
+			const retry = upstream.status === 429 ? upstream.headers.get('retry-after') : null;
+			res.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') ?? 'application/json',
+				...(retry && retry.length <= 64 ? { 'Retry-After': retry } : {}) });
 			this.counts.set(m.id, (this.counts.get(m.id) ?? 0) + 1);
 			if (upstream.body) { await pipeline(upstream.body, res); }
 			else { res.end(); }

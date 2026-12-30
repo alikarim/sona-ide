@@ -31,7 +31,7 @@ export function renderMonitoring(page: HTMLElement, store: DisposableStore, proj
 	const enabled = append(option, $<HTMLInputElement>('input', { type: 'checkbox', 'aria-label': 'Enable OpenTelemetry' }));
 	enabled.checked = project.settings.telemetry;
 	append(option, $('span', undefined, ' Enable for newly started agents'));
-	append(form, $('p.detail', undefined, 'Collect local usage and timing summaries from Claude Code, Codex and model agents. No prompts, tool arguments or responses are saved. Disable to stop collection. Restart agents to change their exporters.'));
+	append(form, $('p.detail', undefined, 'Collect local usage, timing and provider warnings from Claude Code, Codex and model agents. Warnings pause automatic idle reminders. No prompts, tool arguments or responses are saved in telemetry. Disable to stop collection. Restart agents to change their exporters.'));
 	const historyLabel = append(form, $('label.interval'));
 	append(historyLabel, $('strong', undefined, 'History limit'));
 	const retention = append(historyLabel, $<HTMLInputElement>('input', { type: 'number', min: 10, max: 500, step: 1, 'aria-label': 'Telemetry history limit' }));

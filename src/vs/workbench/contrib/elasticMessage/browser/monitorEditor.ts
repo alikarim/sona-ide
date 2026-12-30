@@ -46,6 +46,7 @@ const SHOWN_AFTER = 5;
 
 /** Something that the person may want to look at now. */
 interface IAttention {
+	readonly tone?: 'error' | 'pending' | 'warning';
 	readonly key: string;
 	readonly title: string;
 	readonly detail: string;
@@ -87,8 +88,9 @@ export class MonitorEditor extends LivePage {
 
 	protected getContent(now: number): IPageContent {
 		const { agents, requests } = this.project.snapshot.state;
+		const expired = [...(this.project.snapshot.warnings?.values() ?? [])].map(w => w.resetsAt !== undefined && w.resetsAt <= now);
 		return {
-			key: [this.project.settings.telemetry, this.project.snapshot.telemetry, [...this.project.snapshot.terminals ?? []], agents, requests, agents.map(({ name }) => [this.goals.workOf(name), this.goals.hasStopped(name)]), this.range, this.project.snapshot.sampledAt, [...this.project.snapshot.observations], this.activity.spans.length, Math.floor(now / 15_000)],
+			key: [expired, this.project.settings.telemetry, this.project.snapshot.telemetry, [...this.project.snapshot.terminals ?? []], agents, requests, agents.map(({ name }) => [this.goals.workOf(name), this.goals.hasStopped(name)]), this.range, this.project.snapshot.sampledAt, [...this.project.snapshot.observations], this.activity.spans.length, Math.floor(now / 15_000)],
 			draw: () => this.render(now),
 		};
 	}
@@ -131,9 +133,21 @@ export class MonitorEditor extends LivePage {
 	}
 
 	private attention(now: number): IAttention[] {
-		const { blocked, decisions, delayed, stopped, inspect } = worthALook(this.model, this.goals, now, this.project.snapshot);
+		const { blocked, decisions, delayed, stopped, inspect, providers } = worthALook(this.model, this.goals, now, this.project.snapshot);
 		const all: IAttention[] = [];
 		const show = (name: string) => () => { this.instantiationService.invokeFunction(revealAgent, name); };
+		for (const [name, warning] of providers) {
+			const { status, resetsAt } = warning;
+			const passed = resetsAt !== undefined && resetsAt <= now;
+			const time = (at: number) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+			const reason = status === 'auth_required' ? 'Authentication required' : status === 'access_denied' ? 'Access denied'
+				: passed ? 'Reset window passed · awaiting confirmation'
+				: resetsAt ? 'Rate limited · reset expected ' + time(resetsAt) : 'Rate limited · reset time unknown';
+			all.push({ key: 'provider ' + name, title: displayName(name) + ' · ' + reason,
+				tone: passed ? 'pending' : status === 'rate_limited' ? 'warning' : 'error',
+				detail: 'Reported via OpenTelemetry ' + time(warning.observedAt) + '. Automatic reminders paused until a successful request.',
+				open: show(name) });
+		}
 		for (const { name } of inspect) {
 			const long = this.project.snapshot.observations.get(name) === 'long-running';
 			all.push({ key: 'inspect ' + name, title: displayName(name) + (long ? ' has a long-running command' : ' has limited process visibility'), detail: 'Check progress before intervening. Automatic reminders are paused.', open: show(name) });
@@ -159,8 +173,9 @@ export class MonitorEditor extends LivePage {
 	}
 
 	private list(items: readonly IAttention[]): HTMLElement {
-		return $('.looks', undefined, ...items.map(({ key, title, detail, open }) => {
-			const item = $('button.look', { type: 'button' }, $(ThemeIcon.asCSSSelector(Codicon.warning)), $('span', undefined, $('span.title', undefined, title), $('span.detail', undefined, detail)));
+		return $('.looks', undefined, ...items.map(({ key, title, detail, open, tone }) => {
+			const item = $('button.look', { type: 'button' }, $(ThemeIcon.asCSSSelector(tone === 'pending' ? Codicon.info : Codicon.warning)), $('span', undefined, $('span.title', undefined, title), $('span.detail', undefined, detail)));
+			if (tone) { item.classList.add('provider-' + tone); }
 			this.key(key, item);
 			this.inContent.add(addDisposableListener(item, 'click', open));
 			return item;
@@ -262,6 +277,11 @@ export class MonitorEditor extends LivePage {
 	/** What Sona knows of why an agent does what it does. */
 	private why(agent: string, state: string): string {
 		const { requests } = this.project.snapshot.state;
+		const warning = this.project.snapshot.warnings?.get(agent);
+		if (warning && state === 'idle') {
+			return warning.status === 'auth_required' ? 'Authentication required' : warning.status === 'access_denied' ? 'Access denied'
+				: warning.resetsAt !== undefined && warning.resetsAt <= this.project.snapshot.at ? 'Awaiting confirmation' : 'Rate limited';
+		}
 		if (state === 'blocked') {
 			return localize('why.blocked', "look at its terminal");
 		}

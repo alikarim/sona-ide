@@ -12,6 +12,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IEmRequest, IEmState } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
+import { IProviderWarning } from '../../../../../platform/elasticMessage/common/telemetry.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { AgentGoals, briefOf } from '../../browser/agentGoals.js';
@@ -51,6 +52,7 @@ suite('Agent goals', () => {
 		};
 		const changed = store.add(new Emitter<void>());
 		let state: IEmState = { connected: true, agents: [], requests: [] };
+		const warnings = new Map<string, IProviderWarning>();
 		const terminals = new Map<string, { inputAt: number }>();
 		let visibility: Observation = 'clear';
 		const history: Reason[] = [];
@@ -58,7 +60,7 @@ suite('Agent goals', () => {
 			override readonly onDidChange = changed.event;
 			override readonly settings = defaults;
 			override get snapshot() {
-				return { terminals, session: 'aaaa', at: Date.now(), sampledAt: Date.now(), state, commands: new Map(), observations: new Map(state.agents.map(a => [a.name, visibility])) };
+				return { warnings, terminals, session: 'aaaa', at: Date.now(), sampledAt: Date.now(), state, commands: new Map(), observations: new Map(state.agents.map(a => [a.name, visibility])) };
 			}
 		};
 		store.add(new IntervalTimer()).cancelAndSet(() => changed.fire(), 5000);
@@ -71,7 +73,7 @@ suite('Agent goals', () => {
 			changed.fire();
 		};
 		const read = async (name: string) => await files.exists(joinPath(home, 'briefs', name)) ? (await files.readFile(joinPath(home, 'briefs', name))).value.toString() : undefined;
-		return { goals, is, read, files, history, terminals, observe: (value: Observation) => { visibility = value; changed.fire(); } };
+		return { goals, is, read, files, history, warnings, terminals, observe: (value: Observation) => { visibility = value; changed.fire(); } };
 	}
 
 	test('tells an agent its own part, from the top down', () => {
@@ -165,6 +167,25 @@ suite('Agent goals', () => {
 		assert.strictEqual(history.filter(event => event === 'queued').length, 1);
 		is({ a: 'working' });
 		assert.strictEqual(history.at(-1), 'working');
+		await clock.tickAsync(11000);
+	});
+
+	test('provider warnings pause reminders through expiry and recovery starts a fresh idle interval', async () => {
+		const { goals, is, warnings, history } = session('a');
+		await goals.set('a', '', work);
+		is({ a: 'working' });
+		for (const status of ['rate_limited', 'auth_required', 'access_denied'] as const) {
+			warnings.set('a', { status, observedAt: Date.now(), resetsAt: Date.now() + 5000, confidence: 'reported', source: 'otlp' });
+			is({ a: 'idle' });
+			await clock.tickAsync(120000);
+			assert.ok(!goals.hasStopped('a') && !history.includes('queued'));
+		}
+		warnings.clear();
+		is({ a: 'idle' });
+		await clock.tickAsync(89000);
+		assert.ok(!goals.hasStopped('a'));
+		await clock.tickAsync(2000);
+		assert.ok(goals.hasStopped('a') && history.includes('queued'));
 		await clock.tickAsync(11000);
 	});
 

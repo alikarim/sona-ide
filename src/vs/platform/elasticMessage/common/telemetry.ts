@@ -18,7 +18,16 @@ export interface ISubagentRow {
 	readonly observedAt: number;
 }
 
+export interface IProviderWarning {
+	readonly status: 'rate_limited' | 'auth_required' | 'access_denied';
+	readonly observedAt: number;
+	readonly resetsAt?: number;
+	readonly source: 'otlp';
+	readonly confidence: 'reported';
+}
+
 export interface ITelemetryRow {
+	readonly warning?: IProviderWarning;
 	readonly source: 'otlp';
 	readonly confidence: 'reported';
 	readonly agent: string;

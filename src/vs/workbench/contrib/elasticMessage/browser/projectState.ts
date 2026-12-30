@@ -4,7 +4,7 @@ import { equals } from '../../../../base/common/objects.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IElasticMessageService, IEmAgent, IEmCommand, IEmState, IProcessReport, IProcessSample } from '../../../../platform/elasticMessage/common/elasticMessage.js';
-import type { ISubagentRow, ITelemetrySnapshot } from '../../../../platform/elasticMessage/common/telemetry.js';
+import type { IProviderWarning, ISubagentRow, ITelemetrySnapshot } from '../../../../platform/elasticMessage/common/telemetry.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IAgentSessions } from './agentSessions.js';
@@ -39,6 +39,7 @@ export interface IProjectSnapshot {
 	readonly terminals?: ReadonlyMap<string, TerminalActivity>;
 	readonly inventory?: IProcessReport;
 	readonly telemetry?: ITelemetrySnapshot;
+	readonly warnings?: ReadonlyMap<string, IProviderWarning>;
 	readonly subagents?: readonly ISubagentRow[];
 	readonly commands: ReadonlyMap<string, readonly IEmCommand[]>;
 	readonly observations: ReadonlyMap<string, Observation>;
@@ -109,7 +110,7 @@ export class ProjectState extends Disposable implements IProjectState {
 		if (!validSettings(settings)) { throw new Error('Invalid monitoring intervals.'); }
 		if (this.config.telemetry && !settings.telemetry) { this.service.stopTelemetry(this.sessions.id).catch(() => {}); }
 		this.lastRead = -Infinity;
-		this.telemetry = undefined;
+		if (!settings.telemetry) { this.telemetry = undefined; }
 		this.config = { ...settings };
 		this.storage.store(KEY, this.config, StorageScope.WORKSPACE, StorageTarget.MACHINE);
 		this.refresh();
@@ -168,14 +169,22 @@ export class ProjectState extends Disposable implements IProjectState {
 		if (this.config.telemetry && state.connected && !this.reading && (at < this.lastRead || at - this.lastRead >= 1000)) {
 			this.readTelemetry(session, this.config);
 		}
-		this.current = { telemetry: this.telemetry, subagents: [], terminals: this.terminals.snapshot(), inventory: fresh ? this.report : undefined, session, state, plan: record?.plan, at, commands, observations, sampledAt: fresh ? this.sampledAt : undefined };
+		const warnings = new Map<string, IProviderWarning>();
+		for (const row of this.telemetry?.rows ?? []) {
+			if (row.warning && live.some(a => a.name === row.agent && a.host === row.host)) { warnings.set(row.agent, row.warning); }
+		}
+		this.current = { warnings, telemetry: this.telemetry, subagents: [], terminals: this.terminals.snapshot(), inventory: fresh ? this.report : undefined, session, state, plan: record?.plan, at, commands, observations, sampledAt: fresh ? this.sampledAt : undefined };
 		this.timer.cancel();
 		if (tracking || (state.connected && (live.length || state.requests.length || this.telemetry?.listening))) {
 			// A disconnected broker should recover through its own subscription.
 			const limit = Math.min(15000, idle ? this.config.active * 1000 : 15000);
 			const deadline = tracking && !this.busy ? this.lastAttempt + interval : Infinity;
 			const boundary = limit - at % limit;
-			this.timer.schedule(Math.max(1, Math.min(boundary, deadline - at)));
+			let next = Math.min(boundary, deadline - at);
+			for (const { resetsAt } of warnings.values()) {
+				if (resetsAt && resetsAt > at) { next = Math.min(next, resetsAt - at); }
+			}
+			this.timer.schedule(Math.max(1, next));
 		}
 		this.changed.fire();
 	}
@@ -184,7 +193,10 @@ export class ProjectState extends Disposable implements IProjectState {
 		this.reading = true;
 		let result: ITelemetrySnapshot | undefined;
 		try { result = await this.service.getTelemetry(session, config.retention); }
-		catch { /* Missing data is not zero usage. */ }
+		catch {
+			// A transient IPC failure is not evidence of provider recovery.
+			result = this.telemetry;
+		}
 		this.reading = false;
 		if (this._store.isDisposed) { return; }
 		if (config === this.config && session === this.sessions.id) {

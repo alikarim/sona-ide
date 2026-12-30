@@ -302,7 +302,18 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 				rest.worked = state !== 'gone' && (rest.worked || state === 'working');
 				const work = this.workOf(name);
 				const observation = observations.get(name);
-				const waiting = isExplained(name, broker.requests);
+				const unavailable = this.project.snapshot.warnings?.has(name);
+				if (unavailable) {
+					const home = this.sessions.home;
+					const key = joinPath(home, 'briefs', name).toString();
+					const pending = this.pending.get(key);
+					if (pending?.automatic) {
+						this.writes.queue(key, async () => {
+							if (this.pending.get(key) === pending) { await this.withdraw(home, name, key); }
+						}).catch(error => this.logService.error('[elasticMessage]', error));
+					}
+				}
+				const waiting = unavailable || isExplained(name, broker.requests);
 				const open = state === 'idle' && !!work?.objective && !work.reached && !this.outdated(name, work) && !waiting;
 				if (open && observation !== rest.observation && (observation !== 'unknown' || rest.observation !== undefined)) {
 					if (observation === 'executing' || observation === 'long-running' || observation === 'unknown') {
@@ -327,7 +338,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 				else if (state === 'working' || state === 'blocked' || state === 'gone') { this.history.record(name, state); }
 				else if (waiting) { this.history.record(name, 'waiting'); }
 				if (stopped && work?.remind && !work.reminded && rest.worked) {
-					const stillIdle = () => this.rests.get(name) === rest && rest.stopped && this.project.snapshot.state.connected;
+					const stillIdle = () => this.rests.get(name) === rest && rest.stopped && this.project.snapshot.state.connected && !this.project.snapshot.warnings?.has(name);
 					this.remind(name, undefined, stillIdle).catch(error => {
 						if (!stillIdle()) { return; }
 						this.history.record(name, 'failed');

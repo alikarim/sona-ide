@@ -823,6 +823,14 @@
 	color: var(--vscode-editorWarning-foreground);
 }
 
+.sona-live .look.provider-error .codicon {
+	color: var(--vscode-editorError-foreground);
+}
+
+.sona-live .look.provider-pending .codicon {
+	color: var(--vscode-descriptionForeground);
+}
+
 .sona-live .look .title,
 .sona-live .look .detail,
 .sona-live .who > span {

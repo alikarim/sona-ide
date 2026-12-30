@@ -180,3 +180,54 @@ suite('Opt-in usage', () => {
 		} finally { await fs.rm(home, { recursive: true, force: true }); }
 	});
 });
+
+suite('Provider availability', () => {
+	const ns = (ms: number) => String(ms * 1000000);
+	const integer = (key: string, intValue: number | string) => ({ key, value: { intValue } });
+	const span = (name: string, ms: number, attributes: unknown[], events?: unknown[]) =>
+		({ resourceSpans: [{ scopeSpans: [{ spans: [{ name, startTimeUnixNano: ns(ms - 1), endTimeUnixNano: ns(ms), attributes, events }] }] }] });
+	const logs = (...logRecords: unknown[]) => ({ resourceLogs: [{ scopeLogs: [{ logRecords }] }] });
+
+	test('Claude requires a confirmed newer request and ignores late errors and usage', () => {
+		const m = new Measurements('a', 'claude');
+		const failure = { timeUnixNano: ns(10), attributes: [attr('event.name', 'api_error'), integer('status_code', 429), attr('error', 'SECRET')] };
+		m.receive('logs', logs(failure));
+		const warning = { source: 'otlp', confidence: 'reported', status: 'rate_limited', observedAt: 10 };
+		assert.deepStrictEqual(m.row().warning, warning);
+		assert.ok(!JSON.stringify(m.row()).includes('SECRET'));
+		const success = (at: number) => span('claude_code.llm_request', at, [{ key: 'success', value: { boolValue: true } }]);
+		m.receive('traces', success(10));
+		m.receive('metrics', metrics(counter(5, 1, 12000000, 1)));
+		m.receive('traces', span('claude_code.llm_request', 12, []));
+		assert.deepStrictEqual(m.row().warning, warning);
+		m.receive('traces', success(13));
+		m.receive('logs', logs(failure));
+		assert.strictEqual(m.row().warning, undefined);
+	});
+
+	test('Codex uses request events, including zero log timestamps and nested trace events', () => {
+		const m = new Measurements('a', 'codex');
+		const request = (at: number, code: string, name = 'codex.api_request') =>
+			({ timeUnixNano: '0', observedTimeUnixNano: ns(at), attributes: [attr('event.name', name), integer('http.response.status_code', code)] });
+		m.receive('logs', logs(request(10, '401')));
+		assert.strictEqual(m.row().warning?.status, 'auth_required');
+		m.receive('traces', span('responses.stream_request', 13, [], [{
+			timeUnixNano: ns(12), attributes: [attr('event.name', 'codex.api_request'), attr('http.response.status_code', '403')]
+		}]));
+		m.receive('logs', logs(request(13, '200', 'other'), request(14, '429x')));
+		assert.strictEqual(m.row().warning?.status, 'access_denied');
+		m.receive('logs', logs(request(15, '200')));
+		assert.strictEqual(m.row().warning, undefined);
+	});
+
+	test('model and server holds survive a passed reset until completion', () => {
+		for (const host of ['model', 'server']) {
+			const m = new Measurements('a', host);
+			m.receive('traces', span('sona.request_error', 10, [integer('status_code', '429'), integer('sona.reset_ms', '12')]));
+			m.receive('traces', span('unrelated', 14, [integer('status_code', 200)]));
+			assert.strictEqual(m.row().warning?.resetsAt, 12);
+			m.receive('traces', span('sona.completion', 15, []));
+			assert.strictEqual(m.row().warning, undefined);
+		}
+	});
+});

@@ -1,7 +1,7 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
 import { stream } from '@earendil-works/pi-ai/api/openai-completions';
 
-export async function completion(config, messages, tools, signal, emit) {
+export async function completion(config, messages, tools, signal, providerFetch, emit) {
 	const { id, name, context, baseUrl, apiKey } = config;
 	const model = {
 		id, name, baseUrl, api: 'openai-completions', provider: 'model', reasoning: false, input: ['text'],
@@ -24,7 +24,7 @@ export async function completion(config, messages, tools, signal, emit) {
 		}
 		return { role, content: parts, timestamp, model: id, provider: model.provider, api: model.api, stopReason: tool_calls ? 'toolUse' : 'stop' };
 	});
-	const events = stream(model, { messages: transcript }, { apiKey, signal, maxTokens: model.maxTokens, maxRetries: 0 });
+	const events = stream(model, { messages: transcript }, { apiKey, signal, maxTokens: model.maxTokens, maxRetries: 0, fetch: providerFetch });
 	for await (const e of events) {
 		if (e.type === 'text_delta') { emit({ type: 'delta', text: e.delta }); }
 		if (e.type === 'error') { throw new Error(e.error.errorMessage || 'Generation stopped.'); }

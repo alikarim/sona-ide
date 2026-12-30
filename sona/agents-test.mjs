@@ -724,6 +724,23 @@ async function localTelemetry() {
 	ok('partial data and missing cost stay visible', /Partial.*metrics.*27.*Unavailable/s.test(await row.innerText()));
 	ok('summary saved', readFileSync(join(sessions().at(-1), 'telemetry.jsonl'), 'utf8').includes('"tokens":27'));
 	await picture('27-telemetry');
+	const request = async (code, label) => {
+		const at = Date.now();
+		const attributes = [{ key: 'success', value: { boolValue: code === 200 } }];
+		if (code !== 200) { attributes.push({ key: 'status_code', value: { intValue: code } }, { key: 'error', value: { stringValue: 'PRIVATE_WARNING' } }); }
+		const span = { name: 'claude_code.llm_request', startTimeUnixNano: String(at - 1) + '000000', endTimeUnixNano: String(at) + '000000', attributes };
+		writeFileSync(join(H, 'request.json'), JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] }));
+		act('builder', `echo "Authorization: ${'$'}{OTEL_EXPORTER_OTLP_HEADERS#Authorization=}" | /usr/bin/curl -fsS -H @- -H 'Content-Type: application/json' --data-binary @${H}/request.json "$OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"`);
+		const alerts = page.locator('.sona-live .look:is(.provider-warning,.provider-error,.provider-pending)');
+		await until('provider ' + code, async () => label ? (await alerts.innerText()).includes(label) : await alerts.count() === 0);
+		ok('provider status ' + code, !(await page.locator('.sona-live').innerText()).includes('PRIVATE_WARNING'));
+	};
+	await request(429, 'Rate limited · reset time unknown');
+	await picture('28-rate-limit');
+	await request(401, 'Authentication required');
+	await request(403, 'Access denied');
+	await request(200);
+	ok('provider error text excluded from history', !readFileSync(join(sessions().at(-1), 'telemetry.jsonl'), 'utf8').includes('PRIVATE_WARNING'));
 	const pid = agent('builder').pid;
 	await command('Developer: Reload Window');
 	await sleep(3000);

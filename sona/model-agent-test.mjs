@@ -73,6 +73,11 @@ async function exercise(t, chat) {
 		const { messages, tools, stream } = JSON.parse(raw);
 		const last = messages.at(-1);
 		calls.push({ messages, tools });
+		if (last.content === 'Simulate limit') {
+			res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '90' });
+			res.end(JSON.stringify({ error: { message: 'PRIVATE_PROVIDER_BODY' } }));
+			return;
+		}
 		const message = { role: 'assistant', content: 'Acknowledged.' };
 		function invoke(name, args) {
 			message.content = null;
@@ -156,9 +161,20 @@ async function exercise(t, chat) {
 	assert.ok(calls.length && calls.every(c => c.messages[0].content.includes('Revised objective') && !c.messages[0].content.includes('Old objective')));
 	await stop(alpha);
 	const resumed = await start('alpha', true);
+	resumed.child.stdin.write(command('send', 'Simulate limit'));
+	await until(resumed, 'Rate limited');
 	resumed.child.stdin.write(command('send', 'History'));
 	await until(resumed, 'Earlier answer available.');
 	assert.equal((await pool.catalog()).models[0].requests, calls.length);
+	for (let i = 0; i < 50 && !exports.some(e => e.body.includes('sona.request_error')); i++) { await wait(50); }
+	assert.ok(!resumed.output.includes('PRIVATE_PROVIDER_BODY') && exports.every(e => !e.body.includes('PRIVATE_PROVIDER_BODY')));
+	const error = exports.find(e => e.body.includes('sona.request_error'));
+	assert.ok(error);
+	const span = JSON.parse(error.body).resourceSpans[0].scopeSpans[0].spans[0];
+	assert.deepEqual(span.attributes, [
+		{ key: 'status_code', value: { intValue: '429' } },
+		{ key: 'sona.reset_ms', value: { intValue: String(Number(BigInt(span.endTimeUnixNano) / 1000000n) + 90000) } }
+	]);
 	assert.ok(exports.some(e => e.url === '/v1/traces' && e.body.includes('sona.completion')));
 	assert.ok(exports.some(e => e.url === '/v1/metrics' && e.body.includes(chat ? '"boolValue":true' : '"asInt":"23"')));
 	assert.ok(exports.every(e => e.auth === 'Bearer ' + 'a'.repeat(64) && !/Question|Total is 21|Earlier answer/.test(e.body)));

@@ -1,6 +1,6 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
 import { createHash } from 'crypto';
-import { ITelemetryRow } from '../common/telemetry.js';
+import { IProviderWarning, ITelemetryRow } from '../common/telemetry.js';
 
 type RecordValue = Record<string, unknown>;
 function object(value: unknown): RecordValue {
@@ -27,6 +27,8 @@ export class Measurements {
 	private cost?: number;
 	private latency?: number;
 	private latest = 0n;
+	private availabilityAt = 0;
+	private warning?: IProviderWarning;
 	private observedAt = 0;
 	partial = false;
 
@@ -39,6 +41,12 @@ export class Measurements {
 			for (const batch of array(group[scope])) {
 				for (const record of array(batch[records])) {
 					if (signal === 'metrics') { this.metric(record); }
+					else if (signal === 'logs') { this.availability(record, false); }
+					else if (signal === 'traces') {
+						if (this.host === 'codex') {
+							for (const event of array(record.events ?? [])) { this.availability(event, false); }
+						} else { this.availability(record, true); }
+					}
 					if (signal === 'traces' && ['sona.completion', 'claude_code.llm_request', 'responses.stream_request'].includes(String(record.name))) {
 						const start = nanos(record.startTimeUnixNano);
 						const end = nanos(record.endTimeUnixNano);
@@ -52,6 +60,49 @@ export class Measurements {
 				}
 			}
 		}
+	}
+
+	// Request evidence only. Idle turns, usage exports and generic HTTP spans cannot establish recovery.
+	private availability(record: RecordValue, span: boolean) {
+		const attrs = array(record.attributes ?? []);
+		if (attrs.length > 128) { return; }
+		const field = (key: string) => {
+			const found = attrs.filter(a => a.key === key);
+			return found.length === 1 ? object(found[0].value) : undefined;
+		};
+		const event = field('event.name')?.stringValue;
+		const model = this.host === 'server' || this.host === 'model';
+		const codex = this.host === 'codex';
+		let success = false;
+		if (this.host === 'claude') {
+			if (span ? record.name !== 'claude_code.llm_request' : event !== 'api_error') { return; }
+			success = span && field('success')?.boolValue === true;
+		} else if (codex) {
+			if (event !== 'codex.api_request') { return; }
+		} else if (model) {
+			if (!span || (record.name !== 'sona.completion' && record.name !== 'sona.request_error')) { return; }
+			success = record.name === 'sona.completion';
+		} else { return; }
+		const status = field(codex ? 'http.response.status_code' : 'status_code');
+		const code = status?.intValue ?? status?.stringValue;
+		if (codex) { success = code === 200 || code === '200'; }
+		const failure = code === 429 || code === '429' ? 'rate_limited'
+			: code === 401 || code === '401' ? 'auth_required'
+			: code === 403 || code === '403' ? 'access_denied' : undefined;
+		if (!failure && (!success || (code !== undefined && code !== 200 && code !== '200') || (span && object(record.status ?? {}).code === 2))) { return; }
+		const timestamp = span ? record.endTimeUnixNano : record.timeUnixNano === '0' || !record.timeUnixNano ? record.observedTimeUnixNano : record.timeUnixNano;
+		if (typeof timestamp !== 'string' || !/^[0-9]{1,20}$/.test(timestamp)) { return; }
+		if (span && (typeof record.startTimeUnixNano !== 'string' || !/^\d{1,20}$/.test(record.startTimeUnixNano)
+			|| BigInt(record.startTimeUnixNano) > BigInt(timestamp))) { return; }
+		const observedAt = Number(BigInt(timestamp) / 1000000n);
+		// Hold on ties and remember successful requests even when stale failures arrive later.
+		if (!observedAt || observedAt > Date.now() + 60000 || observedAt < this.availabilityAt || (!failure && observedAt === this.availabilityAt)) { return; }
+		this.availabilityAt = observedAt;
+		if (!failure) { this.warning = undefined; return; }
+		const reset = model && failure === 'rate_limited' ? field('sona.reset_ms')?.intValue : undefined;
+		const at = typeof reset === 'string' && /^\d{1,15}$/.test(reset) ? Number(reset) : reset;
+		const resetsAt = typeof at === 'number' && Number.isSafeInteger(at) && at >= observedAt && at <= 8640000000000000 ? at : undefined;
+		this.warning = { status: failure, observedAt, ...(resetsAt === undefined ? {} : { resetsAt }), source: 'otlp', confidence: 'reported' };
 	}
 
 	private metric(metric: RecordValue) {
@@ -102,7 +153,7 @@ export class Measurements {
 	}
 
 	row(): ITelemetryRow {
-		return { agent: this.agent, host: this.host, observedAt: this.observedAt, source: 'otlp', confidence: 'reported',
+		return { ...(this.warning && { warning: this.warning }), agent: this.agent, host: this.host, observedAt: this.observedAt, source: 'otlp', confidence: 'reported',
 			signals: [...this.signals], tokens: this.tokens, estimated: this.estimated, cost: this.cost, latency: this.latency, partial: this.partial };
 	}
 }
