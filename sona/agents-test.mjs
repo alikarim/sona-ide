@@ -230,6 +230,17 @@ async function eventRules() {
 	await until('audit persisted', () => readFileSync(join(sessions()[0], 'events.jsonl'), 'utf8').includes('Cooldown'));
 	ok('event history excludes instructions', !readFileSync(join(sessions()[0], 'events.jsonl'), 'utf8').includes('Parse prices.'));
 	await picture('event-log');
+	const summary = view.locator('.details:has(strong)');
+	ok('pause and resume preserve the queued run', (await summary.innerText()).includes('1/2'));
+	await click('Edit');
+	await view.getByLabel(/Reset run count/).check();
+	await click('Save Rule');
+	await page.locator('.monaco-dialog-box .monaco-button:has-text("Enable")').click();
+	await view.getByText('Run count reset').waitFor();
+	ok('explicit reset restores the budget', (await summary.innerText()).includes('0/2'));
+	await click('Run Now');
+	await until('cooldown survives a reset', async () => await view.getByText('Skipped · Cooldown').count() === 2);
+	ok('reset keeps cooldown', (await summary.innerText()).includes('0/2'));
 	await click('Delete');
 	await page.locator('.monaco-dialog-box .monaco-button:has-text("Delete")').click();
 	await view.getByText(/No rules yet/).waitFor();

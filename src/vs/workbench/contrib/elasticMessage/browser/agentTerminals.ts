@@ -44,12 +44,18 @@ export const START_AGENT = 'elasticMessage.startAgent';
 const AGENTS_CONTAINER = 'workbench.view.elasticMessage';
 
 /** The same command starts the agent again when Sona brings its terminal back, so it continues its conversation if it has one. */
-export function startArguments(home: string, host: string, name: string, tasksFrom: readonly string[], checkout?: string, inference?: string[]): string[] {
+export function startArguments(home: string, host: string, name: string, tasksFrom: readonly string[], checkout?: string, inference?: string[], reach?: IEmAgent['reach']): string[] {
 	const valid = (value: string) => /^[a-z][a-z0-9-]{0,31}$/.test(value);
 	if (!valid(host) || !valid(name) || !tasksFrom.every(valid) || !home.startsWith('/') || (checkout && !checkout.startsWith('/'))) {
 		throw new Error('Invalid agent launch arguments.');
 	}
-	return ['--home', home, 'run', host, '--name', name, '--brief', join(home, 'briefs', name), ...tasksFrom.length ? ['--tasks-from', tasksFrom.join(',')] : [], '--resume-or-new', ...checkout ? ['--', '--cd', checkout] : (host === 'model' || host === 'server') && inference ? ['--', ...inference] : []];
+	const args = ['--home', home, 'run', host, '--name', name, '--brief', join(home, 'briefs', name)];
+	if (tasksFrom.length) { args.push('--tasks-from', tasksFrom.join(',')); }
+	if (reach) { args.push('--reach', JSON.stringify(reach)); }
+	args.push('--resume-or-new');
+	if (checkout) { args.push('--', '--cd', checkout); }
+	else if ((host === 'model' || host === 'server') && inference) { args.push('--', ...inference); }
+	return args;
 }
 
 /** The engine names the process of each agent; a terminal of ours runs exactly that one. */
@@ -236,10 +242,8 @@ async function openTerminal(project: IProjectState, agent: IKnownAgent, sessions
 		? await engine.prepareTelemetry(session, agent.name, agent.host, project.settings.retention).catch(() => undefined) : undefined;
 	const release = () => { if (launch) { engine.stopTelemetry(session, launch.launch).catch(() => {}); } };
 	if (session !== sessions.id || (launch && !project.settings.telemetry)) { release(); throw new Error('Monitoring or session changed during launch.'); }
-	const args = startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout, inference);
-	if (project.snapshot.state.supportsReach) {
-		args.splice(6, 0, '--reach', JSON.stringify({ via: 'sona', target: session + '/' + agent.name }));
-	}
+	const reach = project.snapshot.state.supportsReach ? { via: 'sona', target: session + '/' + agent.name } : undefined;
+	const args = startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout, inference, reach);
 	const telemetry = telemetryLaunch(agent.host, args, launch);
 	const terminal = await terminalService.createTerminal({
 		config: {

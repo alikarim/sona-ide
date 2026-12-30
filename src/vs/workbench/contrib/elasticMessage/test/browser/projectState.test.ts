@@ -55,11 +55,17 @@ suite('Project monitoring', () => {
 		return { project, sessions, telemetry, stop, update: (agents: IEmAgent[]) => { live = agents; change.fire(); }, switchTo: (next: string) => { id = next; switchSession.fire(); } };
 	}
 
-	test('rules run on the shared clock with no agents or page, persist across switching and skip missed slots', async () => {
-		const { project, sessions, switchTo, update } = setupProject(async () => ({}), []);
+	const rule: Rule = { id: '1', name: 'Check', when: 'interval', next: 1250, minutes: 1, enabled: true, action: 'notify', text: '{{event}}', logOnly: false, cooldown: 1, max: 2 };
+	async function eventFixture(live: IEmAgent[] = []) {
+		const { project, sessions, switchTo, update } = setupProject(async () => ({}), live);
+		const changed = store.add(new Emitter<void>());
+		const stopped = sinon.stub().returns(false);
+		const remind = sinon.stub().resolves();
 		const goals = new class extends mock<IAgentGoals>() {
-			override workOf() { return undefined; }
-			override hasStopped() { return false; }
+			override readonly onDidChange = changed.event;
+			override workOf() { return { objective: 'Build', role: '', doneWhen: '', remind: false }; }
+			override hasStopped() { return stopped(); }
+			override readonly remind = remind;
 		};
 		const info = sinon.spy();
 		const events = store.add(new ProjectEvents(project, sessions, goals, store.add(new InMemoryStorageService()),
@@ -67,7 +73,65 @@ suite('Project monitoring', () => {
 			{ stat: sinon.stub().resolves({}), writeFile: sinon.stub().resolves() } as unknown as IFileService,
 			{ isWorkspaceTrusted: () => true } as IWorkspaceTrustManagementService));
 		await clock.tickAsync(0);
-		const r: Rule = { id: '1', name: 'Check', when: 'interval', next: 1250, minutes: 1, enabled: true, action: 'notify', text: '{{event}}', logOnly: false, cooldown: 1, max: 2 };
+		return { project, events, update, switchTo, changed, stopped, remind, info };
+	}
+
+	test('rearming a spent one-shot grants a new run, ordinary edits preserve the count', async () => {
+		const { events, info } = await eventFixture();
+		const once: Rule = { ...rule, when: 'once', max: 1 };
+		await events.save(once);
+		await clock.tickAsync(1250);
+		assert.strictEqual(info.callCount, 1);
+		assert.strictEqual(events.rules[0].enabled, false);
+		await events.save({ ...once, next: 61250 });
+		assert.strictEqual(events.rules[0].count, 0);
+		await clock.tickAsync(60000);
+		assert.strictEqual(info.callCount, 2);
+		await events.save({ ...rule, name: 'Edited', next: 121250 });
+		assert.strictEqual(events.rules[0].count, 1);
+		await events.save({ ...rule, next: 121250 }, true);
+		assert.strictEqual(events.rules[0].count, 0);
+		events.run(events.rules[0]);
+		assert.strictEqual(events.log[0].result, 'Skipped · Cooldown');
+	});
+
+	test('failed and pending publications preserve the run budget and respect cooldown', async () => {
+		const { events, remind } = await eventFixture([{ ...agent, host: 'model', state: 'idle' }]);
+		await events.save({ ...rule, when: 'agent.idle', agent: 'dev', max: 1, action: 'instruct_agent' });
+		const r = events.rules[0];
+		remind.onFirstCall().rejects(new Error('replaced'));
+		events.run(r);
+		await clock.tickAsync(1);
+		assert.ok(events.log[0].result.startsWith('Not sent'));
+		assert.strictEqual(r.count, 0);
+		events.run(r);
+		assert.strictEqual(events.log[0].result, 'Skipped · Cooldown');
+		await clock.tickAsync(60000);
+		events.run(r);
+		assert.strictEqual(r.count, 0);
+		await clock.tickAsync(1);
+		assert.strictEqual(r.count, 1);
+		events.run(r);
+		assert.strictEqual(events.log[0].result, 'Skipped · Run limit reached');
+		assert.strictEqual(remind.callCount, 2);
+	});
+
+	test('goal changes between samples trigger one idle event at the current time', async () => {
+		const { events, info, stopped, changed, project } = await eventFixture([{ ...agent, host: 'model', state: 'idle' }]);
+		await events.save({ ...rule, when: 'agent.idle', agent: 'dev' });
+		await clock.tickAsync(723);
+		stopped.returns(true);
+		changed.fire();
+		assert.strictEqual(info.callCount, 1);
+		assert.strictEqual(events.log[0].at, 723);
+		changed.fire();
+		project.refresh();
+		assert.strictEqual(events.log.length, 2);
+	});
+
+	test('rules run on the shared clock with no agents or page, persist across switching and skip missed slots', async () => {
+		const { events, project, update, switchTo, info } = await eventFixture();
+		const r = rule;
 		await events.save(r);
 		await clock.tickAsync(1249);
 		assert.strictEqual(info.callCount, 0);

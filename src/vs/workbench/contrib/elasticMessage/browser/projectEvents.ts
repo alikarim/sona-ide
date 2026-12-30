@@ -52,10 +52,15 @@ export class ProjectEvents extends Disposable {
 	) {
 		super();
 		this._register(project.onDidChange(() => this.tick()));
+		this._register(goals.onDidChange(() => {
+			// Goal edits can arrive between samples. During a shared refresh the new
+			// snapshot is already on its way to tick(), after AgentGoals.look().
+			if (this.previous === project.snapshot) { project.refresh(); }
+		}));
 		sessions.ready.then(() => { if (!this._store.isDisposed) { project.refresh(); } });
 	}
 
-	async save(rule: Rule) {
+	async save(rule: Rule, resetRuns = false) {
 		const id = this.session;
 		if (!id || id !== this.sessions.id) { throw new Error('Wait for this session to open.'); }
 		const error = validate(rule);
@@ -64,7 +69,12 @@ export class ProjectEvents extends Disposable {
 		if (id !== this.session || id !== this.sessions.id) { throw new Error('The session changed.'); }
 		const old = this.rules.find(r => r.id === rule.id);
 		if (!old && this.rules.length >= 50) { throw new Error('This session already has 50 rules.'); }
-		const next = { ...rule, count: old?.count ?? 0, last: old?.last };
+		const rearmed = old?.when === 'once' && !old.enabled && rule.when === 'once' && rule.enabled
+			&& old.next !== rule.next && rule.next! > Date.now();
+		const next = { ...rule, count: resetRuns || rearmed ? 0 : old?.count ?? 0, last: old?.last };
+		if (old?.count && !next.count) {
+			this.record({ at: Date.now(), event: rule.when, rule: rule.name, result: rearmed ? 'One-time rule rescheduled' : 'Run count reset' });
+		}
 		if (old) { this.book.rules[this.book.rules.indexOf(old)] = next; }
 		else { this.book.rules.push(next); }
 		this.commit();
@@ -181,8 +191,8 @@ export class ProjectEvents extends Disposable {
 		if (reason) { return log('Skipped · ' + reason); }
 		if (r.logOnly) { return log('Log Only · ' + (instruct ? 'Would instruct' : 'Would notify')); }
 		r.last = at;
-		r.count++;
 		if (!instruct) {
+			r.count++;
 			// Notifications interpret Markdown links. Keep rule and task text inert.
 			this.notifications.info((r.name + ' — ' + message).replaceAll('[', '［'));
 			return log('Notified');
@@ -198,12 +208,16 @@ export class ProjectEvents extends Disposable {
 				&& this.trust.isWorkspaceTrusted() && snapshot.state.agents.some(a => a.name === name && a.pid === pid)
 				&& !guard(snapshot, name, this.goals.workOf(name), r.task);
 		};
-		const finish = (result: string) => {
+		const finish = (queued: boolean) => {
 			pending.delete(name);
 			if (this.book !== book || this._store.isDisposed) { return; }
+			// The attempt starts cooldown immediately. Only a published brief uses a run.
+			const saved = this.rules.find(rule => rule.id === r.id);
+			if (queued && saved) { saved.count++; }
+			const result = queued ? 'Queued for pickup' : 'Not sent · check assignment or pending reminder';
 			this.record({ at: Date.now(), event: e.kind, rule: r.name, target: name, result });
 			this.commit();
 		};
-		this.goals.remind(name, message, current).then(() => finish('Queued for pickup'), () => finish('Not sent · check assignment or pending reminder'));
+		this.goals.remind(name, message, current).then(() => finish(true), () => finish(false));
 	}
 }

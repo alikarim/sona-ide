@@ -136,7 +136,9 @@ export class EventsEditor extends EditorPane {
 		const name = input('Rule name', old?.name ?? '');
 		name.maxLength = 80;
 		const when = select('When', Object.entries(triggers), old?.when ?? 'agent.idle');
-		const start = input('First run', localTime(resume ? Date.now() + 600000 : old?.next ?? Date.now() + 600000), 'datetime-local');
+		const available = old?.last === undefined ? 0 : old.last + old.cooldown * 60000;
+		const suggested = Math.ceil(Math.max(Date.now() + 600000, available) / 60000) * 60000;
+		const start = input('First run', localTime(resume ? suggested : old?.next ?? suggested), 'datetime-local');
 		const minutes = input('Repeat every (minutes)', String(old?.minutes ?? 15), 'number');
 		const choices: [string, string][] = [['', 'Any · notifications only']];
 		for (const a of this.events.targets) { choices.push([a.name, a.name]); }
@@ -157,6 +159,15 @@ export class EventsEditor extends EditorPane {
 		const check = append(dry, $('input', { type: 'checkbox' })) as HTMLInputElement;
 		check.checked = old?.logOnly ?? true;
 		append(dry, $('span', undefined, ' Log Only · record what would happen without sending'));
+		let reset: HTMLInputElement | undefined;
+		if (old?.count) {
+			const line = append(this.form, $('label'));
+			reset = append(line, $('input', { type: 'checkbox' })) as HTMLInputElement;
+			append(line, $('span', undefined, ' Reset run count on save · keep cooldown'));
+			if (old.when === 'once' && !old.enabled) {
+				append(this.form, $('p', undefined, 'Re-enabling this rule with a new time automatically resets its run count.'));
+			}
+		}
 		const hint = append(this.form, $('p'));
 		const update = () => {
 			const kind = when.value as Trigger;
@@ -179,9 +190,13 @@ export class EventsEditor extends EditorPane {
 			const issue = validate(r);
 			if (issue) { error.textContent = issue; return; }
 			if (timed(kind) && r.next! <= Date.now()) { error.textContent = 'Choose a future start time.'; return; }
+			if (kind === 'once' && r.enabled && old?.last !== undefined && r.next! < old.last + r.cooldown * 60000) {
+				error.textContent = 'Choose a time after the cooldown ends at ' + new Date(old.last + r.cooldown * 60000).toLocaleString() + '.';
+				return;
+			}
 			if (!r.logOnly && r.action === 'instruct_agent' && !(await this.dialogs.confirm({ message: 'Enable automatic instructions for ' + target.selectedOptions[0].text + '?', detail: r.text, primaryButton: 'Enable' })).confirmed) { return; }
 			if (session !== this.session || old && !this.events.rules.includes(old)) { error.textContent = 'Rule or session changed. Reopen the editor.'; return; }
-			try { await this.events.save(r); clearNode(this.form); }
+			try { await this.events.save(r, reset?.checked); clearNode(this.form); }
 			catch (e) { error.textContent = String(e); }
 		}, true);
 		button(actions, 'Cancel', () => clearNode(this.form));
