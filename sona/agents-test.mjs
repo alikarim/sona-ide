@@ -237,6 +237,8 @@ async function orchestrator() {
 		await configure('observe');
 		if (process.env.PART === '22') {
 			await start('Tester');
+			await command('Agents: Monitor');
+			await page.getByText('No commands observed for five seconds or longer.', { exact: true }).waitFor({ timeout: 30000 });
 			await command('Agents: Meetings');
 			const panel = page.locator('.sona-meetings:visible');
 			await click(panel, 'New Meeting');
@@ -895,8 +897,9 @@ async function fullPages() {
 	await until('initial split', async () => await visible() === 2);
 	for (const name of ['Plan', 'Tasks', 'Meetings', 'Events', 'Monitor', 'Specs', 'Data Models', 'Preview', 'Manage Models', 'Roles', 'Project Context']) {
 		await command('Agents: ' + name);
-		await until(name + ' occupies the editor area', async () => await visible() === 0 && await page.locator('.part.editor .elastic-message-page:visible').count() === 1);
-		ok(name + ' gets the full editor width', await page.locator('.part.editor').evaluate(el => el.querySelector('.elastic-message-page').getBoundingClientRect().width >= el.clientWidth - 5));
+		const content = page.locator('.part.editor :is(.elastic-message-page, .sona-events):visible');
+		await until(name + ' occupies the editor area', async () => await visible() === 0 && await content.count() === 1);
+		ok(name + ' gets the full editor width', await content.evaluate(el => el.getBoundingClientRect().width >= el.closest('.part.editor').clientWidth - 5));
 	}
 	await row('Agents', 'Reviewer').click();
 	await until('restored split', async () => await visible() === 2);
@@ -1068,7 +1071,7 @@ async function navigation() {
 	await button('Tasks').click();
 	await page.locator('.tab.active:has-text("Tasks")').waitFor();
 	await button('Project Context').focus();
-	for (let i = 0; i < 9; i++) { await page.keyboard.press('ArrowDown'); }
+	for (let i = 0; i < 10; i++) { await page.keyboard.press('ArrowDown'); }
 	await until('keyboard focus on Monitor', async () => button('Monitor').evaluate(e => e.contains(e.ownerDocument.activeElement)), 3);
 	await page.keyboard.press('Enter');
 	await page.locator('.tab.active:has-text("Monitor")').waitFor();
