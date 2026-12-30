@@ -249,6 +249,7 @@ export class BrokerWatch extends Disposable {
 	private async beforeRead(current: () => boolean): Promise<Cursor | undefined> {
 		if (Date.now() < this.retryWatch) { return undefined; }
 		try {
+			if (this.watcher?.ended) { this.watcher.dispose(); this.watcher = undefined; }
 			if (!this.watcher) {
 				const watcher = await BrokerConnection.open(join(this.home, 'broker.sock'));
 				if (!current()) { watcher.dispose(); return undefined; }
@@ -275,7 +276,7 @@ export class BrokerWatch extends Disposable {
 			const [agents, requests] = await Promise.all([broker.call<IEmAgent[]>('participants.list', this.supportsReach ? { include_reach: true } : {}), broker.call<IEmRequest[]>('requests.list', {})]);
 			if (!current()) { return; }
 			this.observe?.(agents);
-			this.setState({ connected: true, agents, requests });
+			this.setState({ connected: true, agents, requests, ...this.supportsReach ? { supportsReach: true } : {} });
 			for (let more = this.seq !== undefined; more && current();) {
 				const page = await broker.call<IEmPage>('messages.list', { after: this.seq, limit: 200 });
 				if (!current()) { return; }
@@ -309,7 +310,8 @@ export class BrokerWatch extends Disposable {
 			if (!current()) { return; }
 			const problem = empty ? undefined : await this.start(error);
 			if (!current()) { return; }
-			this.setState({ connected: empty, problem, agents: [], requests: [] });
+			// A brand-new home will be started by the bundled CLI, which supports Reach.
+			this.setState({ connected: empty, problem, agents: [], requests: [], ...empty ? { supportsReach: true } : {} });
 		}
 		if (this._onDidChangeState.hasListeners() && !this._store.isDisposed) {
 			this.poll.schedule();

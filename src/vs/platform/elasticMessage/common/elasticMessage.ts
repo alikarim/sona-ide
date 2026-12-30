@@ -90,6 +90,7 @@ export interface IEmPage {
 }
 
 export interface IEmState {
+	readonly supportsReach?: boolean;
 	readonly connected: boolean;
 	/** Why there is no connection, for the person. */
 	readonly problem?: string;

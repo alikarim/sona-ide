@@ -237,6 +237,9 @@ async function openTerminal(project: IProjectState, agent: IKnownAgent, sessions
 	const release = () => { if (launch) { engine.stopTelemetry(session, launch.launch).catch(() => {}); } };
 	if (session !== sessions.id || (launch && !project.settings.telemetry)) { release(); throw new Error('Monitoring or session changed during launch.'); }
 	const args = startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout, inference);
+	if (project.snapshot.state.supportsReach) {
+		args.splice(6, 0, '--reach', JSON.stringify({ via: 'sona', target: session + '/' + agent.name }));
+	}
 	const telemetry = telemetryLaunch(agent.host, args, launch);
 	const terminal = await terminalService.createTerminal({
 		config: {

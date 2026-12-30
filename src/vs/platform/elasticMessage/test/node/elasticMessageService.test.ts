@@ -29,6 +29,7 @@ class FakeBroker {
 	watching = false;
 	includeReach = false;
 	onRead?: () => void;
+	closeWatch?: () => void;
 	waiter?: () => void;
 
 	change(): void {
@@ -53,6 +54,7 @@ class FakeBroker {
 					const { id, method, params } = JSON.parse(line);
 					this.asked.push(method);
 					if (method === 'changes.wait') {
+						this.closeWatch = () => socket.end();
 						if (!this.watching) {
 							socket.write(JSON.stringify({ id, error: { code: -32601, message: 'unrecognized RPC' } }) + '\n');
 							continue;
@@ -163,6 +165,22 @@ suite('ElasticMessageService', () => {
 		assert.ok(broker.waiter);
 		assert.strictEqual(broker.asked.filter(m => m === 'participants.list').length, 2);
 		assert.ok((await service.getState()).connected);
+	});
+
+	test('an ended observer between refreshes is replaced without dropping the RPC socket', async () => {
+		broker.watching = true;
+		await broker.start();
+		store.add(service.onDidChangeState(() => {}));
+		const waiting = async () => {
+			for (let i = 0; i < 150 && !broker.waiter; i++) { await new Promise(resolve => setTimeout(resolve, 10)); }
+			assert.ok(broker.waiter);
+		};
+		await waiting();
+		broker.change();
+		broker.closeWatch!();
+		await waiting();
+		assert.strictEqual(broker.asked.filter(m => m === 'requests.list').length, 2);
+		assert.strictEqual(broker.sockets.size, 2);
 	});
 
 	test('watch captures changes during reads, coalesces bursts and keeps ordinary RPCs usable', async () => {
