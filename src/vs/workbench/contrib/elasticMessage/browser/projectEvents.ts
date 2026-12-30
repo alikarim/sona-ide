@@ -10,6 +10,7 @@ import { IWorkspaceTrustManagementService } from '../../../../platform/workspace
 import { IAgentGoals } from './agentGoals.js';
 import { eventStorageKey, IAgentSessions, writeSessionFile } from './agentSessions.js';
 import { due, guard, ProjectEvent, Rule, Schedule, signals, timed, transitions, validate } from './eventRules.js';
+import { IOrchestrator, Orchestrator } from './orchestrator.js';
 import { IProjectSnapshot, IProjectState } from './projectState.js';
 
 interface Entry {
@@ -48,7 +49,8 @@ export class ProjectEvents extends Disposable {
 		@IStorageService private readonly storage: IStorageService,
 		@INotificationService private readonly notifications: INotificationService,
 		@IFileService private readonly files: IFileService,
-		@IWorkspaceTrustManagementService private readonly trust: IWorkspaceTrustManagementService
+		@IWorkspaceTrustManagementService private readonly trust: IWorkspaceTrustManagementService,
+		@IOrchestrator readonly orchestrator: Orchestrator
 	) {
 		super();
 		this._register(project.onDidChange(() => this.tick()));
@@ -126,6 +128,7 @@ export class ProjectEvents extends Disposable {
 			const saved = this.storage.getObject<Book>(this.key, StorageScope.PROFILE);
 			this.book = { rules: saved?.rules?.filter(r => !validate(r) && Number.isSafeInteger(r.count) && r.count >= 0).slice(0, 50) ?? [], log: saved?.log?.slice(0, 300) ?? [] };
 		}
+		const verification = this.orchestrator.check(s);
 		const last = this.log[0];
 		if (!s.state.connected) { this.idleSince.clear(); }
 		if (s.state.connected) {
@@ -147,7 +150,7 @@ export class ProjectEvents extends Disposable {
 				}
 			}
 		}
-		let deadline = Infinity;
+		let deadline = verification;
 		for (const r of this.rules) {
 			const outcome = due(r, s.at, opening);
 			if (outcome === 'run') { this.dispatch(r, { kind: r.when }, s.at); }
@@ -178,6 +181,7 @@ export class ProjectEvents extends Disposable {
 		}).trim();
 		const log = (result: string) => this.record({ at, event: e.kind, rule: r.name, target: name, result });
 		const instruct = r.action === 'instruct_agent';
+		const review = r.action === 'orchestrator_cycle';
 		const reason = r.count >= r.max ? 'Run limit reached'
 			: r.last !== undefined && at - r.last < r.cooldown * 60000 ? 'Cooldown'
 			: r.task && !this.target(r) ? 'Task has no owner'
@@ -189,7 +193,25 @@ export class ProjectEvents extends Disposable {
 			: r.when === 'agent.idle' && work?.remind ? 'Goal reminder enabled'
 			: guard(s, name, work, r.task);
 		if (reason) { return log('Skipped · ' + reason); }
-		if (r.logOnly) { return log('Log Only · ' + (instruct ? 'Would instruct' : 'Would notify')); }
+		if (r.logOnly) { return log('Log Only · ' + (review ? 'Would review' : instruct ? 'Would instruct' : 'Would notify')); }
+		if (review) {
+			const reason = this.orchestrator.blocked();
+			if (reason) { return log('Skipped · ' + reason); }
+			const book = this.book;
+			const current = () => this.book === book && this.rules.includes(r) && !this._store.isDisposed;
+			log('Review requested');
+			const charge = () => {
+				r.last = at;
+				r.count++;
+				this.commit();
+			};
+			this.orchestrator.review(r.name, { ...e, agent: name || e.agent, task: r.task ?? e.task }, message, agent => this.idleSince.get(agent)?.at, current, charge, r).then(result => {
+				if (this.book !== book || this._store.isDisposed) { return; }
+				this.record({ at: Date.now(), event: e.kind, rule: r.name, target: name, result });
+				this.commit();
+			});
+			return;
+		}
 		r.last = at;
 		if (!instruct) {
 			r.count++;

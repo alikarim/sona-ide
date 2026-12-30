@@ -4,6 +4,7 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IAgentGoals } from '../../browser/agentGoals.js';
+import type { Orchestrator } from '../../browser/orchestrator.js';
 import { ProjectEvents } from '../../browser/projectEvents.js';
 import { Rule } from '../../browser/eventRules.js';
 import * as assert from 'assert';
@@ -71,7 +72,7 @@ suite('Project monitoring', () => {
 		const events = store.add(new ProjectEvents(project, sessions, goals, store.add(new InMemoryStorageService()),
 			{ info, warn: sinon.spy() } as unknown as INotificationService,
 			{ stat: sinon.stub().resolves({}), writeFile: sinon.stub().resolves() } as unknown as IFileService,
-			{ isWorkspaceTrusted: () => true } as IWorkspaceTrustManagementService));
+			{ isWorkspaceTrusted: () => true } as IWorkspaceTrustManagementService, { check: () => Infinity } as unknown as Orchestrator));
 		await clock.tickAsync(0);
 		return { project, events, update, switchTo, changed, stopped, remind, info };
 	}

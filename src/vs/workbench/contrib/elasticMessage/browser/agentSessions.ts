@@ -100,10 +100,10 @@ export interface IAgentSessions {
 	setRemoved(names: readonly string[]): void;
 	ensureRecord(): Promise<void>;
 	setGoal(goal: string): Promise<void>;
-	savePlan(plan: IPlan, base: IPlan): Promise<void>;
+	savePlan(plan: IPlan, base: IPlan, current?: () => boolean): Promise<void>;
 	publishReminder(agent: string, work: IAgentWork, current: () => boolean, publish: () => Promise<void>): Promise<boolean>;
 	/** Of an agent that was started here. */
-	setWork(agent: string, work: IAgentWork, goal?: string, expected?: IAgentWork): Promise<void>;
+	setWork(agent: string, work: IAgentWork, goal?: string, expected?: IAgentWork, current?: () => boolean): Promise<void>;
 	/** The latest first. Of the open project, or of all if none is open. */
 	earlier(): Promise<readonly IEarlierSession[]>;
 	/** A second window on the same project, with a session of its own. */
@@ -272,14 +272,14 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		await this.change(() => ({}));
 	}
 
-	async savePlan(plan: IPlan, base: IPlan): Promise<void> {
+	async savePlan(plan: IPlan, base: IPlan, current?: () => boolean): Promise<void> {
 		checkPlan(plan);
 		if (!this._record && !this.folders().length) {
 			throw new Error('Open a project folder to save a plan.');
 		}
 		await this.change(before => {
 			// Check the editor's original snapshot after earlier writes have settled.
-			if ((before.plan ?? emptyPlan) !== base) {
+			if (current && !current() || (before.plan ?? emptyPlan) !== base) {
 				throw new Error('Plan changed. Reopen the current plan and reapply your edits.');
 			}
 			return { plan: before.plan && !equals(scope(before.plan), scope(plan)) ? resetReviews(plan) : plan };
@@ -354,12 +354,12 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		});
 	}
 
-	setWork(agent: string, work: IAgentWork, goal?: string, expected?: IAgentWork): Promise<void> {
+	setWork(agent: string, work: IAgentWork, goal?: string, expected?: IAgentWork, current?: () => boolean): Promise<void> {
 		return this.change(before => {
 			const known = before.agents.find(a => a.name === agent);
 			// Completion can race a reminder receipt for the same assignment.
 			// A changed objective or completion state still invalidates the update.
-			if (!known || expected && known.work !== expected && !equals(known.work, { ...expected, reminded: known.work?.reminded })) {
+			if (current && !current() || !known || expected && known.work !== expected && !equals(known.work, { ...expected, reminded: known.work?.reminded })) {
 				throw new Error('The assignment changed. Check the current objective.');
 			}
 			return {
@@ -434,6 +434,7 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		}
 		await this.fileService.del(joinPath(this.sessions, id), { recursive: true });
 		this.storageService.remove(eventStorageKey(id), StorageScope.PROFILE);
+		this.storageService.remove('sona.orchestrator.v1.' + id, StorageScope.PROFILE);
 	}
 }
 

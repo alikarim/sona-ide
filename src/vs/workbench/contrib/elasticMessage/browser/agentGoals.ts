@@ -34,7 +34,7 @@ export interface IAgentGoals {
 	/** The agent rests although its objective is open, and nothing that Sona knows of explains it. */
 	hasStopped(agent: string): boolean;
 	setSessionGoal(goal: string): Promise<void>;
-	set(agent: string, goal: string, work: IAgentWork): Promise<void>;
+	set(agent: string, goal: string, work: IAgentWork, current?: () => boolean): Promise<void>;
 	setReached(agent: string, reached: boolean): Promise<void>;
 	/** Wakes an agent that rests, with one short text. It costs a turn. */
 	remind(agent: string, feedback?: string, automatic?: () => boolean): Promise<void>;
@@ -137,7 +137,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 		this._onDidChange.fire();
 	}
 
-	async set(agent: string, goal: string, work: IAgentWork): Promise<void> {
+	async set(agent: string, goal: string, work: IAgentWork, current?: () => boolean): Promise<void> {
 		if (briefOf(goal, { ...work, reached: false }).length > LONGEST_BRIEF ||
 			(goal !== this.goal && this.sessions.record?.agents.some(a => a.name !== agent && briefOf(goal, a.work && { ...a.work, reached: false }).length > LONGEST_BRIEF))) {
 			throw new Error('The goal and instructions exceed the 12,000-character brief limit.');
@@ -146,7 +146,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 		const before = this.workOf(agent);
 		const same = before && before.objective === work.objective && before.doneWhen === work.doneWhen && (!work.planTask || work.planTask === before.planTask);
 		// What was reached, and that it was reminded, belongs to the objective before.
-		await this.sessions.setWork(agent, { ...work, planTask: work.planTask ?? (same ? before.planTask : undefined), reviewRound: work.reviewRound ?? (same ? before.reviewRound : undefined), reached: same && before.reached, reminded: same && !others && before.reminded }, goal);
+		await this.sessions.setWork(agent, { ...work, planTask: work.planTask ?? (same ? before.planTask : undefined), reviewRound: work.reviewRound ?? (same ? before.reviewRound : undefined), reached: same && before.reached, reminded: same && !others && before.reminded }, goal, undefined, current);
 		if (!same || others) {
 			this.rests.delete(agent);
 		}

@@ -27,7 +27,7 @@ export interface Rule {
 	task?: number;
 	next?: number;
 	minutes: number;
-	action: 'notify' | 'instruct_agent';
+	action: 'notify' | 'instruct_agent' | 'orchestrator_cycle';
 	text: string;
 	logOnly: boolean;
 	enabled: boolean;
@@ -44,12 +44,12 @@ export const timed = (kind: Trigger) => kind === 'once' || kind === 'interval';
 export function validate(r: Rule): string | undefined {
 	const within = (n: number, max: number) => Number.isSafeInteger(n) && n > 0 && n <= max;
 	if (!r || typeof r.id !== 'string' || !r.id || typeof r.name !== 'string' || !r.name.trim() || r.name.length > 80 || !Object.hasOwn(triggers, r.when)
-		|| typeof r.enabled !== 'boolean' || typeof r.logOnly !== 'boolean' || !['instruct_agent', 'notify'].includes(r.action)) { return 'Enter a name and choose a trigger and action.'; }
+		|| typeof r.enabled !== 'boolean' || typeof r.logOnly !== 'boolean' || !['instruct_agent', 'notify', 'orchestrator_cycle'].includes(r.action)) { return 'Enter a name and choose a trigger and action.'; }
 	if (r.agent !== undefined && (typeof r.agent !== 'string' || !r.agent || r.task !== undefined) || r.task !== undefined && !within(r.task, Number.MAX_SAFE_INTEGER)) { return 'Choose one target.'; }
 	if (timed(r.when) && (!within(r.next!, 8640000000000000) || !within(r.minutes, 525600))) { return 'Choose a date and a positive interval of up to one year.'; }
 	if (!within(r.cooldown, 525600) || !within(r.max, 100)) { return 'Use a positive cooldown and a run limit from 1 to 100.'; }
 	if (typeof r.text !== 'string' || !r.text.trim() || r.text.length > 3000) { return 'Enter up to 3,000 characters.'; }
-	if (r.action === 'instruct_agent' && (advisory(r.when) || (!r.agent && !r.task))) { return 'Choose an agent or task. Recovery events only allow notifications.'; }
+	if (r.action !== 'notify' && advisory(r.when) || r.action === 'instruct_agent' && !r.agent && !r.task) { return 'Choose an agent or task. Recovery events only allow notifications.'; }
 	return undefined;
 }
 
@@ -111,19 +111,25 @@ export function transitions(before: IProjectSnapshot, now: IProjectSnapshot): Pr
 	return out;
 }
 
-export function guard(s: IProjectSnapshot, name: string, work?: IAgentWork, task?: number): string | undefined {
+export function unavailable(s: IProjectSnapshot, name: string): string | undefined {
 	const agent = s.state.agents.find(a => a.name === name);
 	if (!s.state.connected || !agent?.pid || agent.state !== 'idle') { return 'Agent unavailable or busy'; }
 	if (s.warnings?.has(name)) { return 'Provider warning'; }
 	if (s.state.requests.some(r => r.from === name || r.to === name)) { return 'Open EM request'; }
+	const terminal = s.terminals?.get(name);
+	if (terminal && (terminal.exitedAt !== undefined || terminal.pid !== agent.pid || terminal.inputAt !== undefined && s.at - terminal.inputAt < 60000)) { return 'Recent input or terminal changed'; }
+	const obs = s.observations.get(name);
+	if (obs !== 'clear' && obs !== 'no-shell') { return 'Command running or process state unknown'; }
+	return undefined;
+}
+
+export function guard(s: IProjectSnapshot, name: string, work?: IAgentWork, task?: number): string | undefined {
+	const reason = unavailable(s, name);
+	if (reason) { return reason; }
 	if (!work?.objective || work.reached) { return 'No open objective'; }
 	if (task || work.planTask) {
 		const t = s.plan?.tasks.find(t => t.id === (task ?? work.planTask));
 		if (!t || t.owner !== name || t.done || !matchesTask(t, work, s.plan) || t.needs.some(id => !s.plan?.tasks.find(x => x.id === id)?.done)) { return 'Assignment changed or blocked'; }
 	}
-	const terminal = s.terminals?.get(name);
-	if (terminal && (terminal.exitedAt !== undefined || terminal.pid !== agent.pid || terminal.inputAt !== undefined && s.at - terminal.inputAt < 60000)) { return 'Recent input or terminal changed'; }
-	const obs = s.observations.get(name);
-	if (obs !== 'clear' && obs !== 'no-shell') { return 'Command running or process state unknown'; }
 	return undefined;
 }

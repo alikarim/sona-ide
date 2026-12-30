@@ -102,13 +102,26 @@ Each agent with its role, its objective, and one of its open tasks if it has any
 
 ### Events and schedules
 
-Open **Events → New Rule** in a project. Choose an event, a local date and time, or a repeating interval in minutes. Select an agent or a Plan task to follow its owner. Choose **Notify me** or **Instruct agent**. **Log Only** starts checked. Use **Run Now** to preview the decision in the event log before enabling live runs.
+Open **Events → New Rule** in a project. Choose an event, a local date and time, or a repeating interval in minutes. Select an agent or a Plan task to follow its owner. Choose **Notify me**, **Instruct agent** or **Review project**. **Log Only** starts checked. Use **Run Now** to preview the decision in the event log before enabling live runs.
 
 A message can include `{{agent}}`, `{{task}}`, `{{objective}}`, `{{event}}` and `{{idle_duration}}` (seconds observed in the current window). Missing values skip the action. For example, choose **Idle with an open objective** and notify yourself with `{{agent}} has been idle for {{idle_duration}} on {{objective}}`.
 
 Rules belong to the current session and run while it is open, even with Events closed. Continue Session skips missed times. Repeating schedules keep their original cadence. Run Now respects cooldowns and live run limits and leaves the next scheduled time in place. A notification or a successfully queued instruction uses one run. Failed attempts still start the cooldown. Editing or pausing preserves the count. Select **Reset run count on save** to clear it, or re-enable a spent one-time rule with a new time. Both keep the cooldown. Each session keeps up to 50 rules and the last 300 log entries. Rule text is stored locally in the Sona profile. The session's `events.jsonl` contains event metadata, rule names and outcomes. Keep secrets out of both.
 
 Instructions can cost a turn. Sona uses the assigned agent's brief and checks its objective, process activity, terminal input, EM requests and provider warnings before publishing. A queued instruction can expire before pickup. Uncertain work and offline deliveries allow notifications only. The optional Sona Reach identifier is advisory. Rules cannot relaunch agents, retry EM tasks or change the Plan.
+
+### Supervised Orchestrator
+
+1. Choose **Project Context → Orchestrator** or **Events → Orchestrator**. Reviews start paused. Select a local or explicitly configured API model from Models. Set the review prompt, session limits and reply deadline.
+2. Choose **Observe** for summaries only. **Ask & Investigate** can also propose a question, an owner for an unowned Plan task, or an objective for its existing owner. You approve each action separately.
+3. In **Events → New Rule**, choose a trigger such as **Idle with an open objective**, select **Review project** and enter the focus for the review. **Log Only** keeps the model asleep. Clear it to run real reviews. **Run Now** respects rule limits. Recurring reviews skip unchanged evidence after the first review in this window.
+4. Review the result in **Events**. Approving an assignment updates the brief without waking the agent. New owners and assignments are separate approvals. For an EM question, choose a second available agent as sender and review the fixed question. Answers are in Conversations. Only a matching reply verifies a question. Unverified questions surface at the deadline and suppress further questions for that target. Sona limits questions to two per target per session, at least ten minutes apart.
+
+The reviewer is a single tool-free model call. A bounded snapshot includes project instruction blocks, approved specs, sprint and Plan status, agent roles, objectives, provider warnings, process metadata, outstanding request states, verification deadlines and changes since the previous review. The model receives no terminal text or EM message bodies. A rule target filters the trigger. Reviews still include project-wide context. For API models this sends project data to the configured server. Use a local model for private reviews.
+
+Session limits cover Orchestrator calls only. Sona reserves the prompt byte count plus 768 tokens before sending, requests at most 512 output tokens, then accounts for reported total tokens and optional USD cost through its local OpenTelemetry meter. If the server omits cost, Sona estimates it at the configured maximum USD per million tokens. Use the highest applicable rate. These checks cannot enforce a provider's final invoice. Missing token totals, malformed responses and failed calls pause reviews. Unknown usage retains the reservation. Worker telemetry remains opt-in.
+
+Settings, budget counters and the last 100 review entries including summaries stay in the local profile. The session's `interventions.jsonl` excludes summaries, prompts and reply text. Pending proposals expire on reload. Missed deadlines do not trigger an automatic retry.
 
 ### Monitor: what is going on
 

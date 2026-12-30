@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const parts = await Promise.all((process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20').split(',').map(part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); })));
+	const parts = await Promise.all((process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21').split(',').map(part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); })));
 	process.exit(parts.every(code => code === 0) ? 0 : 1);
 }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), { chromium } = createRequire(join(root, 'package.json'))('playwright-core');
@@ -177,6 +177,100 @@ async function twoSessionsOfOneProject() {
 	await page.locator('.quick-input-list .monaco-list-row:has-text("Tester, Writer")').click(); await sleep(3000); page = await until('the window', () => windows()[0]); await until('both go on again', () => ['tester', 'writer'].every(n => agent(n, two)?.state === 'idle'), 60); await until('they are listed', async () => (await listed()).sort().join() === 'Tester,Writer'); ok('the other one continues from there', starts().length === count + 4);
 }
 // What an agent is there for: it is told at the start, when it changes, and once if it stops before. Takes 100 seconds, because that is how long it may rest.
+async function orchestrator() {
+	const calls = [];
+	const server = createServer(async (req, res) => {
+		let body = '';
+		for await (const chunk of req) { body += chunk; }
+		calls.push(JSON.parse(body));
+		const suggestion = calls.length < 3 ? { action: 'assign', task: 1, agent: 'architect', summary: 'Ready to specify the grammar.' } :
+			{ action: 'ask', agent: 'architect', topic: 'environment', summary: 'Check the environment.' };
+		res.writeHead(200, { 'Content-Type': 'application/json' });
+		res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(suggestion) } }], usage: { total_tokens: 123, cost_usd: 0.002 } }));
+	});
+	await new Promise(done => server.listen(0, '127.0.0.1', done));
+	try {
+		mkdirSync(join(home, 'inference'), { recursive: true });
+		writeFileSync(join(home, 'inference/settings.json'), JSON.stringify({ folder: '', context: 8192, cacheMiB: 0, slots: 1, idleMinutes: 5, budgetGiB: 1, temperature: 0, prompt: '',
+			endpoints: [{ model: 'scripted', url: 'http://127.0.0.1:' + server.address().port + '/v1', keyEnv: '' }] }));
+		await open();
+		await start('Architect');
+		await start('Reviewer');
+		const session = sessions()[0];
+		const read = () => JSON.parse(readFileSync(join(session, 'sona.json'), 'utf8'));
+		const assigned = () => read().agents.find(a => a.name === 'architect').work?.planTask;
+		await command('Agents: Plan');
+		const plan = page.locator('.sona-plan:visible');
+		const click = (root, name) => root.getByRole('button', { name, exact: true }).click({ timeout: 8000 });
+		await click(plan, '+ Add task');
+		await plan.getByLabel('Objective', { exact: true }).fill('Specify the grammar');
+		await plan.getByLabel('Reached when').fill('Empty input is covered');
+		await plan.getByLabel('Owner').selectOption('architect');
+		await click(plan, 'Save task');
+		await plan.locator('article[data-task="1"]').waitFor();
+		await command('Agents: Project Context');
+		await click(page.locator('.sona-project-context:visible'), 'Orchestrator');
+		const view = page.locator('.sona-events');
+		await view.getByLabel('Review mode', { exact: true }).waitFor({ timeout: 8000 });
+		ok('Project Context opens Orchestrator settings', true);
+		await click(view, 'Cancel');
+		const confirm = name => page.locator('.monaco-dialog-box .monaco-button:has-text("' + name + '")').click({ timeout: 8000 });
+		const configure = async mode => {
+			await click(view, 'Orchestrator');
+			await view.getByLabel('Review mode', { exact: true }).selectOption(mode);
+			await view.getByLabel('Review model').selectOption({ index: 1 }, { timeout: 8000 });
+			await view.getByLabel('API maximum USD per million tokens').fill('1');
+			await click(view, 'Save Orchestrator');
+			await confirm('Allow reviews');
+			await view.getByText(mode === 'ask' ? 'Orchestrator · Ask & Investigate' : 'Orchestrator · Observe', { exact: true }).waitFor({ timeout: 8000 });
+		};
+		const rule = async (name, dry) => {
+			await click(view, 'New Rule');
+			await view.getByLabel('Rule name').fill(name);
+			await view.getByLabel('When', { exact: true }).selectOption('interval');
+			await view.getByLabel('Action', { exact: true }).selectOption('orchestrator_cycle');
+			if (!dry) { await view.getByLabel(/Log Only/).uncheck(); }
+			await click(view, 'Save Rule');
+			const item = view.locator('.entry').filter({ has: view.page().getByText(name, { exact: true }) }).first();
+			await click(item, 'Run Now');
+		};
+		await configure('observe');
+		await rule('Dry', true);
+		await view.getByText('Log Only · Would review').waitFor();
+		ok('dry runs spend no tokens', !calls.length);
+		await rule('First', false);
+		await view.getByText('Ready to specify the grammar.', { exact: true }).waitFor({ timeout: 12000 });
+		ok('observe has no tools and cannot apply a proposal', !calls[0].tools && !assigned() && !await view.getByText('Review and approve').count());
+		ok('review receives plan and criteria', JSON.stringify(calls[0]).includes('Empty input is covered'));
+		await configure('ask');
+		await rule('Second', false);
+		await view.getByText('Proposed action · architect').waitFor({ timeout: 12000 });
+		ok('proposal leaves the assignment untouched', !assigned());
+		await picture('orchestrator-proposal');
+		await click(view, 'Review and approve');
+		await confirm('Apply');
+		await until('assignment', () => assigned() === 1);
+		ok('approval assigns the planned objective', readFileSync(join(session, 'briefs/architect'), 'utf8').includes('Specify the grammar'));
+		await rule('Third', false);
+		await view.getByLabel('Send question as').selectOption('reviewer', { timeout: 12000 });
+		ok('no question before approval', !status().requests.length);
+		await click(view, 'Review and approve');
+		await confirm('Send question');
+		await until('question', () => status().requests.length === 1);
+		const question = status().requests[0];
+		ok('question is bound to approved participants and topic', question.from === 'reviewer' && question.to === 'architect' && question.kind === 'ask');
+		await view.getByText(/Verify by/).waitFor({ timeout: 5000 });
+		hook('architect', 'tool');
+		await sleep(1500);
+		ok('activity alone does not verify a reply', !await view.getByText(/Verified · reply/).count());
+		tool('architect', 'answer', { id: question.id, outcome: 'reply', text: 'No blocker.' });
+		await view.getByText(/Verified · reply received/).waitFor({ timeout: 12000 });
+		ok('EM reply verified and usage accumulated', (await view.innerText()).includes('369 / 50,000 tokens'));
+		ok('delta includes assignment change', calls[2].messages[1].content.includes('changesSinceReview') && calls[2].messages[1].content.includes('Assigned'));
+		await picture('orchestrator-history');
+	} finally { server.closeAllConnections(); server.close(); }
+}
+
 async function eventRules() {
 	await open();
 	await command('Agents: Start Agent');
@@ -1141,6 +1235,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode) { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

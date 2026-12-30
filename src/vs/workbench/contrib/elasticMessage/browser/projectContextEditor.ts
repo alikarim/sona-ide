@@ -264,10 +264,12 @@ export class ProjectContextEditor extends EditorPane {
 		}
 		if (input.monitoring) {
 			button(header, 'Instruction Blocks', () => { input.monitoring = false; this.draw(input); });
+			button(header, 'Orchestrator', () => this.commands.executeCommand('elasticMessage.events', 'orchestrator'));
 			button(header, 'Open Monitor', () => this.commands.executeCommand('elasticMessage.monitor'));
 			renderMonitoring(this.page, this.controls, this.project, this.history);
 			return;
 		}
+		button(header, 'Orchestrator', () => this.commands.executeCommand('elasticMessage.events', 'orchestrator'));
 		button(header, 'Monitoring', () => { input.monitoring = true; this.draw(input); });
 		const picker = append(header, $<HTMLSelectElement>('select', { 'aria-label': 'Project folder' }));
 		for (const f of folders) { append(picker, $('option', { value: f.uri.toString(), title: f.uri.fsPath }, f.name)); }
