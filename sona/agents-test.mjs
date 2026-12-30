@@ -18,8 +18,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), { chromium 
 const dev = process.argv[2] === 'dev', app = dev ? join(root, '.build/electron/Sona.app') : resolve(process.argv[2]), pictures = process.argv[3], EM = process.env.EM ?? (dev ? join(root, 'bin/em') : join(app, 'Contents/Resources/app/bin/em'));
 const H = realpathSync(mkdtempSync('/tmp/sona-t')), shop = join(H, 'shop'), home = join(H, 'em'); for (const d of ['shop', 'bin', 'data/User']) { mkdirSync(join(H, d), { recursive: true }); }
 // Case 1 needs two 480px groups plus the sidebar, including after a reload.
-// Use a wider logical viewport on the hosted Mac's small display.
-const wide = process.env.GITHUB_ACTIONS === 'true' && process.env.PART === '1';
+// Cases 9 and 15 click Activity Bar buttons that overflow on short displays.
+const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '15'].includes(process.env.PART);
 writeFileSync(join(shop, 'README.md'), '# shop\n'); writeFileSync(join(H, 'data/User/settings.json'), JSON.stringify({ ...wide ? { 'window.zoomLevel': -3, 'window.newWindowDimensions': 'maximized' } : {}, 'files.simpleDialog.enable': process.env.PART === '15', 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom' }));
 // Stands in for Claude Code: notes how it was started, reports its conversation, then runs what the test writes into its file.
 writeFileSync(join(H, 'bin/claude'), `#!/bin/sh
