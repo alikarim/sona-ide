@@ -66,6 +66,17 @@ async function exercise(t, chat) {
 		}
 		assert.fail('Expected ' + text + ' in ' + agents.map(a => a.output).join('\n'));
 	}
+	// Output can be a streamed delta or an earlier turn's acknowledgement.
+	// After seeing the expected text, wait for both agents to finish saving.
+	async function settled() {
+		const deadline = Date.now() + 60000;
+		do {
+			const { agents } = status();
+			if (['alpha', 'beta'].every(name => agents.some(a => a.name === name && a.state === 'idle'))) { return; }
+			await wait(100);
+		} while (Date.now() < deadline);
+		assert.fail('Timed out waiting for alpha and beta to become idle');
+	}
 	const calls = [];
 	const server = createServer(async (req, res) => {
 		let raw = '';
@@ -149,6 +160,8 @@ async function exercise(t, chat) {
 	} else { alpha.child.stdin.write(command('send', 'Question')); }
 	await until(beta, 'What is the total?');
 	await until(alpha, 'Total is 21.');
+	await until(alpha, 'Acknowledged.');
+	await settled();
 	assert.equal(status().requests[0].state, 'answered');
 	if (chat) {
 		assert.ok(calls[0].messages.at(-1).content.includes('from="alpha"'));
@@ -157,25 +170,29 @@ async function exercise(t, chat) {
 		assert.equal(status().requests.length, 1);
 	}
 	assert.ok(calls.every(c => c.tools.some(tool => tool.function.name === 'answer')));
-	await until(alpha, 'Acknowledged.');
 	assert.ok(calls.length && calls.every(c => c.messages[0].content.includes('Revised objective') && !c.messages[0].content.includes('Old objective')));
 	await stop(alpha);
 	const resumed = await start('alpha', true);
 	resumed.child.stdin.write(command('send', 'Simulate limit'));
 	await until(resumed, 'Rate limited');
+	await settled();
 	resumed.child.stdin.write(command('send', 'History'));
 	await until(resumed, 'Earlier answer available.');
+	await settled();
 	assert.equal((await pool.catalog()).models[0].requests, calls.length);
-	for (let i = 0; i < 50 && !exports.some(e => e.body.includes('sona.request_error')); i++) { await wait(50); }
+	const completion = () => exports.some(e => e.url === '/v1/traces' && e.body.includes('sona.completion'));
+	const metrics = () => exports.some(e => e.url === '/v1/metrics' && e.body.includes(chat ? '"boolValue":true' : '"asInt":"23"'));
+	const failure = () => exports.find(e => e.body.includes('sona.request_error'));
+	for (let i = 0; i < 50 && !(failure() && completion() && metrics()); i++) { await wait(50); }
 	assert.ok(!resumed.output.includes('PRIVATE_PROVIDER_BODY') && exports.every(e => !e.body.includes('PRIVATE_PROVIDER_BODY')));
-	const error = exports.find(e => e.body.includes('sona.request_error'));
+	const error = failure();
 	assert.ok(error);
 	const span = JSON.parse(error.body).resourceSpans[0].scopeSpans[0].spans[0];
 	assert.deepEqual(span.attributes, [
 		{ key: 'status_code', value: { intValue: '429' } },
 		{ key: 'sona.reset_ms', value: { intValue: String(Number(BigInt(span.endTimeUnixNano) / 1000000n) + 90000) } }
 	]);
-	assert.ok(exports.some(e => e.url === '/v1/traces' && e.body.includes('sona.completion')));
-	assert.ok(exports.some(e => e.url === '/v1/metrics' && e.body.includes(chat ? '"boolValue":true' : '"asInt":"23"')));
+	assert.ok(completion(), 'missing completion span');
+	assert.ok(metrics(), 'missing token metric');
 	assert.ok(exports.every(e => e.auth === 'Bearer ' + 'a'.repeat(64) && !/Question|Total is 21|Earlier answer/.test(e.body)));
 }
