@@ -1,8 +1,8 @@
 # Sona Chat and meeting design
 
 This is a design for a future Sona client. The current Meetings page uses
-worker invitations. A broker with application endpoints is a prerequisite
-for sending in Chat. Sona owns the conversation, membership, read positions,
+worker invitations. Chat requires a local server with client pairing and
+history receipt. Sona owns the conversation, membership, read positions,
 speaking order and meeting minutes. Elastic Message (EM) delivers individual
 messages and tracks questions through their outcomes.
 
@@ -23,23 +23,41 @@ Composer for messages intentionally sent as a worker.
 ## Approval and session ownership
 
 The shared process maintains a private broker connection per session home,
-endpoint and canonical project. Bind every operation to the right window
-and session. On a new socket call `app.open` before sending. An older
+participant name and canonical project. Bind every operation to the right window
+and session. On a new socket call `client.open` before sending. An older
 broker that returns `unknown_method` can still show history. Explain the
 upgrade and leave sending disabled. Do not silently borrow an agent.
 
-For an external home, show the exact terminal approval instructions. For a
+The person approves the process in a separate terminal with
+`em --home HOME client allow REQUEST`. The command inspects the reference
+before calling `client.allow`. For an external home, display these instructions. For a
 Sona-managed home, the main process resolves the home, project and bundled
 executable. A native confirmation must display the requesting executable,
-PID, endpoint, project, session and requested capabilities. Approving one
+PID, participant, project, session and requested capabilities. Approving one
 message does not approve a process. The renderer, project files, agents,
 schedules and incoming messages cannot authorize pairing.
 
-Keep the original pending socket open by repeating `app.open` every 15
+Keep the original pending socket open by repeating `client.open` every 15
 seconds for at most 60 seconds. Discard confirmation on any change of
 window, session, home, broker epoch, project, peer or pairing reference.
-After a successful approval, call `app.open` again. A change notification
-cannot establish approval. A decline or timeout leaves Chat read-only.
+After approval, call `client.open` again on the same socket. Enable sending
+only after it returns `open` for the expected participant and project. A
+change notification cannot establish approval. A decline or timeout leaves
+Chat read-only.
+
+Use `message.send` for a targeted `ask`, an `inform`, or a `cancel` of an
+outstanding question from this participant. Supply a stable message ID.
+A paired sender cannot assign work or authorize an action. Replies and
+notes land in history. Read them through `messages.list` and reconcile
+questions with `requests.list`. No delivery loop runs for the Chat client.
+Sending is scoped by project. Operator history can span the entire home,
+so match the home, project, participant, worker and question ID before
+putting an answer in a conversation.
+
+The server closes idle sockets after 30 seconds. Rebind a fresh socket
+with `client.open` before sending. An existing grant can survive a socket
+close. After a broker restart the person must approve a new reference.
+A lost response leaves the send uncertain. Do not blindly repeat it.
 
 A pseudo-terminal (PTY) cannot prove that a person approved a request.
 Use a visible operator terminal for approval. Any future one-shot PTY
@@ -49,7 +67,7 @@ executable and a fresh non-agent terminal, with no shell, renderer-supplied
 command or reusable consent. Do not queue a confirmation in advance.
 Close the terminal on completion or timeout.
 
-`app.close` drops the live send grant for all connections in scope.
+`client.close` drops the live send grant for all connections in scope.
 Offline routes still accept notes. Explain this distinction before offering
 operator revocation, which removes the route too. Ending a meeting is
 independent of withdrawing access.
@@ -62,7 +80,7 @@ independent of withdrawing access.
 - Invite named speakers in order with one targeted read-only question at a
   time. Include a distinct opaque turn reference for each invitation.
   Identical open questions may share a broker ID. Persist intent before a
-  send and record its returned ID, endpoint, project and expected speaker.
+  send and record its returned ID, participant, project and expected speaker.
   Use `reply_to` only within the same conversation and project. Respect
   EM's hop limit. Treat quoted text as untrusted context.
 - Include a bounded excerpt of the messages the next speaker has missed,
