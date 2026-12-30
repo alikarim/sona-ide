@@ -35,10 +35,33 @@ suite('Project monitoring', () => {
 			override readonly onDidChange = change.event;
 			override get state() { return { connected: true, agents: live, requests: [] }; }
 		};
-		const service = new class extends mock<IElasticMessageService>() { override readonly getCommands = async (session: string) => ({ samples: await scan(session), rows: [...rows] }); };
+		const telemetry = sinon.stub().resolves({ rows: [], listening: false });
+		const stop = sinon.stub().resolves();
+		const service = new class extends mock<IElasticMessageService>() {
+			override readonly getCommands = async (session: string) => ({ samples: await scan(session), rows: [...rows] });
+			override readonly getTelemetry = telemetry;
+			override readonly stopTelemetry = stop;
+		};
 		const project = store.add(new ProjectState(model, sessions, service, store.add(new InMemoryStorageService())));
-		return { project, update: (agents: IEmAgent[]) => { live = agents; change.fire(); }, switchTo: (next: string) => { id = next; switchSession.fire(); } };
+		return { project, telemetry, stop, update: (agents: IEmAgent[]) => { live = agents; change.fire(); }, switchTo: (next: string) => { id = next; switchSession.fire(); } };
 	}
+
+	test('telemetry shares the existing scheduler, coalesces bursts and stops when disabled', async () => {
+		const { project, telemetry, stop } = setupProject(sinon.stub().resolves(results));
+		await clock.tickAsync(10);
+		assert.strictEqual(telemetry.callCount, 0);
+		project.configure({ ...defaults, telemetry: true });
+		await clock.tickAsync(10);
+		for (let i = 0; i < 100; i++) { project.refresh(); }
+		assert.strictEqual(telemetry.callCount, 1);
+		await clock.tickAsync(15000);
+		assert.strictEqual(telemetry.callCount, 2);
+		project.configure(defaults);
+		assert.ok(stop.calledOnceWithExactly('aaaa'));
+		await clock.tickAsync(30000);
+		assert.strictEqual(telemetry.callCount, 2);
+		assert.strictEqual(project.snapshot.telemetry, undefined);
+	});
 
 	test('samples across monitor visibility, speeds up for idle objectives and stops when dormant', async () => {
 		const scan = sinon.stub().resolves(results);

@@ -3,6 +3,7 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+import type { ITelemetryLaunch, ITelemetrySnapshot } from './telemetry.js';
 import type { IModelCatalog, IModelSettings } from './inference.js';
 import { Event } from '../../../base/common/event.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
@@ -158,6 +159,9 @@ export interface IElasticMessageService {
 	getInferenceCatalog(): Promise<IModelCatalog>;
 	saveInferenceSettings(settings: IModelSettings): Promise<void>;
 	setInferenceLoaded(id: string, loaded: boolean): Promise<void>;
+	prepareTelemetry(session: string, agent: string, host: string, limit: number): Promise<ITelemetryLaunch>;
+	getTelemetry(session: string, limit: number): Promise<ITelemetrySnapshot>;
+	stopTelemetry(session: string, launch?: string): Promise<void>;
 	prepareComposer(session: string, name: string): Promise<string>;
 	sendDraft(session: string, from: string, pid: number, draft: IEmDraft): Promise<string>;
 	launchInference(id: string, server: boolean): Promise<string[]>;

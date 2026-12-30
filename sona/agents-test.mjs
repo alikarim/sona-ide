@@ -10,7 +10,7 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const parts = await Promise.all((process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18').split(',').map(part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); })));
+	const parts = await Promise.all((process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19').split(',').map(part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); })));
 	process.exit(parts.every(code => code === 0) ? 0 : 1);
 }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), { chromium } = createRequire(join(root, 'package.json'))('playwright-core');
@@ -660,6 +660,46 @@ async function fullPages() {
 	ok('resize restores two terminals without a leftover page', await page.locator('.part.editor .elastic-message-page:visible').count() === 0);
 }
 
+async function localTelemetry() {
+	await open();
+	const settings = async () => {
+		await command('Agents: Project Context');
+		const context = page.locator('.sona-project-context:visible');
+		await context.waitFor();
+		if (!await context.getByLabel('Enable OpenTelemetry').isVisible()) { await context.getByText('Monitoring', { exact: true }).click(); }
+		return context;
+	};
+	const context = await settings();
+	const enabled = context.getByLabel('Enable OpenTelemetry');
+	ok('telemetry is opt-in', !await enabled.isChecked());
+	await enabled.check();
+	const limit = context.getByLabel('Telemetry history limit');
+	const save = context.getByText('Save Monitoring', { exact: true });
+	await limit.fill('501');
+	ok('retention is bounded', await save.getAttribute('aria-disabled') === 'true');
+	await limit.fill('25');
+	await save.click();
+	await start('Builder');
+	await until('builder idle', () => agent('builder')?.state === 'idle');
+	const sample = { resourceMetrics: [{ scopeMetrics: [{ metrics: [
+		{ name: 'claude_code.token.usage', sum: { aggregationTemporality: 1, dataPoints: [{ timeUnixNano: '100', asInt: '27', attributes: [{ key: 'type', value: { stringValue: 'input' } }] }] } }
+	] }] }] };
+	writeFileSync(join(H, 'sample.json'), JSON.stringify(sample));
+	act('builder', `echo "Authorization: ${'$'}{OTEL_EXPORTER_OTLP_HEADERS#Authorization=}" | /usr/bin/curl -fsS -H @- -H 'Content-Type: application/json' --data-binary @${H}/sample.json "$OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"`);
+	await command('Agents: Monitor');
+	const row = page.locator('.sona-live .telemetry tbody tr').first();
+	await until('usage from launch env', async () => (await row.innerText()).includes('27'));
+	ok('partial data and missing cost stay visible', /Partial.*metrics.*27.*Unavailable/s.test(await row.innerText()));
+	ok('summary saved', readFileSync(join(sessions().at(-1), 'telemetry.jsonl'), 'utf8').includes('"tokens":27'));
+	await picture('27-telemetry');
+	await settings();
+	await enabled.uncheck();
+	await save.click();
+	await context.getByText('Receiver off', { exact: true }).waitFor();
+	ok('receiver stops on disable', true);
+	quit(); await ended();
+}
+
 async function backgroundMonitoring() {
 	await open();
 	await command('Agents: Project Context');
@@ -970,6 +1010,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode) { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

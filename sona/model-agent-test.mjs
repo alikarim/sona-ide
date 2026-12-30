@@ -39,6 +39,17 @@ for (const chat of [false, true]) {
 }
 
 async function exercise(t, chat) {
+	const exports = [];
+	const receiver = createServer(async (req, res) => {
+		let body = '';
+		for await (const chunk of req) { body += chunk; }
+		exports.push({ url: req.url, auth: req.headers.authorization, body });
+		res.end('{}');
+	});
+	receiver.listen(0, '127.0.0.1');
+	await once(receiver, 'listening');
+	t.after(() => receiver.close());
+	const endpoint = 'http://127.0.0.1:' + receiver.address().port;
 	if (chat) {
 		await access(join(dirname(em), 'model-stream.mjs')).catch(() => assert.fail('Missing model-stream.mjs beside em. Run node sona/chat/build.mjs for the development binary.'));
 	}
@@ -74,7 +85,7 @@ async function exercise(t, chat) {
 		} else if (last.content === 'History') {
 			message.content = messages.some(m => m.content?.includes('Total is 21.')) ? 'Earlier answer available.' : 'Lost history.';
 		}
-		if (!stream) { res.end(JSON.stringify({ choices: [{ message }] })); return; }
+		if (!stream) { res.end(JSON.stringify({ usage: { total_tokens: 23 }, choices: [{ message }] })); return; }
 		if (message.tool_calls) { message.tool_calls[0].index = 0; }
 		res.writeHead(200, { 'Content-Type': 'text/event-stream' });
 		const send = (delta, finish_reason) => res.write('data: ' + JSON.stringify({
@@ -111,7 +122,7 @@ async function exercise(t, chat) {
 	async function start(name, resume = false) {
 		const config = await pool.launch(model.id, true);
 		const child = spawn('/usr/bin/python3', ['-c', pty, em, '--home', home, 'run', 'server', '--name', name,
-			'--brief', join(root, 'brief'), '--resume-or-new', '--', ...config], { cwd: join(root, 'project'), env: { SONA_CHAT: chat ? '1' : '0', HOME: root, PATH: join(root, 'bin') + ':/usr/bin:/bin' } });
+			'--brief', join(root, 'brief'), '--resume-or-new', '--', ...config], { cwd: join(root, 'project'), env: { SONA_OTLP_ENDPOINT: endpoint, SONA_OTLP_TOKEN: 'a'.repeat(64), SONA_CHAT: chat ? '1' : '0', HOME: root, PATH: join(root, 'bin') + ':/usr/bin:/bin' } });
 		const agent = { child, output: '' };
 		agents.push(agent);
 		for (const stream of [child.stdout, child.stderr]) { stream.on('data', chunk => agent.output += chunk); }
@@ -148,4 +159,7 @@ async function exercise(t, chat) {
 	resumed.child.stdin.write(command('send', 'History'));
 	await until(resumed, 'Earlier answer available.');
 	assert.equal((await pool.catalog()).models[0].requests, calls.length);
+	assert.ok(exports.some(e => e.url === '/v1/traces' && e.body.includes('sona.completion')));
+	assert.ok(exports.some(e => e.url === '/v1/metrics' && e.body.includes(chat ? '"boolValue":true' : '"asInt":"23"')));
+	assert.ok(exports.every(e => e.auth === 'Bearer ' + 'a'.repeat(64) && !/Question|Total is 21|Earlier answer/.test(e.body)));
 }

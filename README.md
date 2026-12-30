@@ -112,6 +112,16 @@ A process that detaches between samples may be missed. A shared process group su
 
 ![Monitor shows eight hours of activity. Reviewer is waiting for input while Architect waits for Reviewer.](sona/pictures/monitor.png)
 
+### OpenTelemetry
+
+**Project Context → Monitoring → Enable for newly started agents** turns on a loopback OTLP/HTTP JSON receiver. It is off by default. Save the setting before starting agents. Turning it off revokes collection for the current session. Restart running agents to remove exporter settings from their environment.
+
+**Monitor → Usage & Cost** shows per-launch totals and the latest completed request duration. Claude Code can report token usage and USD cost. Codex reports tokens. Local models have no API charge. Server costs and missing signals are unavailable. For model agents, ≈ includes an estimate from text length when the server omits usage. Partial exports can undercount. Provider settings and versions can affect what arrives. Sona does not infer subagent lifetimes or active work from completed spans.
+
+Sona passes each supported launch its own credential in the environment. Processes running under the same user or inside an agent may access it. The receiver accepts only loopback requests, drops raw payloads and retains selected numerical measurements, timestamps, agent names and signal types. It does not forward data. The provider itself can still contact its own services. The unencrypted session file `telemetry.jsonl` is limited to 10–500 summaries (100 by default), 512 KiB and 14 days on write. Monitoring does not change broker obligations, plan assignments or reminders.
+
+To check compatibility on macOS after `pnpm run transpile-client`, run `node --test sona/telemetry-probe.mjs` with the Claude Code and Codex CLIs installed. It uses disposable homes and scripted model endpoints with outbound IP connections restricted to a local fixture. It checks for prompt and response markers on all three export routes and verifies totals against the receiver. This covers CLI probes, not a live account or the interactive Codex app-server session.
+
 ### Goals and roles: what each agent is there for
 
 You can set a goal for the session, and for each agent a role, one objective, and how to tell that it is reached. The agent is told its own part at the start, and a change when it works next. Antigravity can lose a change when it shortens its conversation. Use **Roles** in the Activity Bar to customize the 15 standard roles or create your own. **Edit Roles** beside the role picker opens the selected template.

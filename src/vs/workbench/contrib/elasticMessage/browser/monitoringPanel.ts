@@ -12,8 +12,8 @@ export function renderMonitoring(page: HTMLElement, store: DisposableStore, proj
 	const form = append(body, $('section'));
 	append(form, $('h3', undefined, 'Monitoring intervals'));
 	append(form, $('p.detail', undefined, 'These settings apply to this workspace. Monitoring runs while the window is open and uses no model calls.'));
-	const fields = new Map<keyof IMonitoringSettings, HTMLInputElement>();
-	const field = (key: keyof IMonitoringSettings, name: string, min: number, max: number, hint: string) => {
+	const fields = new Map<Exclude<keyof IMonitoringSettings, 'telemetry' | 'retention'>, HTMLInputElement>();
+	const field = (key: Exclude<keyof IMonitoringSettings, 'telemetry' | 'retention'>, name: string, min: number, max: number, hint: string) => {
 		const label = append(form, $('label.interval'));
 		append(label, $('strong', undefined, name));
 		const input = append(label, $<HTMLInputElement>('input', { type: 'number', min, max, step: 1, 'aria-label': name + ' in seconds' }));
@@ -26,6 +26,19 @@ export function renderMonitoring(page: HTMLElement, store: DisposableStore, proj
 	field('background', 'Background sampling', 3, 120, 'For other live terminal agents. Must be at least the active interval.');
 	field('idle', 'Idle warning', 30, 3600, 'Flag unexplained inactivity. Only objectives with reminders enabled can wake an agent.');
 	field('long', 'Long command', 60, 86400, 'Ask for a progress check instead of assuming a long command has stalled.');
+	append(form, $('h3', undefined, 'OpenTelemetry'));
+	const option = append(form, $('label'));
+	const enabled = append(option, $<HTMLInputElement>('input', { type: 'checkbox', 'aria-label': 'Enable OpenTelemetry' }));
+	enabled.checked = project.settings.telemetry;
+	append(option, $('span', undefined, ' Enable for newly started agents'));
+	append(form, $('p.detail', undefined, 'Collect local usage and timing summaries from Claude Code, Codex and model agents. No prompts, tool arguments or responses are saved. Disable to stop collection. Restart agents to change their exporters.'));
+	const historyLabel = append(form, $('label.interval'));
+	append(historyLabel, $('strong', undefined, 'History limit'));
+	const retention = append(historyLabel, $<HTMLInputElement>('input', { type: 'number', min: 10, max: 500, step: 1, 'aria-label': 'Telemetry history limit' }));
+	retention.value = String(project.settings.retention);
+	append(historyLabel, $('span', undefined, 'rows'));
+	append(historyLabel, $('span.detail', undefined, 'Keep 10–500 summaries per session. Entries older than 14 days are pruned on write.'));
+	const receiver = append(form, $('p.detail.telemetry-status'));
 	const actions = append(form, $('.role-toolbar'));
 	const save = store.add(new Button(actions, defaultButtonStyles));
 	save.label = 'Save Monitoring';
@@ -33,15 +46,17 @@ export function renderMonitoring(page: HTMLElement, store: DisposableStore, proj
 	reset.label = 'Restore Defaults';
 	const notice = append(form, $('p.detail', { role: 'status' }));
 	const validate = () => {
-		const seconds = (key: keyof IMonitoringSettings) => fields.get(key)!.valueAsNumber;
-		const value = { active: seconds('active'), background: seconds('background'), idle: seconds('idle'), long: seconds('long') };
+		const seconds = (key: Exclude<keyof IMonitoringSettings, 'telemetry' | 'retention'>) => fields.get(key)!.valueAsNumber;
+		const value = { telemetry: enabled.checked, retention: retention.valueAsNumber, active: seconds('active'), background: seconds('background'), idle: seconds('idle'), long: seconds('long') };
 		const invalid = [...fields.values()].find(input => !input.value || !input.validity.valid);
 		save.enabled = validSettings(value);
-		notice.textContent = invalid ? 'Enter a whole number from ' + invalid.min + ' to ' + invalid.max + ' for ' + invalid.getAttribute('aria-label') + '.' : !save.enabled ? 'Background sampling must be at least the active interval.' : '';
+		notice.textContent = !retention.value || !retention.validity.valid ? 'Enter a history limit of 10 to 500 rows.' : invalid ? 'Enter a whole number from ' + invalid.min + ' to ' + invalid.max + ' for ' + invalid.getAttribute('aria-label') + '.' : !save.enabled ? 'Background sampling must be at least the active interval.' : '';
 		return value;
 	};
-	for (const input of fields.values()) { store.add(addDisposableListener(input, 'input', validate)); }
+	for (const input of [...fields.values(), retention, enabled]) { store.add(addDisposableListener(input, 'input', validate)); }
 	store.add(reset.onDidClick(() => {
+		enabled.checked = false;
+		retention.value = String(defaults.retention);
 		for (const [key, input] of fields) { input.value = String(defaults[key]); }
 		validate();
 		notice.textContent = 'Save to apply the default intervals.';
@@ -59,7 +74,9 @@ export function renderMonitoring(page: HTMLElement, store: DisposableStore, proj
 	const summary = append(panel, $('p.detail'));
 	const agents = append(panel, $('.observations'));
 	const refresh = () => {
-		const { state, observations, sampledAt } = project.snapshot;
+		const { state, observations, sampledAt, telemetry } = project.snapshot;
+		receiver.textContent = !project.settings.telemetry ? 'Receiver off' : !telemetry ? 'Receiver status unavailable' : telemetry.storageError ? 'History unavailable · check session file permissions' :
+			!telemetry.listening ? 'Enabled · waiting for a new agent' : 'Listening on loopback · ' + telemetry.rows.filter(r => r.observedAt).length + ' of ' + telemetry.rows.length + ' agents reporting' + (telemetry.rows.some(r => r.partial) ? ' · Partial signals' : '');
 		summary.textContent = !state.connected ? 'Broker disconnected. Monitoring paused.' : !observations.size ? 'No running agents.' :
 			sampledAt !== undefined ? 'Processes sampled at ' + new Date(sampledAt).toLocaleTimeString() : 'No current process sample.';
 		clearNode(agents);

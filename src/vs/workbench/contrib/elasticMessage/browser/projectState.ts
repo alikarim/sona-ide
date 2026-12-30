@@ -3,6 +3,7 @@ import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IElasticMessageService, IEmAgent, IEmCommand, IEmState, IProcessReport, IProcessSample } from '../../../../platform/elasticMessage/common/elasticMessage.js';
+import type { ISubagentRow, ITelemetrySnapshot } from '../../../../platform/elasticMessage/common/telemetry.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IAgentSessions } from './agentSessions.js';
@@ -12,14 +13,17 @@ import { TerminalActivity, TerminalMonitor } from './terminalMonitor.js';
 
 export const IProjectState = createDecorator<IProjectState>('sonaProjectState');
 export interface IMonitoringSettings {
+	readonly telemetry: boolean;
+	readonly retention: number;
 	readonly active: number;
 	readonly background: number;
 	readonly idle: number;
 	readonly long: number;
 }
-export const defaults: IMonitoringSettings = { active: 5, background: 15, idle: 90, long: 900 };
+export const defaults: IMonitoringSettings = { telemetry: false, retention: 100, active: 5, background: 15, idle: 90, long: 900 };
 export function validSettings(s: IMonitoringSettings): boolean {
-	return !!s && [s.active, s.background, s.idle, s.long].every(Number.isInteger)
+	return !!s && typeof s.telemetry === 'boolean' && Number.isInteger(s.retention) && s.retention >= 10 && s.retention <= 500
+		&& [s.active, s.background, s.idle, s.long].every(Number.isInteger)
 		&& s.active >= 3 && s.active <= 30 && s.background >= s.active && s.background <= 120
 		&& s.idle >= 30 && s.idle <= 3600 && s.long >= 60 && s.long <= 86400;
 }
@@ -33,6 +37,8 @@ export interface IProjectSnapshot {
 	readonly sampledAt?: number;
 	readonly terminals?: ReadonlyMap<string, TerminalActivity>;
 	readonly inventory?: IProcessReport;
+	readonly telemetry?: ITelemetrySnapshot;
+	readonly subagents?: readonly ISubagentRow[];
 	readonly commands: ReadonlyMap<string, readonly IEmCommand[]>;
 	readonly observations: ReadonlyMap<string, Observation>;
 }
@@ -68,6 +74,9 @@ export class ProjectState extends Disposable implements IProjectState {
 	readonly terminals = this._register(new TerminalMonitor(() => this.refresh()));
 	private report?: IProcessReport;
 	private follow = false;
+	private telemetry?: ITelemetrySnapshot;
+	private reading = false;
+	private lastRead = -Infinity;
 	private generation = 0;
 	private roots = '';
 	private viewers = 0;
@@ -87,7 +96,7 @@ export class ProjectState extends Disposable implements IProjectState {
 		@IStorageService private readonly storage: IStorageService,
 	) {
 		super();
-		const saved = storage.getObject<IMonitoringSettings>(KEY, StorageScope.WORKSPACE, defaults);
+		const saved = { ...defaults, ...storage.getObject<IMonitoringSettings>(KEY, StorageScope.WORKSPACE, defaults) };
 		this.config = validSettings(saved) ? saved : defaults;
 		this._register(model.onDidChange(() => this.refresh()));
 		this._register(sessions.onDidChange(() => { this.invalidate(); this.refresh(); }));
@@ -97,6 +106,9 @@ export class ProjectState extends Disposable implements IProjectState {
 
 	configure(settings: IMonitoringSettings) {
 		if (!validSettings(settings)) { throw new Error('Invalid monitoring intervals.'); }
+		if (this.config.telemetry && !settings.telemetry) { this.service.stopTelemetry(this.sessions.id).catch(() => {}); }
+		this.lastRead = -Infinity;
+		this.telemetry = undefined;
 		this.config = { ...settings };
 		this.storage.store(KEY, this.config, StorageScope.WORKSPACE, StorageTarget.MACHINE);
 		this.refresh();
@@ -122,6 +134,8 @@ export class ProjectState extends Disposable implements IProjectState {
 		const session = this.sessions.id;
 		if (this.current && this.current.session !== session) {
 			this.terminals.clear();
+			this.telemetry = undefined;
+			this.lastRead = -Infinity;
 			this.follow = false;
 		}
 		const at = Date.now();
@@ -150,7 +164,10 @@ export class ProjectState extends Disposable implements IProjectState {
 			observations.set(agent.name, observed(agent, sample, this.config.long));
 			if (sample && agent.pid === sample.pid) { commands.set(agent.name, sample.commands); }
 		}
-		this.current = { terminals: this.terminals.snapshot(), inventory: fresh ? this.report : undefined, session, state, plan: record?.plan, at, commands, observations, sampledAt: fresh ? this.sampledAt : undefined };
+		if (this.config.telemetry && state.connected && !this.reading && (at < this.lastRead || at - this.lastRead >= 1000)) {
+			this.readTelemetry(session, this.config);
+		}
+		this.current = { telemetry: this.telemetry, subagents: [], terminals: this.terminals.snapshot(), inventory: fresh ? this.report : undefined, session, state, plan: record?.plan, at, commands, observations, sampledAt: fresh ? this.sampledAt : undefined };
 		this.timer.cancel();
 		if (tracking || (state.connected && (live.length || state.requests.length))) {
 			// A disconnected broker should recover through its own subscription.
@@ -160,6 +177,20 @@ export class ProjectState extends Disposable implements IProjectState {
 			this.timer.schedule(Math.max(1, Math.min(boundary, deadline - at)));
 		}
 		this.changed.fire();
+	}
+
+	private async readTelemetry(session: string, config: IMonitoringSettings) {
+		this.reading = true;
+		let result: ITelemetrySnapshot | undefined;
+		try { result = await this.service.getTelemetry(session, config.retention); }
+		catch { /* Missing data is not zero usage. */ }
+		this.reading = false;
+		if (this._store.isDisposed) { return; }
+		if (config === this.config && session === this.sessions.id) {
+			this.lastRead = Date.now();
+			this.telemetry = result;
+		}
+		this.refresh();
 	}
 
 	private async scan(session: string, generation: number, at: number) {

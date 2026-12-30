@@ -88,7 +88,7 @@ export class MonitorEditor extends LivePage {
 	protected getContent(now: number): IPageContent {
 		const { agents, requests } = this.project.snapshot.state;
 		return {
-			key: [[...this.project.snapshot.terminals ?? []], agents, requests, agents.map(({ name }) => [this.goals.workOf(name), this.goals.hasStopped(name)]), this.range, this.project.snapshot.sampledAt, [...this.project.snapshot.observations], this.activity.spans.length, Math.floor(now / 15_000)],
+			key: [this.project.settings.telemetry, this.project.snapshot.telemetry, [...this.project.snapshot.terminals ?? []], agents, requests, agents.map(({ name }) => [this.goals.workOf(name), this.goals.hasStopped(name)]), this.range, this.project.snapshot.sampledAt, [...this.project.snapshot.observations], this.activity.spans.length, Math.floor(now / 15_000)],
 			draw: () => this.render(now),
 		};
 	}
@@ -120,6 +120,7 @@ export class MonitorEditor extends LivePage {
 			...(leftovers ? [$('p.detail', undefined, 'Leftover processes · ' + leftovers + ' still running after their agent exited. Check Processes below.')] : []),
 			this.section(localize('monitor.attention', "Worth a Look"), attention.length ? this.list(attention) : leftovers ? $('p.detail', undefined, 'Review surviving processes before starting another agent.') : $('p.well', undefined, $(ThemeIcon.asCSSSelector(Codicon.pass)), localize('monitor.well', "Nothing stands out. No agent waits for you, and no request is stuck."))),
 			this.section(localize('monitor.commands', "Commands Running Now"), this.running(agents.map(({ name }) => name))),
+			...this.usage(),
 			...this.processOverview(now),
 			this.section(localize('monitor.time', "Agents Over Time"), this.legend(), $('.strips', undefined, this.axis(from, now), ...rows.map(({ agent, segments }) => this.row(agent.name, agent.host, agent.state, segments, from, now)))),
 			$('p.detail', undefined, localize('monitor.what', "Recorded while this window is open; the rest stays empty. Sona sees whether an agent works, not whether its work is good.")),
@@ -178,6 +179,27 @@ export class MonitorEditor extends LivePage {
 			$('tbody', undefined, ...all.map(({ agent, program, seconds, cpu, memory }) => $('tr', undefined,
 				$('th', { scope: 'row' }, displayName(agent)),
 				...[program, durationLabel(seconds * 1000), localize('percent', "{0} %", Math.round(cpu)), memoryLabel(memory)].map((text, i) => $(`td${cell(i + 1)}`, undefined, text)))))));
+	}
+
+	private usage(): HTMLElement[] {
+		if (!this.project.settings.telemetry) { return []; }
+		const { state, telemetry } = this.project.snapshot;
+		const head = ['Agent', 'Signals', 'Tokens', 'Cost', 'Last request', 'Received'];
+		const rows = state.agents.map(({ name, host }) => {
+			const row = telemetry?.rows.find(r => r.agent === name && r.host === host);
+			const missing = 'Unavailable';
+			const signals = row?.observedAt ? (row.partial || row.tokens === undefined || row.signals.length < (host === 'model' || host === 'server' ? 2 : 3) ? 'Partial · ' : '') + row.signals.join(', ') :
+				host === 'agy' || host === 'pi' ? 'Unverified' : row?.partial ? 'Partial' : row ? 'Waiting for data' : !telemetry ? 'Unavailable' : 'Not configured';
+			const tokens = row?.tokens === undefined ? missing : (row.estimated ? '≈' : '') + row.tokens.toLocaleString();
+			const cost = row?.cost !== undefined ? '$' + row.cost.toFixed(6) : host === 'model' && row?.observedAt ? 'Local · $0 API' : missing;
+			const latency = row?.latency === undefined ? missing : row.latency.toLocaleString() + ' ms';
+			return $('tr', undefined, $('th', { scope: 'row' }, displayName(name)),
+				...[signals, tokens, cost, latency, row?.observedAt ? new Date(row.observedAt).toLocaleTimeString() : '–'].map(text => $('td', undefined, text)));
+		});
+		const info = 'Totals for each current launch. ≈ indicates estimated tokens. Cost is provider-reported in USD. Only completed request spans are timed.';
+		return [this.section('Usage & Cost', $('p.detail', undefined, info + (telemetry?.storageError ? ' History could not be saved.' : '')),
+			$('.wide', undefined, $('table.telemetry', undefined, $('thead', undefined, $('tr', undefined, ...head.map(label => $('th', { scope: 'col' }, label)))),
+				$('tbody', undefined, ...rows))))];
 	}
 
 	private processOverview(now: number): HTMLElement[] {

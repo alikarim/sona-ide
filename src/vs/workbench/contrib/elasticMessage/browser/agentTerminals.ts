@@ -3,6 +3,7 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+import { telemetryLaunch } from '../../../../platform/elasticMessage/common/telemetry.js';
 import { IProjectState } from './projectState.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -231,21 +232,28 @@ async function openTerminal(project: IProjectState, agent: IKnownAgent, sessions
 		return null;
 	});
 	if (session !== sessions.id) { throw new Error('Session changed while starting the agent.'); }
+	const launch = project.settings.telemetry && ['claude', 'codex', 'model', 'server'].includes(agent.host)
+		? await engine.prepareTelemetry(session, agent.name, agent.host, project.settings.retention).catch(() => undefined) : undefined;
+	const release = () => { if (launch) { engine.stopTelemetry(session, launch.launch).catch(() => {}); } };
+	if (session !== sessions.id || (launch && !project.settings.telemetry)) { release(); throw new Error('Monitoring or session changed during launch.'); }
+	const args = startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout, inference);
+	const telemetry = telemetryLaunch(agent.host, args, launch);
 	const terminal = await terminalService.createTerminal({
 		config: {
 			name: displayName(agent.name),
 			icon: Codicon.hubot,
 			executable: engineProgram(),
 			reconnectionProperties: { ownerId: 'elasticMessage.agent', data: agent.host + '/' + agent.name },
-			args: startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout, inference),
+			args,
 			cwd: URI.parse(agent.folder),
 			hideFromUser: !!inference,
 			isFeatureTerminal: !!inference,
-			env: { EM_EXTENDED_BRIEF: '1', EM_COMPOSER: composer, SONA_CHAT: inference ? '1' : null },
+			env: { ...telemetry, EM_EXTENDED_BRIEF: '1', EM_COMPOSER: composer, SONA_CHAT: inference ? '1' : null },
 			waitOnExit: inference ? false : localize('ended', "This agent has ended. Press any key to close its terminal."),
 		},
 		location: { viewColumn: beside ? SIDE_GROUP : ACTIVE_GROUP },
-	});
+	}).catch(error => { release(); throw error; });
+	if (launch) { terminal.store.add(terminal.onExit(release)); }
 	if (!inference && session === sessions.id) { project.terminals.attach(agent.name, terminal); }
 	if (inference) { return openModelChat(terminal, editorGroupsService, agent, sessions); }
 	await terminalService.focusInstance(terminal);

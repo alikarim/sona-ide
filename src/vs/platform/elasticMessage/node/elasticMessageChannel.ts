@@ -134,6 +134,9 @@ export class ElasticMessageChannel implements IServerChannel {
 				break;
 			}
 			case 'getState': allowed = args.length === 1 && owns(a); break;
+			case 'prepareTelemetry': allowed = args.length === 4 && owns(a) && agent(b) && Number.isInteger(d) && d >= 10 && d <= 500 && ['claude', 'codex', 'model', 'server'].includes(c); break;
+			case 'getTelemetry': allowed = args.length === 2 && owns(a) && Number.isInteger(b) && b >= 10 && b <= 500; break;
+			case 'stopTelemetry': allowed = owns(a) && (args.length === 1 || (args.length === 2 && typeof b === 'string' && /^[a-f0-9]{24}$/.test(b))); break;
 			case 'prepareComposer': allowed = args.length === 2 && owns(a) && agent(b); break;
 			case 'sendDraft':
 				allowed = args.length === 4 && owns(a) && agent(b) && Number.isSafeInteger(c) && c > 1 &&

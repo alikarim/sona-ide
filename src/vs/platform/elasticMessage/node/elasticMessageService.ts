@@ -23,6 +23,7 @@ import { join } from '../../../base/common/path.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
 import { IElasticMessageService, IEmAgent, IProcessReport, IEmMessage, IEmPage, IEmRequest, IEmState, SESSION_ID } from '../common/elasticMessage.js';
+import { TelemetryCollector } from './telemetryCollector.js';
 import { ListenerDirectories, ProcessInventory, scanProcesses } from './processInventory.js';
 
 const POLL = 1000;
@@ -300,6 +301,7 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 
 	declare readonly _serviceBrand: undefined;
 
+	private readonly telemetry: TelemetryCollector;
 	private readonly composer = this._register(new Composer());
 	private readonly inference: InferencePool;
 	private readonly watches = this._register(new DisposableMap<string, BrokerWatch>());
@@ -310,12 +312,16 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		@ILogService private readonly logService: ILogService,
 	) {
 		super();
+		this.telemetry = this._register(new TelemetryCollector(home));
 		this.inference = this._register(new InferencePool(join(this.home, '..')));
 	}
 
 	getInferenceCatalog() { return this.inference.catalog(); }
 	saveInferenceSettings(settings: IModelSettings) { return this.inference.save(settings); }
 	setInferenceLoaded(id: string, loaded: boolean) { return this.inference.power(id, loaded); }
+	prepareTelemetry(session: string, agent: string, host: string, limit: number) { return this.telemetry.prepare(session, agent, host, limit); }
+	getTelemetry(session: string, limit: number) { return this.telemetry.snapshot(session, limit); }
+	async stopTelemetry(session: string, launch?: string) { this.telemetry.stop(session, launch); }
 	prepareComposer(session: string, name: string) { return this.composer.prepare(session, name); }
 
 	async sendDraft(session: string, from: string, pid: number, draft: IEmDraft): Promise<string> {
