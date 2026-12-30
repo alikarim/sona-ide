@@ -319,9 +319,12 @@ export class MonitorEditor extends LivePage {
 		const label = [displayName(name), ...sumNames.map((title, i) => title + ' ' + sums[i])].join(', ');
 		const strip = $('.strip', { role: 'group', 'aria-label': label, tabIndex: segments.length ? 0 : -1 });
 		this.key('timeline ' + name, strip);
-		for (const { state, from: begin, to } of segments) {
+		const painted = new Map<EventTarget, IWindowSegment>();
+		for (const segment of segments) {
+			const { state, from: begin, to } = segment;
 			if (state === 'blocked' || to - begin >= this.range / 1500) { // of the others, less than a pixel is not drawn; the sums have it
 				const part = append(strip, $(`.part.${state}`));
+				painted.set(part, segment);
 				// Keep the minimum-width marker for a brief wait inside the right edge.
 				part.style.left = `min(${(begin - from) / this.range * 100}%, calc(100% - ${state === 'blocked' ? 3 : 1}px))`;
 				part.style.width = `${(to - begin) / this.range * 100}%`;
@@ -360,7 +363,8 @@ export class MonitorEditor extends LivePage {
 		this.inContent.add(addDisposableListener(strip, 'pointermove', event => {
 			const box = strip.getBoundingClientRect();
 			const at = from + (event.clientX - box.left) / box.width * this.range;
-			const near = segments.find(s => s.from <= at && at < s.to);
+			// A minimum-width wait can overlap the next interval or an unrecorded gap.
+			const near = (event.target && painted.get(event.target)) ?? segments.find(s => s.from <= at && at < s.to);
 			if (near) { index = segments.indexOf(near); }
 			inspect(near, at);
 		}));

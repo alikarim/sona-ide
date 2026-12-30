@@ -345,6 +345,13 @@ async function monitor() {
 	let seed = 7; const random = () => (seed = seed * 16807 % 2147483647) / 2147483647; const states = { architect: 'idle', reviewer: 'idle' }; for (let at = now - 7 * 3600e3; at < now - 10 * 60e3; at += 60e3) { if (at > now - 4 * 3600e3 && at < now - 3 * 3600e3) { continue; } for (const n in states) { if (random() < 0.08) { states[n] = ['working', 'working', 'idle', 'blocked'][Math.floor(random() * 4)]; } } before.push(JSON.stringify({ at, states })); } writeFileSync(file(), before.join('\n') + '\n' + readFileSync(file(), 'utf8'));
 	await reopen(); await both(); await command('Agents: Monitor'); await agentRow('Reviewer').waitFor(); await until('the earlier hours', async () => await agentRow('Reviewer').locator('.part').count() > 10); ok('what was before is still there after quitting', /\d+ hr/.test(await agentRow('Reviewer').locator('.sums').innerText())); const strip = agentRow('Reviewer').locator('.strip'), box = await strip.boundingBox(); const tip = (share, text) => until(text, async () => { await page.mouse.move(box.x + box.width * share, box.y + 9); await page.mouse.move(box.x + box.width * share, box.y + 10); return (await strip.locator('.tip').innerText()).includes(text); }, 5); await tip(0.55, 'not recorded'); ok('a time nobody saw is not made up', true); await tip(0.3, ' to '); ok('a pointer names state and time', true); ok('its label is not cut off', await strip.locator('.tip').evaluate(e => { const page = e.closest('.sona-live').getBoundingClientRect(), tip = e.getBoundingClientRect(); return tip.right <= page.right && tip.left >= page.left; })); await tip(0.05, 'in range');
 	ok('hover shows the full idle period and the part in range', /Idle.*15 hr.*in range/s.test(await strip.locator('.tip').innerText()));
+	// Hover on the widened edge of the brief wait, outside its actual time interval.
+	const waitMarker = strip.locator('.part.blocked').last();
+	const marker = await waitMarker.boundingBox();
+	ok('a brief wait has a visible minimum width', marker.width === 3);
+	await page.mouse.move(marker.x + 1.5, marker.y + marker.height / 2);
+	ok('hover follows the painted wait marker', (await strip.locator('.tip').innerText()).includes('Waits for You'));
+	await tip(0.05, 'in range');
 	const values = agentRow('Reviewer').locator('.sum-value');
 	ok('idle total and last completed interval have separate values', await values.count() === 4 && !['', '–'].includes(await values.nth(3).innerText()));
 	await strip.focus();
