@@ -1,0 +1,278 @@
+// Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
+import './media/elasticMessage.css';
+import { $, addDisposableListener, append, clearNode, Dimension } from '../../../../base/browser/dom.js';
+import { Button } from '../../../../base/browser/ui/button/button.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { Emitter } from '../../../../base/common/event.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { localize2 } from '../../../../nls.js';
+import { Action2 } from '../../../../platform/actions/common/actions.js';
+import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
+import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
+import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
+import { IEditorOpenContext } from '../../../common/editor.js';
+import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { IAgentRoles } from './agentRoles.js';
+import { PageInput } from './pages.js';
+import { builtinBlocks, projectBlocks, serializeBlocks, validBlockName } from './roleContext.js';
+
+export class ProjectContextAction extends Action2 {
+	constructor() {
+		super({ id: 'elasticMessage.projectContext', title: localize2('projectContext', "Project Context"), category: localize2('agents', "Agents"), f1: true });
+	}
+
+	async run(accessor: ServicesAccessor, folder?: string): Promise<void> {
+		const input = new ProjectContextInput(accessor.get(IAgentRoles), accessor.get(IWorkspaceContextService));
+		const pane = await accessor.get(IEditorService).openEditor(input, { pinned: true, revealIfOpened: true });
+		if (pane instanceof ProjectContextEditor && typeof folder === 'string' && folder) { await pane.reveal(folder); }
+	}
+}
+
+/** Keep edits on the input so switching tabs or changing editor groups preserves them. */
+export class ProjectContextInput extends PageInput {
+	override get typeId() { return 'sona.input.projectContext'; }
+	override getName() { return 'Project Context'; }
+	override getIcon() { return Codicon.library; }
+
+	private readonly changed = this._register(new Emitter<void>());
+	readonly onChange = this.changed.event;
+	private baseline = '';
+	private original = '';
+	private dirty = false;
+	private revision = 0;
+	folder = '';
+	key = 'project';
+	blocks = new Map<string, string>();
+	error = '';
+	busy = false;
+
+	constructor(private readonly roles: IAgentRoles, private readonly workspace: IWorkspaceContextService) { super(); }
+	get folders() { return this.workspace.getWorkspace().folders.filter(f => f.uri.scheme === 'file'); }
+	override isDirty() { return this.dirty; }
+	private mark(dirty: boolean) {
+		if (this.dirty !== dirty) { this.dirty = dirty; this._onDidChangeDirty.fire(); }
+	}
+
+	edit(): void {
+		try {
+			const text = serializeBlocks(this.blocks);
+			this.error = text.length > 32000 ? 'Keep the combined project context within 32,000 characters.' : '';
+			this.mark(text !== this.original);
+		} catch (error) {
+			this.error = error.message;
+			this.mark(true);
+		}
+	}
+
+	async load(folder: string, discard = false): Promise<void> {
+		if (this.isDirty() && (this.busy || !discard)) { return; }
+		const revision = ++this.revision;
+		const next = this.folders.find(f => f.uri.toString() === folder) ?? this.folders[0];
+		this.busy = true;
+		this.changed.fire();
+		try {
+			const path = next?.uri.toString() ?? '';
+			const text = path ? await this.roles.context(path) : '';
+			if (revision !== this.revision) { return; }
+			const blocks = projectBlocks(text);
+			for (const [key, value] of blocks) { blocks.set(key, value.trimEnd()); }
+			this.folder = path;
+			this.baseline = text;
+			this.blocks = blocks;
+			this.original = serializeBlocks(blocks);
+			if (!blocks.has(this.key)) { this.key = 'project'; }
+			this.error = '';
+			this.mark(false);
+		} catch (error) {
+			if (revision === this.revision) { this.error = error.message; }
+		} finally {
+			if (revision === this.revision) { this.busy = false; this.changed.fire(); }
+		}
+	}
+
+	override async save(): Promise<this | undefined> {
+		if (this.busy) { return undefined; }
+		if (!this.isDirty()) { return this; }
+		this.busy = true;
+		this.changed.fire();
+		try {
+			if (!this.folders.some(f => f.uri.toString() === this.folder)) { throw new Error('This project folder is no longer open. Copy your edits before discarding them.'); }
+			const text = serializeBlocks(this.blocks);
+			await this.roles.saveContext(this.folder, text, this.baseline);
+			this.original = this.baseline = text;
+			this.error = '';
+			this.mark(false);
+			return this;
+		} catch (error) {
+			this.error = error.message;
+			return undefined;
+		} finally {
+			this.busy = false;
+			this.changed.fire();
+		}
+	}
+
+	override async revert(): Promise<void> { await this.load(this.folder, true); }
+}
+
+export class ProjectContextEditor extends EditorPane {
+	static readonly ID = 'sona.editor.projectContext';
+	private page!: HTMLElement;
+	private readonly listeners = this._register(new DisposableStore());
+	private readonly controls = this._register(new DisposableStore());
+
+	constructor(group: IEditorGroup,
+		@ITelemetryService telemetry: ITelemetryService,
+		@IThemeService theme: IThemeService,
+		@IStorageService storage: IStorageService,
+		@IQuickInputService private readonly quick: IQuickInputService,
+		@IDialogService private readonly dialogs: IDialogService,
+		@ICommandService private readonly commands: ICommandService,
+		@IClipboardService private readonly clipboard: IClipboardService,
+		@IWorkspaceContextService workspace: IWorkspaceContextService,
+	) {
+		super(ProjectContextEditor.ID, group, telemetry, theme, storage);
+		this._register(workspace.onDidChangeWorkspaceFolders(() => {
+			const input = this.input;
+			if (input instanceof ProjectContextInput) {
+				if (input.isDirty()) { this.draw(input); } else { input.load(input.folder); }
+			}
+		}));
+	}
+
+	protected createEditor(parent: HTMLElement): void {
+		this.page = append(parent, $('.elastic-message-page.sona-roles.sona-project-context', { tabindex: -1 }));
+	}
+	override async setInput(input: ProjectContextInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
+		await super.setInput(input, options, context, token);
+		this.listeners.clear();
+		this.listeners.add(input.onChange(() => this.draw(input)));
+		if (!input.isDirty()) { await input.load(input.folder); } else { this.draw(input); }
+	}
+	override clearInput(): void {
+		this.listeners.clear();
+		this.controls.clear();
+		super.clearInput();
+	}
+	override focus() { super.focus(); this.page.focus(); }
+	layout(size: Dimension) { this.page.style.height = size.height + 'px'; }
+
+	async reveal(folder: string): Promise<void> {
+		const input = this.input;
+		if (!(input instanceof ProjectContextInput) || folder === input.folder) { return; }
+		if (input.isDirty()) {
+			input.error = 'Save or discard edits before switching projects.';
+			this.draw(input);
+		} else { await input.load(folder); }
+	}
+
+	private draw(input: ProjectContextInput): void {
+		this.controls.clear();
+		clearNode(this.page);
+		const button = (parent: HTMLElement, label: string, run: () => unknown, primary = false) => {
+			const b = this.controls.add(new Button(parent, { ...defaultButtonStyles, secondary: !primary }));
+			b.label = label;
+			b.enabled = !input.busy;
+			this.controls.add(b.onDidClick(() => run()));
+			return b;
+		};
+		const header = append(this.page, $('.roles-header'));
+		append(header, $('h2', undefined, 'Project Context'));
+		const folders = input.folders;
+		if (!folders.length && !input.isDirty()) {
+			append(this.page, $('p.detail', undefined, 'Open a project folder to define reusable instructions for your agents.'));
+			button(header, 'Open Folder…', () => this.commands.executeCommand('workbench.action.files.openFolder'), true);
+			return;
+		}
+		const picker = append(header, $<HTMLSelectElement>('select', { 'aria-label': 'Project folder' }));
+		for (const f of folders) { append(picker, $('option', { value: f.uri.toString(), title: f.uri.fsPath }, f.name)); }
+		picker.value = input.folder;
+		picker.disabled = input.busy || input.isDirty();
+		this.controls.add(addDisposableListener(picker, 'change', () => input.load(picker.value)));
+		button(header, 'Roles', () => this.commands.executeCommand('elasticMessage.roles', undefined, input.folder));
+		const save = button(header, 'Save Context', () => input.save(), true);
+		const status = append(this.page, $('p.context-status', { role: 'status' }));
+		if (!input.blocks.size) {
+			save.enabled = false;
+			status.textContent = input.error || 'Loading context…';
+			if (input.error) { button(header, 'Reload', () => input.load(input.folder)); }
+			return;
+		}
+		const columns = append(this.page, $('.columns'));
+		const rail = append(columns, $('.roles-rail'));
+		append(rail, $('strong', undefined, 'Instruction blocks'));
+		const list = append(rail, $('.roles'));
+		const key = input.key;
+		const section = builtinBlocks.get(key);
+		const title = section?.label ?? key;
+		for (const [name] of input.blocks) {
+			const item = append(list, $<HTMLButtonElement>('button.item', { type: 'button', 'aria-current': String(name === key) },
+				$('span.name', undefined, builtinBlocks.get(name)?.label ?? name), $('code', undefined, '{{' + name + '}}')));
+			this.controls.add(addDisposableListener(item, 'click', () => {
+				input.key = name;
+				this.draw(input);
+				this.page.querySelector('textarea')?.focus();
+			}));
+		}
+		button(rail, 'New Block…', async () => {
+			const name = await this.quick.input({
+				title: 'New instruction block', placeHolder: 'security',
+				prompt: 'Enter a name for the placeholder, without braces.',
+				validateInput: async value => !validBlockName(value) ? 'Use a lowercase letter followed by letters, digits, underscores or hyphens. Maximum 40 characters.' : input.blocks.has(value) ? 'That block already exists.' : undefined
+			});
+			if (!name || this.input !== input || input.busy) { return; }
+			input.blocks.set(name, '');
+			input.key = name;
+			input.edit();
+			this.draw(input);
+			this.page.querySelector('textarea')?.focus();
+		});
+		const form = append(columns, $('.role'));
+		const bar = append(form, $('.role-toolbar'));
+		append(bar, $('strong', undefined, title));
+		button(bar, 'Copy {{' + key + '}}', () => this.clipboard.writeText('{{' + key + '}}'));
+		append(form, $('p.detail', undefined, section?.hint ?? 'Write the instructions to insert wherever a role references this block.'));
+		const area = append(form, $<HTMLTextAreaElement>('textarea.sona-text', { 'aria-label': title + ' instructions', rows: 18 }));
+		area.value = input.blocks.get(key) ?? '';
+		area.readOnly = input.busy;
+		const bottom = append(form, $('.buttons'));
+		const count = append(bottom, $('span.detail'));
+		if (!section) {
+			button(bottom, 'Delete Block', async () => {
+				const result = await this.dialogs.confirm({ message: 'Delete {{' + key + '}}?', detail: 'Roles using this placeholder will need to be updated. Save Context to apply the deletion.', primaryButton: 'Delete' });
+				if (!result.confirmed || this.input !== input || input.busy) { return; }
+				input.blocks.delete(key);
+				input.key = 'project';
+				input.edit();
+				this.draw(input);
+			});
+		}
+		const discard = button(bottom, 'Discard Changes', async () => {
+			if ((await this.dialogs.confirm({ message: 'Discard all unsaved project instructions?', primaryButton: 'Discard' })).confirmed) { await input.revert(); }
+		});
+		const update = () => {
+			count.textContent = area.value.length.toLocaleString() + ' characters';
+			status.textContent = input.error || (input.busy ? 'Updating…' : input.isDirty() ? 'Unsaved changes. Save Context to use these blocks in new assignments.' : 'Only referenced blocks are sent to agents. Keep secrets out of project instructions.');
+			status.classList.toggle('problem', !!input.error);
+			save.enabled = discard.enabled = !input.busy && input.isDirty();
+			picker.disabled = input.busy || input.isDirty();
+		};
+		this.controls.add(addDisposableListener(area, 'input', () => {
+			input.blocks.set(key, area.value);
+			input.edit();
+			update();
+		}));
+		update();
+	}
+}

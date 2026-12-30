@@ -1164,3 +1164,17 @@
 	.sona-chat .provider, .sona-chat meter, .sona-chat .status { display: none; }
 	.sona-chat footer, .sona-chat .thread { width: calc(100% - 24px); }
 }
+
+.sona-project-context .context-status { margin: 10px 0 0; color: var(--vscode-descriptionForeground); }
+.sona-project-context .context-status.problem { color: var(--vscode-errorForeground); }
+.sona-project-context .roles-rail { gap: 12px; }
+.sona-project-context .roles { flex: 1; }
+.sona-project-context .item { gap: 4px; padding: 10px; }
+.sona-project-context .item code { font-family: var(--monaco-monospace-font); color: var(--vscode-textLink-foreground); }
+.sona-project-context .role-toolbar { font-size: 15px; }
+.sona-project-context .role > .detail { margin: 0 0 12px; }
+.sona-project-context .buttons { align-items: center; }
+.sona-project-context .buttons .detail { margin-right: auto; }
+@container (max-width: 650px) {
+	.sona-project-context .roles-rail { height: 205px; }
+}

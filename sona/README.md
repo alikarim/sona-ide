@@ -127,20 +127,18 @@ Sona sees only that an agent rests, not whether it has finished or gone the wron
 
 **Roles.** An agent can be given one role from a list: Architect, Developer, Reviewer, Tester, Researcher, Writer, Product Owner, Scrum Master, Build Engineer, Merge Request Reviewer, Specification Writer, UI/UX Designer, Wireframe Designer, Data Modeler, Mock Data Generator, or one that the person wrote. Open **Roles** from the Activity Bar or choose **Edit Roles** beside the picker in Start Agent. Search, create, copy or edit roles. Restore a standard role or delete a custom role. Role edits save automatically. Use **Goal** to change the copy held by one agent.
 
-**Project Context** stores reusable blocks per project folder in `~/.sona/role-context.json`. Select the folder, enter instructions and choose **Save Context**. Sona does not load instructions from a repository automatically.
+### Project Context
 
-```markdown
-## project
-Build a desktop notebook for researchers.
-## stack
-Use TypeScript and SQLite.
-## policies
-Keep personal data out of logs.
-## checks
-Run the migration tests before handing off schema changes.
-## migrations
-Test upgrading the previous database as well as a fresh install.
-```
+Open **Project Context** in the Activity Bar, from **Roles**, or with **Agents: Project Context**. Choose the project folder, select a block and enter its instructions. Switch blocks to edit several before choosing **Save Context**. **Discard Changes** reloads the last saved context for that folder.
+
+| Block | Placeholder | Example |
+| --- | --- | --- |
+| Project | `{{project}}` | Build a desktop notebook for researchers. |
+| Tech Stack | `{{stack}}` | Use TypeScript and SQLite. |
+| Policies | `{{policies}}` | Keep personal data out of logs. |
+| Checks | `{{checks}}` | Run migration tests before handing off schema changes. |
+
+Use **New Block** to add a custom entry such as `migrations`. Enter instructions without the block heading. Use `###` for subheadings because the saved format reserves `##` for block names. Each folder has its own entries in `~/.sona/role-context.json`. Sona does not import instructions from the checkout.
 
 Insert blocks wherever you need them in a role, for example `{{policies}}` and `{{migrations}}`. **Preview** shows the expanded text. The four built-in blocks (project, stack, policies, checks) can be empty. Define custom blocks before starting an agent. Expansion runs once. Keep credentials out of these blocks because the selected agent or server receives the expanded text.
 
@@ -154,7 +152,7 @@ Insert blocks wherever you need them in a role, for example `{{policies}}` and `
 
 **Models.** See [local models and servers](../README.md#local-models-and-servers). Run `node --test sona/models-test.mjs` for offline installation, discovery and gateway tests. UI part 15 checks provider separation and native EM registration with Pi unavailable.
 
-**Activity Bar.** The ten buttons at the top show Agents (running agents), Roles, Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Monitor (items under Worth a Look), Models and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Monitor, Specs, Data Models, Preview, Models and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
+**Activity Bar.** The eleven buttons at the top show Agents (running agents), Roles, Project Context, Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Monitor (items under Worth a Look), Models and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Monitor, Specs, Data Models, Preview, Models and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
 
 **Specs.** Use the book icon or **Agents: Specs**. The Specification Writer role helps draft rules and examples. You enter the proposed text into the form. Write each requirement as an observable EARS rule, such as “When a reviewer requests changes, the system shall block completion.” Give it a Gherkin scenario with Given, When and Then steps. A test name or path is optional. **Save draft** shows selectable Markdown with YAML front matter. Documents live in the session’s `sona.json`. Sona does not write project files, validate EARS grammar or run scenarios.
 

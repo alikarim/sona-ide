@@ -39,6 +39,7 @@ export interface IListedRole extends IRole {
 export interface IAgentRoles {
 	readonly _serviceBrand: undefined;
 	readonly onDidChange: Event<void>;
+	readonly onDidChangeContext: Event<string>;
 	/** The standard ones first. Fails if the file cannot be read. */
 	all(): Promise<readonly IListedRole[]>;
 	context(folder: string): Promise<string>;
@@ -237,6 +238,8 @@ export class AgentRoles extends Disposable implements IAgentRoles {
 
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	readonly onDidChange = this._onDidChange.event;
+	private readonly contextChanged = this._register(new Emitter<string>());
+	readonly onDidChangeContext = this.contextChanged.event;
 
 	constructor(
 		@IAgentSessions private readonly sessions: IAgentSessions,
@@ -278,6 +281,7 @@ export class AgentRoles extends Disposable implements IAgentRoles {
 			if (text.trim()) { entries.set(folder, text); } else { entries.delete(folder); }
 			await this.fileService.writeFile(file, VSBuffer.fromString(JSON.stringify(Object.fromEntries(entries), undefined, '\t')));
 		});
+		this.contextChanged.fire(folder);
 	}
 
 	private async own(): Promise<IRole[]> {

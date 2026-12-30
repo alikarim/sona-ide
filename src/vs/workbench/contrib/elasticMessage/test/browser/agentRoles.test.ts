@@ -13,7 +13,7 @@ import { FileService } from '../../../../../platform/files/common/fileService.js
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { AgentRoles, LONGEST_ROLE, roleProblem, STANDARD_ROLES } from '../../browser/agentRoles.js';
-import { expandRole, projectBlocks } from '../../browser/roleContext.js';
+import { expandRole, projectBlocks, serializeBlocks } from '../../browser/roleContext.js';
 import { IAgentSessions } from '../../browser/agentSessions.js';
 
 suite('Agent roles', () => {
@@ -42,6 +42,16 @@ suite('Agent roles', () => {
 			const text = expandRole(role.instructions, blocks);
 			assert.ok(text.includes('Rust') && text.includes('## Working method') && !text.includes('undefined'));
 		}
+	});
+
+	test('project editor preserves existing placeholders and custom sections on save', () => {
+		const blocks = projectBlocks('## custom\nShip it.\n## stack\nRust\n### Version\n1.95');
+		blocks.set('policies', 'Do not publish.');
+		const reloaded = projectBlocks(serializeBlocks(blocks));
+		assert.strictEqual(expandRole('{{custom}} / {{stack}} / {{policies}}', reloaded), 'Ship it. / Rust\n### Version\n1.95 / Do not publish.');
+		assert.strictEqual(serializeBlocks(projectBlocks('')), '');
+		blocks.set('checks', 'Run tests.\n## hidden\nNo');
+		assert.throws(() => serializeBlocks(blocks), /subheadings/);
 	});
 
 	test('projects share templates but never context, and stale writes fail', async () => {

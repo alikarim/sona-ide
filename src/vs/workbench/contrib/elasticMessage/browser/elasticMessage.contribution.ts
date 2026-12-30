@@ -48,6 +48,7 @@ import { ModelChatEditor, ModelChatInput } from './modelChat.js';
 import { InferenceAction, InferenceEditor, InferenceInput } from './inferenceEditor.js';
 import { SpecsAction, SpecsEditor, SpecsInput } from './specsEditor.js';
 import { PlanAction, PlanEditor, PlanInput } from './planEditor.js';
+import { ProjectContextAction, ProjectContextEditor, ProjectContextInput } from './projectContextEditor.js';
 import { RolesAction, RolesEditor, RolesInput } from './rolesEditor.js';
 import { TasksAction, TasksEditor, TasksInput } from './tasksEditor.js';
 import { ContinueSessionAction, NewSessionAction } from './sessionActions.js';
@@ -82,6 +83,7 @@ registerAction2(SendMessageAction);
 registerAction2(NewSessionAction);
 registerAction2(ContinueSessionAction);
 registerAction2(RolesAction);
+registerAction2(ProjectContextAction);
 registerAction2(SpecsAction);
 registerAction2(InferenceAction);
 registerAction2(ModelsAction);
@@ -95,6 +97,7 @@ registerSingleton(IElasticMessageModel, ElasticMessageModel, InstantiationType.D
 registerSingleton(IAgentGoals, AgentGoals, InstantiationType.Eager);
 registerSingleton(IAgentActivity, AgentActivity, InstantiationType.Eager);
 
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(ProjectContextEditor, ProjectContextEditor.ID, localize('projectContext', "Project Context")), [new SyncDescriptor(ProjectContextInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(SpecsEditor, SpecsEditor.ID, localize('specs', "Specs")), [new SyncDescriptor(SpecsInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(InferenceEditor, InferenceEditor.ID, localize('inference', "Models")), [new SyncDescriptor(InferenceInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(ModelChatEditor, ModelChatEditor.ID, localize('modelChat', "Model Chat")), [new SyncDescriptor(ModelChatInput)]);
@@ -172,6 +175,8 @@ CompositeBar.shortcuts = services => ({
 	actions: [
 		new NavigationAction('elasticMessage.roles', localize('nav.roles', "Roles"), Codicon.organization, undefined,
 			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.roles'))),
+		new NavigationAction('elasticMessage.projectContext', localize('nav.projectContext', "Project Context"), Codicon.library, undefined,
+			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.projectContext'))),
 		new NavigationAction('elasticMessage.specs', localize('nav.specs', "Specs"), Codicon.book, undefined,
 			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.specs'))),
 		new NavigationAction('elasticMessage.models', localize('nav.models', "Data Models"), Codicon.database, undefined,

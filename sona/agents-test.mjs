@@ -203,10 +203,32 @@ async function roles() {
 	await item('Release Manager').click();
 	await until('selected role', async () => await field('Name').inputValue() === 'Release Manager');
 	await button('Project Context').click();
-	const context = field('Project instructions');
-	await context.fill('## policies\nDo not publish.\n## stack\nTypeScript\n## release\nCheck the tag.');
+	const context = page.locator('.sona-project-context:visible');
+	const block = name => context.locator('.item').filter({ hasText: name });
+	const edit = context.locator('textarea');
+	const navContext = page.locator('.part.activitybar .action-label[aria-label^="Project Context"]').first();
+	await context.waitFor();
+	ok('Project Context is a separate editor', await page.locator('.tab.active:has-text("Project Context")').count() === 1);
+	await block('Policies').click();
+	await edit.fill('Do not publish.');
+	await block('Tech Stack').click();
+	await edit.fill('TypeScript');
+	await context.getByText('New Block…', { exact: true }).click();
+	const key = page.locator('.quick-input-widget input:visible').first();
+	await key.fill('release'); await key.press('Enter');
+	await block('{{release}}').waitFor();
+	await edit.fill('Check the tag.');
+	await context.getByText('Roles', { exact: true }).click();
+	await item('Release Manager').waitFor();
+	await navContext.click(); await context.waitFor();
+	ok('unsaved custom instructions survive a tab switch', await edit.inputValue() === 'Check the tag.');
+	await block('Policies').click();
+	ok('switching blocks preserves edits', await edit.inputValue() === 'Do not publish.');
 	await picture('20-project-context');
-	await button('Save Context').click();
+	await context.getByText('Save Context', { exact: true }).click();
+	await until('context persisted', () => readFileSync(join(home, 'role-context.json'), 'utf8').includes('Check the tag.'));
+	await context.getByText('Roles', { exact: true }).click();
+	await shown('.role-tokens button:text-is("{{release}}")').waitFor();
 	await button('Preview').waitFor();
 	const template = '{{stack}}\n{{policies}}\n' + 'Verify the build.\n'.repeat(250) + '{{release}}';
 	await field('Instructions').fill(template);
@@ -565,7 +587,7 @@ async function fullPages() {
 	await open(); await start('Architect'); await start('Reviewer', 'Architect'); await twoTerminals();
 	const visible = () => page.locator('.part.editor .terminal-wrapper:visible').count();
 	await until('initial split', async () => await visible() === 2);
-	for (const name of ['Plan', 'Tasks', 'Monitor', 'Specs', 'Data Models', 'Preview', 'Manage Models', 'Roles']) {
+	for (const name of ['Plan', 'Tasks', 'Monitor', 'Specs', 'Data Models', 'Preview', 'Manage Models', 'Roles', 'Project Context']) {
 		await command('Agents: ' + name);
 		await until(name + ' occupies the editor area', async () => await visible() === 0 && await page.locator('.part.editor .elastic-message-page:visible').count() === 1);
 		ok(name + ' gets the full editor width', await page.locator('.part.editor').evaluate(el => el.querySelector('.elastic-message-page').getBoundingClientRect().width >= el.clientWidth - 5));
@@ -590,14 +612,14 @@ async function navigation() {
 	const button = name => page.locator(`.part.activitybar .action-item:has(.action-label[aria-label^="${name}"])`).first();
 	const badge = name => button(name).locator('.badge-content').textContent();
 	await button('Tasks').waitFor();
-	const labels = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.slice(0, 10).map(item => item.getAttribute('aria-label')));
-	ok('Agents, Roles, Specs, Data Models, Preview, Plan, Tasks, Monitor, Models and Needs You lead the activity bar', ['Agents', 'Roles', 'Specs', 'Data Models', 'Preview', 'Plan', 'Tasks', 'Monitor', 'Models', 'Needs You'].every((name, index) => labels[index]?.startsWith(name)));
-	const icons = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.slice(0, 10).map(item => item.className.split(' ')));
-	ok('each destination has its own native icon', ['agent', 'organization', 'book', 'database', 'preview', 'type-hierarchy', 'checklist', 'pulse', 'chip', 'bell'].every((icon, index) => icons[index].includes('codicon-' + icon)));
+	const labels = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.slice(0, 11).map(item => item.getAttribute('aria-label')));
+	ok('Agents, Roles, Project Context, Specs, Data Models, Preview, Plan, Tasks, Monitor, Models and Needs You lead the activity bar', ['Agents', 'Roles', 'Project Context', 'Specs', 'Data Models', 'Preview', 'Plan', 'Tasks', 'Monitor', 'Models', 'Needs You'].every((name, index) => labels[index]?.startsWith(name)));
+	const icons = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.slice(0, 11).map(item => item.className.split(' ')));
+	ok('each destination has its own native icon', ['agent', 'organization', 'library', 'book', 'database', 'preview', 'type-hierarchy', 'checklist', 'pulse', 'chip', 'bell'].every((icon, index) => icons[index].includes('codicon-' + icon)));
 	await button('Tasks').click();
 	await page.locator('.tab.active:has-text("Tasks")').waitFor();
 	await button('Agents').focus();
-	for (let i = 0; i < 7; i++) { await page.keyboard.press('ArrowDown'); }
+	for (let i = 0; i < 8; i++) { await page.keyboard.press('ArrowDown'); }
 	await until('keyboard focus on Monitor', async () => button('Monitor').evaluate(e => e.contains(e.ownerDocument.activeElement)), 3);
 	await page.keyboard.press('Enter');
 	await page.locator('.tab.active:has-text("Monitor")').waitFor();

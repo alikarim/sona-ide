@@ -31,7 +31,7 @@ import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.
 import { IAgentRoles, IListedRole, IRole, LONGEST_ROLE, roleProblem } from './agentRoles.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
-import { PROJECT_TEMPLATE, expandRole, projectBlocks } from './roleContext.js';
+import { expandRole, projectBlocks } from './roleContext.js';
 import { LONGEST_BRIEF } from './agentGoals.js';
 import { PageInput } from './pages.js';
 
@@ -58,12 +58,7 @@ export class RolesEditor extends EditorPane {
 	private folder = '';
 	private contextText = '';
 	private picker!: HTMLSelectElement;
-	private add!: Button;
 	private search!: HTMLInputElement;
-	private contextPanel!: HTMLElement;
-	private contextArea!: HTMLTextAreaElement;
-	private contextHint!: HTMLElement;
-	private contextSave!: Button;
 	private generation = 0;
 	private refreshPreview?: () => void;
 	/** Retain the original comparison base with each draft across role switches. */
@@ -98,16 +93,15 @@ export class RolesEditor extends EditorPane {
 		this._register(addDisposableListener(this.picker, 'change', () => this.loadContext(this.picker.value)));
 		const context = this._register(new Button(header, { ...defaultButtonStyles, secondary: true }));
 		context.label = 'Project Context';
-		this._register(context.onDidClick(() => this.toggleContext()));
-		const add = this.add = this._register(new Button(header, defaultButtonStyles));
+		this._register(context.onDidClick(() => this.commands.executeCommand('elasticMessage.projectContext', this.folder)));
+		const add = this._register(new Button(header, defaultButtonStyles));
 		add.label = localize('role.add', "New Role");
 		this._register(add.onDidClick(() => this.run(async () => (await this.roles.create()).id)));
 		this._register(addDisposableListener(this.page, 'keydown', event => {
 			if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
 				event.preventDefault();
 				event.stopPropagation();
-				if (this.contextPanel.hidden) { this.save(); }
-				else if (this.contextSave.enabled) { this.contextSave.element.click(); }
+				this.save();
 			}
 		}));
 		this.notice = append(this.page, $('p.problem', { role: 'alert' }));
@@ -117,41 +111,9 @@ export class RolesEditor extends EditorPane {
 		this._register(addDisposableListener(this.search, 'input', () => { this.filter = this.search.value.trim().toLowerCase(); this.showList(); }));
 		this.list = append(rail, $('.roles', { role: 'group', 'aria-label': localize('roles', "Roles") }));
 		this.form = append(columns, $('.role'));
-		this.contextPanel = append(columns, $('.role.role-context'));
-		this.contextPanel.hidden = true;
-		append(this.contextPanel, $('h3', undefined, 'Project Context'));
-		append(this.contextPanel, $('p.detail', undefined, 'Write reusable instructions under each heading. Add a block such as ## security and insert {{security}} in any role. Only referenced blocks are sent. Keep secrets out of prompts.'));
-		this.contextArea = append(this.contextPanel, $<HTMLTextAreaElement>('textarea.sona-text', { 'aria-label': 'Project instructions', rows: 20 }));
-		this.contextHint = append(this.contextPanel, $('p.hint', { role: 'status' }));
-		const commands = append(this.contextPanel, $('.buttons'));
-		this.contextSave = this._register(new Button(commands, defaultButtonStyles));
-		this.contextSave.label = 'Save Context';
-		this._register(this.contextSave.onDidClick(async () => {
-			if (!this.workspace.getWorkspace().folders.some(f => f.uri.toString() === this.folder)) {
-				this.contextHint.textContent = 'This folder is no longer open. Copy your changes before closing.';
-				return;
-			}
-			const text = this.contextArea.value;
-			this.contextSave.enabled = false;
-			this.contextArea.readOnly = true;
-			try {
-				await this.roles.saveContext(this.folder, text, this.contextText);
-				this.contextText = text;
-				this.refreshPreview?.();
-				this.toggleContext(false);
-			} catch (error) {
-				this.contextHint.textContent = error.message;
-				this.contextHint.classList.add('problem');
-			} finally {
-				this.contextSave.enabled = true;
-				this.contextArea.readOnly = false;
-			}
-		}));
-		const cancel = this._register(new Button(commands, { ...defaultButtonStyles, secondary: true }));
-		cancel.label = 'Cancel';
-		this._register(cancel.onDidClick(() => { if (!this.contextArea.readOnly) { this.toggleContext(false); } }));
-		this._register(this.workspace.onDidChangeWorkspaceFolders(() => {
-			if (this.contextPanel.hidden) { this.projects(); }
+		this._register(this.workspace.onDidChangeWorkspaceFolders(() => this.projects()));
+		this._register(this.roles.onDidChangeContext(folder => {
+			if (folder === this.folder) { this.loadContext(folder); }
 		}));
 	}
 
@@ -171,44 +133,18 @@ export class RolesEditor extends EditorPane {
 		this.folder = folder;
 		this.contextText = '';
 		this.refreshPreview?.();
-		this.contextSave.enabled = false;
 		try {
 			const text = folder ? await this.roles.context(folder) : '';
 			if (this.generation !== generation) { return; }
 			projectBlocks(text);
 			this.contextText = text;
-			this.contextSave.enabled = true;
 			this.refreshPreview?.();
 		} catch (error) {
 			if (this.generation === generation) { this.notice.textContent = error.message; }
 		}
 	}
 
-	private toggleContext(open = true): void {
-		if (open && (!this.folder || !this.contextSave.enabled)) {
-			this.notice.textContent = 'Open a project folder to edit its context.';
-			return;
-		}
-		if (open && !this.contextPanel.hidden) { this.contextArea.focus(); return; }
-		this.form.hidden = open;
-		this.contextPanel.hidden = !open;
-		this.picker.disabled = open;
-		this.list.parentElement!.inert = open;
-		this.add.enabled = !open;
-		if (open) {
-			this.save();
-			this.contextArea.value = this.contextText || PROJECT_TEMPLATE;
-			this.contextHint.classList.remove('problem');
-			this.contextHint.textContent = 'Saved locally for this project. Changes apply to future role assignments.';
-			this.contextArea.focus();
-		} else {
-			this.projects();
-			this.form.querySelector('textarea')?.focus();
-		}
-	}
-
 	async reveal(id?: string, folder?: string): Promise<void> {
-		if (!this.contextPanel.hidden) { return; }
 		if (folder) { await this.projects(folder); }
 		if (id && this.all.some(r => r.id === id)) {
 			this.search.value = this.filter = '';
@@ -234,7 +170,7 @@ export class RolesEditor extends EditorPane {
 			this.save();
 		} else if (this.input) {
 			this.load(); // another window may have changed them
-			if (this.contextPanel.hidden) { this.projects(); }
+			this.projects();
 		}
 	}
 
