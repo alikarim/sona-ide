@@ -1178,3 +1178,10 @@
 @container (max-width: 650px) {
 	.sona-project-context .roles-rail { height: 205px; }
 }
+
+.sona-project-context .block-row { display: flex; align-items: center; border-radius: 4px; }
+.sona-project-context .block-row .item { flex: 1; min-width: 0; }
+.sona-project-context .block-row:has([aria-current="true"]) { background: var(--vscode-list-inactiveSelectionBackground); color: var(--vscode-list-inactiveSelectionForeground, inherit); }
+.sona-project-context .block-more { background: transparent; border: none; color: inherit; cursor: pointer; padding: 4px; margin-right: 4px; border-radius: 4px; }
+.sona-project-context .block-more:hover { background: var(--vscode-toolbar-hoverBackground); }
+.sona-project-context .block-more:focus-visible { outline: 1px solid var(--vscode-focusBorder); }

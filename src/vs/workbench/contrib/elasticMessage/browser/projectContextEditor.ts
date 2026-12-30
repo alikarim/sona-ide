@@ -2,6 +2,7 @@
 import './media/elasticMessage.css';
 import { $, addDisposableListener, append, clearNode, Dimension } from '../../../../base/browser/dom.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
+import { toAction } from '../../../../base/common/actions.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter } from '../../../../base/common/event.js';
@@ -10,6 +11,7 @@ import { localize2 } from '../../../../nls.js';
 import { Action2 } from '../../../../platform/actions/common/actions.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -25,7 +27,7 @@ import { IEditorGroup } from '../../../services/editor/common/editorGroupsServic
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAgentRoles } from './agentRoles.js';
 import { PageInput } from './pages.js';
-import { builtinBlocks, projectBlocks, serializeBlocks, validBlockName } from './roleContext.js';
+import { builtinBlocks, parseContext, serializeBlocks, suggestBlockKey, validBlockLabel, validBlockName } from './roleContext.js';
 
 export class ProjectContextAction extends Action2 {
 	constructor() {
@@ -54,6 +56,8 @@ export class ProjectContextInput extends PageInput {
 	folder = '';
 	key = 'project';
 	blocks = new Map<string, string>();
+	labels = new Map<string, string>();
+	label(key: string) { return this.labels.get(key) ?? builtinBlocks.get(key)?.label ?? key; }
 	error = '';
 	busy = false;
 
@@ -66,7 +70,7 @@ export class ProjectContextInput extends PageInput {
 
 	edit(): void {
 		try {
-			const text = serializeBlocks(this.blocks);
+			const text = serializeBlocks(this.blocks, this.labels);
 			this.error = text.length > 32000 ? 'Keep the combined project context within 32,000 characters.' : '';
 			this.mark(text !== this.original);
 		} catch (error) {
@@ -85,12 +89,13 @@ export class ProjectContextInput extends PageInput {
 			const path = next?.uri.toString() ?? '';
 			const text = path ? await this.roles.context(path) : '';
 			if (revision !== this.revision) { return; }
-			const blocks = projectBlocks(text);
+			const { blocks, labels } = parseContext(text);
 			for (const [key, value] of blocks) { blocks.set(key, value.trimEnd()); }
 			this.folder = path;
 			this.baseline = text;
 			this.blocks = blocks;
-			this.original = serializeBlocks(blocks);
+			this.labels = labels;
+			this.original = serializeBlocks(blocks, labels);
 			if (!blocks.has(this.key)) { this.key = 'project'; }
 			this.error = '';
 			this.mark(false);
@@ -108,7 +113,7 @@ export class ProjectContextInput extends PageInput {
 		this.changed.fire();
 		try {
 			if (!this.folders.some(f => f.uri.toString() === this.folder)) { throw new Error('This project folder is no longer open. Copy your edits before discarding them.'); }
-			const text = serializeBlocks(this.blocks);
+			const text = serializeBlocks(this.blocks, this.labels);
 			await this.roles.saveContext(this.folder, text, this.baseline);
 			this.original = this.baseline = text;
 			this.error = '';
@@ -137,6 +142,7 @@ export class ProjectContextEditor extends EditorPane {
 		@IThemeService theme: IThemeService,
 		@IStorageService storage: IStorageService,
 		@IQuickInputService private readonly quick: IQuickInputService,
+		@IContextMenuService private readonly menus: IContextMenuService,
 		@IDialogService private readonly dialogs: IDialogService,
 		@ICommandService private readonly commands: ICommandService,
 		@IClipboardService private readonly clipboard: IClipboardService,
@@ -177,6 +183,53 @@ export class ProjectContextEditor extends EditorPane {
 		} else { await input.load(folder); }
 	}
 
+	private async editBlock(input: ProjectContextInput, key?: string, changeKey = false) {
+		const blocks = input.blocks;
+		const current = () => this.input === input && !input.busy && input.blocks === blocks;
+		const label = changeKey && key ? input.label(key) : (await this.quick.input({
+			title: key ? 'Rename instruction block' : 'New instruction block · Name',
+			value: key ? input.label(key) : '', placeHolder: 'Best Practices',
+			prompt: key ? 'Renaming keeps {{' + key + '}} unchanged.' : 'Enter a display name. You can edit the suggested placeholder next.',
+			validateInput: async value => validBlockLabel(value) ? undefined : 'Enter a name of 1 to 80 characters.'
+		}))?.trim();
+		if (!label || !current()) { return; }
+		let next = key;
+		if (!key || changeKey) {
+			next = await this.quick.input({
+				title: label + ' · Placeholder', value: key ?? suggestBlockKey(label), placeHolder: 'best_practices',
+				prompt: 'Enter the placeholder without braces.',
+				validateInput: async value => !validBlockName(value) ? 'Start with a lowercase letter. Use lowercase letters, digits, underscores or hyphens, up to 40 characters.' : value !== key && blocks.has(value) ? 'This placeholder is already in use.' : undefined
+			});
+			if (!next || !current() || next === key || blocks.has(next)) { return; }
+		}
+		if (!next) { return; }
+		if (key && next !== key) {
+			const result = await this.dialogs.confirm({ message: 'Change {{' + key + '}} to {{' + next + '}}?', detail: 'Update any roles using the old placeholder manually. Roles can be shared across projects.', primaryButton: 'Change Placeholder' });
+			if (!result.confirmed || !current()) { return; }
+			input.blocks = new Map(Array.from(blocks, ([id, text]) => [id === key ? next : id, text]));
+			input.labels.delete(key);
+		} else if (!key) {
+			blocks.set(next, '');
+		}
+		if (label === (builtinBlocks.get(next)?.label ?? next)) { input.labels.delete(next); }
+		else { input.labels.set(next, label); }
+		input.key = next;
+		input.edit();
+		this.draw(input);
+		this.page.querySelector('textarea')?.focus();
+	}
+
+	private async deleteBlock(input: ProjectContextInput, key: string) {
+		const blocks = input.blocks;
+		const result = await this.dialogs.confirm({ message: 'Delete {{' + key + '}}?', detail: 'Roles using this placeholder will need to be updated. Save Context to apply the deletion.', primaryButton: 'Delete' });
+		if (!result.confirmed || this.input !== input || input.busy || input.blocks !== blocks) { return; }
+		blocks.delete(key);
+		input.labels.delete(key);
+		if (input.key === key) { input.key = 'project'; }
+		input.edit();
+		this.draw(input);
+	}
+
 	private draw(input: ProjectContextInput): void {
 		this.controls.clear();
 		clearNode(this.page);
@@ -215,29 +268,34 @@ export class ProjectContextEditor extends EditorPane {
 		const list = append(rail, $('.roles'));
 		const key = input.key;
 		const section = builtinBlocks.get(key);
-		const title = section?.label ?? key;
+		const title = input.label(key);
 		for (const [name] of input.blocks) {
-			const item = append(list, $<HTMLButtonElement>('button.item', { type: 'button', 'aria-current': String(name === key) },
-				$('span.name', undefined, builtinBlocks.get(name)?.label ?? name), $('code', undefined, '{{' + name + '}}')));
+			const row = append(list, $('.block-row'));
+			const item = append(row, $<HTMLButtonElement>('button.item', { type: 'button', 'aria-current': String(name === key) },
+				$('span.name', undefined, input.label(name)), $('code', undefined, '{{' + name + '}}')));
 			this.controls.add(addDisposableListener(item, 'click', () => {
 				input.key = name;
 				this.draw(input);
 				this.page.querySelector('textarea')?.focus();
 			}));
+			const more = append(row, $<HTMLButtonElement>('button.block-more.codicon.codicon-ellipsis', { type: 'button', 'aria-haspopup': 'menu', 'aria-label': 'More actions for ' + input.label(name), title: 'More Actions' }));
+			more.disabled = input.busy;
+			const menu = () => {
+				if (input.busy) { return; }
+				const actions = [
+					toAction({ id: 'block.rename', label: 'Rename…', run: () => this.editBlock(input, name) }),
+					toAction({ id: 'block.copy', label: 'Copy Placeholder', run: () => this.clipboard.writeText('{{' + name + '}}') })
+				];
+				if (!builtinBlocks.has(name)) {
+					actions.push(toAction({ id: 'block.change', label: 'Change Placeholder…', run: () => this.editBlock(input, name, true) }),
+						toAction({ id: 'block.delete', label: 'Delete Block…', run: () => this.deleteBlock(input, name) }));
+				}
+				this.menus.showContextMenu({ getAnchor: () => more, getActions: () => actions });
+			};
+			this.controls.add(addDisposableListener(more, 'click', menu));
+			this.controls.add(addDisposableListener(row, 'contextmenu', e => { e.preventDefault(); e.stopPropagation(); menu(); }));
 		}
-		button(rail, 'New Block…', async () => {
-			const name = await this.quick.input({
-				title: 'New instruction block', placeHolder: 'security',
-				prompt: 'Enter a name for the placeholder, without braces.',
-				validateInput: async value => !validBlockName(value) ? 'Use a lowercase letter followed by letters, digits, underscores or hyphens. Maximum 40 characters.' : input.blocks.has(value) ? 'That block already exists.' : undefined
-			});
-			if (!name || this.input !== input || input.busy) { return; }
-			input.blocks.set(name, '');
-			input.key = name;
-			input.edit();
-			this.draw(input);
-			this.page.querySelector('textarea')?.focus();
-		});
+		button(rail, 'New Block…', () => this.editBlock(input));
 		const form = append(columns, $('.role'));
 		const bar = append(form, $('.role-toolbar'));
 		append(bar, $('strong', undefined, title));
@@ -248,16 +306,6 @@ export class ProjectContextEditor extends EditorPane {
 		area.readOnly = input.busy;
 		const bottom = append(form, $('.buttons'));
 		const count = append(bottom, $('span.detail'));
-		if (!section) {
-			button(bottom, 'Delete Block', async () => {
-				const result = await this.dialogs.confirm({ message: 'Delete {{' + key + '}}?', detail: 'Roles using this placeholder will need to be updated. Save Context to apply the deletion.', primaryButton: 'Delete' });
-				if (!result.confirmed || this.input !== input || input.busy) { return; }
-				input.blocks.delete(key);
-				input.key = 'project';
-				input.edit();
-				this.draw(input);
-			});
-		}
 		const discard = button(bottom, 'Discard Changes', async () => {
 			if ((await this.dialogs.confirm({ message: 'Discard all unsaved project instructions?', primaryButton: 'Discard' })).confirmed) { await input.revert(); }
 		});

@@ -13,7 +13,7 @@ import { FileService } from '../../../../../platform/files/common/fileService.js
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { AgentRoles, LONGEST_ROLE, roleProblem, STANDARD_ROLES } from '../../browser/agentRoles.js';
-import { expandRole, projectBlocks, serializeBlocks } from '../../browser/roleContext.js';
+import { expandRole, parseContext, projectBlocks, serializeBlocks, suggestBlockKey, validBlockLabel } from '../../browser/roleContext.js';
 import { IAgentSessions } from '../../browser/agentSessions.js';
 
 suite('Agent roles', () => {
@@ -52,6 +52,25 @@ suite('Agent roles', () => {
 		assert.strictEqual(serializeBlocks(projectBlocks('')), '');
 		blocks.set('checks', 'Run tests.\n## hidden\nNo');
 		assert.throws(() => serializeBlocks(blocks), /subheadings/);
+	});
+
+	test('block labels stay out of instructions and survive saves independently of placeholder keys', () => {
+		assert.strictEqual(suggestBlockKey('Best Practices'), 'best_practices');
+		assert.strictEqual(suggestBlockKey('Déploy / QA'), 'deploy_qa');
+		assert.strictEqual(suggestBlockKey('2027 Goals'), 'block_2027_goals');
+		assert.strictEqual(suggestBlockKey('A'.repeat(65)).length, 40);
+		assert.ok(!validBlockLabel('  ') && !validBlockLabel('name\n## unsafe'));
+		const { blocks, labels } = parseContext('## best_practices\nRun tests.');
+		assert.strictEqual(labels.size, 0);
+		labels.set('best_practices', 'Team | Practices');
+		labels.set('stack', 'Technologies');
+		const text = serializeBlocks(blocks, labels);
+		const saved = parseContext(text);
+		assert.deepStrictEqual(saved.labels, labels);
+		assert.strictEqual(expandRole('{{best_practices}}', saved.blocks), 'Run tests.');
+		assert.throws(() => projectBlocks(text + '\n## best_practices | Other'), /Duplicate/);
+		labels.set('stack', 'Oops\n## extra');
+		assert.throws(() => serializeBlocks(blocks, labels), /Invalid/);
 	});
 
 	test('projects share templates but never context, and stale writes fail', async () => {
