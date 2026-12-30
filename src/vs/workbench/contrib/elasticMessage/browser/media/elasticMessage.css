@@ -388,23 +388,103 @@
 	outline-offset: -1px;
 }
 
-.sona-roles .columns {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 16px 24px;
-	margin-top: 12px;
+.sona-role-picker {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: 12px;
+	align-items: center;
 }
 
-.sona-roles .roles {
-	flex: 1 1 200px;
+.sona-role-link, .sona-roles .role-tokens button {
+	border: none;
+	background: none;
+	color: var(--vscode-textLink-foreground);
+	font: inherit;
+	cursor: pointer;
+}
+
+.sona-role-link:hover { text-decoration: underline; }
+
+.elastic-message-page.sona-roles {
 	display: flex;
 	flex-direction: column;
-	gap: 2px;
+	container-type: inline-size;
+	padding: 16px 22px;
 }
 
-.sona-roles .role {
-	flex: 3 1 340px;
+.elastic-message-page.sona-roles > * { max-width: none; }
+.sona-roles [hidden], .sona-roles .problem:empty { display: none !important; }
+
+.sona-roles .roles-header, .sona-roles .role-toolbar, .sona-roles .role-tokens {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.sona-roles .roles-header h2 { margin-right: auto; font-size: 18px; }
+.sona-roles .monaco-button { width: auto; white-space: nowrap; }
+.sona-roles .roles-header select, .sona-roles .roles-rail input {
+	box-sizing: border-box;
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 4px;
+	font: inherit;
+	color: var(--vscode-input-foreground);
+	background: var(--vscode-input-background);
+	padding: 5px 8px;
+	max-width: 100%;
+}
+.sona-roles .roles-header select { max-width: 200px; }
+.sona-roles .roles-rail input { width: 100%; margin-bottom: 10px; }
+.sona-roles .columns {
+	display: grid;
+	grid-template-columns: clamp(195px, 24%, 300px) minmax(0, 1fr);
+	flex: 1;
+	min-height: 460px;
+	gap: 22px;
+	margin-top: 16px;
+	padding-top: 16px;
+	border-top: 1px solid var(--vscode-panel-border);
+}
+.sona-roles .roles-rail, .sona-roles .roles, .sona-roles .role {
+	min-height: 0;
 	min-width: 0;
+	display: flex;
+	flex-direction: column;
+}
+.sona-roles .roles-rail { padding-right: 14px; border-right: 1px solid var(--vscode-panel-border); }
+.sona-roles .roles { gap: 3px; overflow: auto; }
+.sona-roles .item { flex: none; overflow-wrap: anywhere; }
+.sona-roles .role-details { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(160px, 2fr); gap: 14px; }
+.sona-roles .role-toolbar { justify-content: space-between; margin-bottom: 8px; }
+.sona-roles .role-tokens { font-size: 12px; margin-bottom: 8px; color: var(--vscode-descriptionForeground); }
+.sona-roles .role-tokens button {
+	padding: 3px 6px;
+	font-family: var(--monaco-monospace-font);
+	background: var(--vscode-textCodeBlock-background);
+	border-radius: 3px;
+}
+.sona-roles .role-tokens button:hover { background: var(--vscode-list-hoverBackground); }
+.sona-roles .role .sona-text, .sona-roles .role-preview {
+	flex: 1 1 0;
+	min-height: 210px;
+	padding: 14px 16px;
+	resize: none;
+	line-height: 1.65;
+	font-family: var(--monaco-monospace-font);
+	font-size: 13px;
+	overflow: auto;
+	margin: 0 0 8px;
+}
+.sona-roles .role-preview { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--vscode-textCodeBlock-background); }
+.sona-roles .role-resolution { margin: 0 0 5px; color: var(--vscode-descriptionForeground); }
+.sona-roles .role-context h3 { margin: 0; }
+.sona-roles .buttons { flex-wrap: wrap; }
+@container (max-width: 650px) {
+	.sona-roles .columns { display: flex; flex-direction: column; min-height: 690px; gap: 10px; }
+	.sona-roles .roles-rail { height: 150px; border: none; padding: 0; }
+	.sona-roles .role { flex: 1; }
+	.sona-roles .role-details { display: block; }
 }
 
 .sona-roles .item {

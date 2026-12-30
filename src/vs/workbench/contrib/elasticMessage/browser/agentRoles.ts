@@ -13,6 +13,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { projectBlocks } from './roleContext.js';
 import { IAgentSessions } from './agentSessions.js';
 
 export const IAgentRoles = createDecorator<IAgentRoles>('sonaRoles');
@@ -40,6 +41,8 @@ export interface IAgentRoles {
 	readonly onDidChange: Event<void>;
 	/** The standard ones first. Fails if the file cannot be read. */
 	all(): Promise<readonly IListedRole[]>;
+	context(folder: string): Promise<string>;
+	saveContext(folder: string, text: string, baseline: string): Promise<void>;
 	save(role: IRole, base?: IRole): Promise<void>;
 	/** A new one with a name that is still free. */
 	create(from?: IRole): Promise<IRole>;
@@ -47,11 +50,11 @@ export interface IAgentRoles {
 	remove(id: string): Promise<void>;
 }
 
-/** A role is part of every turn, and the engine tells 3000 characters in all. */
-export const LONGEST_ROLE = 1500;
+/** Reserve room for project context, objectives and review instructions. */
+export const LONGEST_ROLE = 10000;
 
 /** The names are shown in the person's language; what an agent is told stays in English, like the engine's own texts. */
-export const STANDARD_ROLES: readonly IRole[] = [
+const definitions: readonly IRole[] = [
 	{
 		id: 'architect',
 		name: localize('role.architect', "Architect"),
@@ -186,6 +189,37 @@ export const STANDARD_ROLES: readonly IRole[] = [
 	},
 ];
 
+const guidance: Record<string, string> = {
+	architect: 'Trace one real request through the current system. Identify the owner of each boundary, the data it carries and what happens when a dependency fails. Propose a migration path with a reversible first step. Give the developer and tester a concrete example that can disprove the design.',
+	developer: 'Reproduce the behavior with a minimal input. Trace it to the owning module and check existing callers before changing a contract. Verify the happy path, a boundary and the original failure. Review the final diff for accidental changes and list any checks you could not run.',
+	reviewer: 'Start with the behavior promised by the task. Follow data across trust boundaries, retries and interrupted operations. For each concern give a reproducible input, expected result, observed result and impact. Distinguish confirmed regressions from unanswered questions.',
+	tester: 'Map each acceptance criterion to an observable result. Cover empty, invalid and boundary inputs, then repeat the operation after interruption or cancellation. Record the fixture, environment, exact steps and first unexpected observation. Explain what the test would miss.',
+	researcher: 'Frame the decision as a question. Compare options against the same constraints. Prefer primary evidence and record its date and version. Identify conflicting results and the smallest experiment that would resolve the uncertainty.',
+	writer: 'Identify the audience and the action they need to complete. Walk through the instructions from a clean starting point. Match UI labels and commands exactly, show the expected result and include recovery guidance for the most likely failure.',
+	productOwner: 'Describe who needs the change and what they should be able to do. Separate required outcomes from optional improvements. Write a passing example and a counterexample. When priorities change, identify affected owners, dependencies and checks before proposing a new order.',
+	scrumMaster: 'Compare each open commitment with the latest evidence. Distinguish waiting for a dependency from an owner who stopped without reporting. Ask the responsible agent one specific question. Summarize the blocker, who can resolve it and what work can continue safely.',
+	buildEngineer: 'Record the toolchain and dependency versions and check the checkout is clean. Reproduce failures with the same inputs. Separate infrastructure failures from product regressions and attach the smallest useful log excerpt. Invalidate results if either commit changes.',
+	mergeReviewer: 'Compare the supplied candidate ID with the build evidence before voting. Inspect both the behavior change and the checks that claim to prove it. Treat a stale build, unexplained fixture change or missing acceptance evidence as a blocker. Keep the supplied voting format exact.',
+	specWriter: 'Give each rule a trigger, observable response and failure behavior. Check missing permissions, concurrent changes and retries. Link scenarios to stable requirement IDs. Record decisions that still need a person and explain which acceptance checks would change.',
+	uiDesigner: 'Walk through the primary task from entry to completion. Describe empty, loading, success, permission denied and recovery states. Specify focus after each action, screen reader labels and narrow window behavior. Give the wireframe designer a sequence of actions to validate.',
+	wireframeDesigner: 'Map each approved flow to a starting screen, a decision and an outcome. Use stable screen identifiers. Verify every navigation target exists, the back path preserves input and destructive actions allow cancellation. Check the complete flow in Preview.',
+	dataModeler: 'Start with the questions the application must answer. Define keys, cardinality, nullability and ownership. Trace one create, update and delete across related entities. Check for orphan references and explain how existing records migrate. Share constraints with the mock data generator.',
+	mockData: 'Build one minimal connected example before adding variety. Include long labels, optional fields, empty relationships and boundary values permitted by the schema. Keep identifiers deterministic so screenshots and tests remain repeatable. Isolate intentionally invalid examples from the main dataset.',
+};
+
+export const STANDARD_ROLES: readonly IRole[] = definitions.map(role => ({
+	...role,
+	instructions: [
+		'{{project}}', '{{stack}}', '{{policies}}',
+		'## Assignment', role.instructions,
+		'## Working method', guidance[role.id],
+		'{{checks}}',
+		'## Coordination',
+		'Follow the latest approved objective. Before resuming interrupted work, inspect existing results and messages. Do not repeat an action whose outcome is uncertain.',
+		'If blocked, report what you tried, what is missing and who can unblock you. When finished, tell the requester what changed, how you verified it and what remains open. Close outstanding requests through Elastic Message.',
+	].join('\n\n'),
+}));
+
 const same = (a: IRole, b: IRole) => a.name === b.name && a.summary === b.summary && a.instructions === b.instructions;
 
 /** What is wrong with a role, for the person who writes it. */
@@ -215,6 +249,35 @@ export class AgentRoles extends Disposable implements IAgentRoles {
 	private async file(): Promise<URI> {
 		await this.sessions.ready;
 		return joinPath(dirname(dirname(this.sessions.home)), 'roles.json');
+	}
+
+	private async contexts(): Promise<{ file: URI; entries: Map<string, string> }> {
+		const file = joinPath(dirname(await this.file()), 'role-context.json');
+		const entries = new Map<string, string>();
+		if (await this.fileService.exists(file)) {
+			const data = JSON.parse((await this.fileService.readFile(file)).value.toString());
+			if (!data || typeof data !== 'object' || Array.isArray(data)) { throw new Error('Invalid role context file.'); }
+			for (const [key, value] of Object.entries(data)) {
+				if (typeof value !== 'string') { throw new Error('Invalid role context for ' + key); }
+				entries.set(key, value);
+			}
+		}
+		return { file, entries };
+	}
+
+	async context(folder: string): Promise<string> {
+		return mainWindow.navigator.locks.request('sona.role-context', { mode: 'shared' }, async () => (await this.contexts()).entries.get(folder) ?? '');
+	}
+
+	async saveContext(folder: string, text: string, baseline: string): Promise<void> {
+		if (!folder || text.length > 32000) { throw new Error('Select a project and keep context under 32,000 characters.'); }
+		projectBlocks(text);
+		await mainWindow.navigator.locks.request('sona.role-context', async () => {
+			const { file, entries } = await this.contexts();
+			if ((entries.get(folder) ?? '') !== baseline) { throw new Error('Project context changed in another window. Copy your edits before reloading.'); }
+			if (text.trim()) { entries.set(folder, text); } else { entries.delete(folder); }
+			await this.fileService.writeFile(file, VSBuffer.fromString(JSON.stringify(Object.fromEntries(entries), undefined, '\t')));
+		});
 	}
 
 	private async own(): Promise<IRole[]> {

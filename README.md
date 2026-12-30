@@ -110,7 +110,9 @@ While the page can be seen, **Commands Running Now** shows builds and tests that
 
 ### Goals and roles: what each agent is there for
 
-You can set a goal for the session, and for each agent a role, one objective, and how to tell that it is reached. The agent is told its own part at the start, and a change when it works next. Antigravity can lose a change when it shortens its conversation. Sona includes 15 standard roles. You can also write your own.
+You can set a goal for the session, and for each agent a role, one objective, and how to tell that it is reached. The agent is told its own part at the start, and a change when it works next. Antigravity can lose a change when it shortens its conversation. Use **Roles** in the Activity Bar to customize the 15 standard roles or create your own. **Edit Roles** beside the role picker opens the selected template.
+
+In **Project Context**, write reusable instructions under headings such as `## stack` or `## policies`. Insert `{{stack}}` or `{{policies}}` into a role and select **Preview** to check the result for the selected folder. An agent keeps its own copy when you assign the role.
 
 Sona cannot see whether a goal is reached: that you say. If an agent has rested for 90 seconds with its objective open, and no open request involves it, the list says so. If you want, one that had begun to work is then reminded once, which costs a turn.
 

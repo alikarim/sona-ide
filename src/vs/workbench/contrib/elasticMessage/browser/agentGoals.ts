@@ -13,6 +13,7 @@ import { IEmRequest } from '../../../../platform/elasticMessage/common/elasticMe
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { LONGEST_BRIEF } from './roleContext.js';
 import { IAgentSessions, IAgentWork, refuseLinks, writeSessionFile } from './agentSessions.js';
 import { matchesTask } from './plan.js';
 import { IElasticMessageModel } from './elasticMessageModel.js';
@@ -49,7 +50,7 @@ const LOOK_EVERY = 5000;
 const TAKEN_WITHIN = 10_000;
 
 /** The engine leaves out what is beyond. */
-export const LONGEST_BRIEF = 3000;
+export { LONGEST_BRIEF };
 
 const REMINDER = 'You are resting, and your objective is still open. If something is left to do, go on with it. If the objective is reached, or you need something from me, say so in one or two sentences and stop.';
 
@@ -134,6 +135,10 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 	}
 
 	async set(agent: string, goal: string, work: IAgentWork): Promise<void> {
+		if (briefOf(goal, { ...work, reached: false }).length > LONGEST_BRIEF ||
+			(goal !== this.goal && this.sessions.record?.agents.some(a => a.name !== agent && briefOf(goal, a.work && { ...a.work, reached: false }).length > LONGEST_BRIEF))) {
+			throw new Error('The goal and instructions exceed the 12,000-character brief limit.');
+		}
 		const others = goal !== this.goal;
 		const before = this.workOf(agent);
 		const same = before && before.objective === work.objective && before.doneWhen === work.doneWhen && (!work.planTask || work.planTask === before.planTask);

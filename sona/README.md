@@ -125,11 +125,28 @@ Upstream would run the command of each terminal again when the window opens; tha
 
 Sona sees only that an agent rests, not whether it has finished or gone the wrong way. An agent that is done and says so in its terminal is shown as stopped, too, until the person says that the goal is reached. A step shorter than a second may go unseen. The texts are files in the session's folder (`briefs`), handed over by the engine (`em run --brief`); an agent that can write the person's files can change them. With Antigravity, a change made since the start can get lost when the conversation is made shorter.
 
-**Roles.** An agent can be given one role from a list: Architect, Developer, Reviewer, Tester, Researcher, Writer, Product Owner, Scrum Master, Build Engineer, Merge Request Reviewer, Specification Writer, UI/UX Designer, Wireframe Designer, Data Modeler, Mock Data Generator, or one that the person wrote. The form shows what the role says, and it can be changed there for this agent only. **Agents: Roles** opens the page where roles are written, changed, copied and deleted; the fifteen standard ones can be restored instead of deleted. What is typed there is saved by itself.
+**Roles.** An agent can be given one role from a list: Architect, Developer, Reviewer, Tester, Researcher, Writer, Product Owner, Scrum Master, Build Engineer, Merge Request Reviewer, Specification Writer, UI/UX Designer, Wireframe Designer, Data Modeler, Mock Data Generator, or one that the person wrote. Open **Roles** from the Activity Bar or choose **Edit Roles** beside the picker in Start Agent. Search, create, copy or edit roles. Restore a standard role or delete a custom role. Role edits save automatically. Use **Goal** to change the copy held by one agent.
 
-- The agent is told its role between the goal of the session and its objective, in the same way and at the same times as its goal.
-- It has a copy. A role that is changed later reaches only agents that are given it from then on.
-- A role may have 1500 characters on its page, and all that one agent is told 3000. The forms refuse more, also if a new goal of the session makes it too long for another agent, because the engine would leave out the end, which is the objective.
+**Project Context** stores reusable blocks per project folder in `~/.sona/role-context.json`. Select the folder, enter instructions and choose **Save Context**. Sona does not load instructions from a repository automatically.
+
+```markdown
+## project
+Build a desktop notebook for researchers.
+## stack
+Use TypeScript and SQLite.
+## policies
+Keep personal data out of logs.
+## checks
+Run the migration tests before handing off schema changes.
+## migrations
+Test upgrading the previous database as well as a fresh install.
+```
+
+Insert blocks wherever you need them in a role, for example `{{policies}}` and `{{migrations}}`. **Preview** shows the expanded text. The four built-in blocks (project, stack, policies, checks) can be empty. Define custom blocks before starting an agent. Expansion runs once. Keep credentials out of these blocks because the selected agent or server receives the expanded text.
+
+- Each assignment keeps a copy of the resolved role. Changing the template or project context leaves existing assignments unchanged.
+- Templates can contain 10,000 characters. Sona enables the extended Elastic Message brief for up to 12,000 characters including project blocks, the session goal, the objective and acceptance criteria. The form rejects longer briefs. Long instructions consume model context.
+
 - **A role is advice, not a lock.** A reviewer that is told to change no files still can. What an agent may do is set in its own program.
 - They are kept in `~/.sona/roles.json`, for all sessions. A project cannot bring roles along. If the file cannot be read, it is not written over, and the standard roles can still be chosen.
 
@@ -137,11 +154,11 @@ Sona sees only that an agent rests, not whether it has finished or gone the wron
 
 **Models.** See [local models and servers](../README.md#local-models-and-servers). Run `node --test sona/models-test.mjs` for offline installation, discovery and gateway tests. UI part 15 checks provider separation and native EM registration with Pi unavailable.
 
-**Activity Bar.** The nine buttons at the top show Agents (running agents), Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Monitor (items under Worth a Look), Models and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Monitor, Specs, Data Models, Preview, Models and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
+**Activity Bar.** The ten buttons at the top show Agents (running agents), Roles, Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Monitor (items under Worth a Look), Models and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Monitor, Specs, Data Models, Preview, Models and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
 
 **Specs.** Use the book icon or **Agents: Specs**. The Specification Writer role helps draft rules and examples. You enter the proposed text into the form. Write each requirement as an observable EARS rule, such as “When a reviewer requests changes, the system shall block completion.” Give it a Gherkin scenario with Given, When and Then steps. A test name or path is optional. **Save draft** shows selectable Markdown with YAML front matter. Documents live in the session’s `sona.json`. Sona does not write project files, validate EARS grammar or run scenarios.
 
-**Adopt v1** makes that version available in **Plan**. Choose one or more approved requirements during task creation or editing. The owner and reviewers get the selected identifiers, rules, scenarios and test references in their briefs. Keep these short enough for the engine’s 3000-character limit. The Specs page lists linked tasks, branches and candidate commits when available.
+**Adopt v1** makes that version available in **Plan**. Choose one or more approved requirements during task creation or editing. The owner and reviewers get the selected identifiers, rules, scenarios and test references in their briefs. Keep these short enough for the 12,000-character brief limit. The Specs page lists linked tasks, branches and candidate commits when available.
 
 **Revise** keeps earlier versions. Preserve the meaning of numbered requirements and append new ones with **+ Requirement**. Drafts leave assignments and votes intact. Adopting a revision clears open review rounds for tasks linked to that document, even if only its title changed. Withdraw outdated assignments, edit and save affected tasks to relink to the latest version, then reassign. When the assignment or review becomes obsolete, Sona replaces the old brief with a stop instruction and withdraws outstanding reminders. Running commands can still finish. Completed tasks keep their original links and show a follow-up notice. Decide whether to create new work for them.
 

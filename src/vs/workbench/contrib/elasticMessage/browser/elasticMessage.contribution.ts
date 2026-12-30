@@ -170,6 +170,8 @@ class NavigationAction extends CompositeBarAction {
 CompositeBar.shortcuts = services => ({
 	after: CONTAINER,
 	actions: [
+		new NavigationAction('elasticMessage.roles', localize('nav.roles', "Roles"), Codicon.organization, undefined,
+			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.roles'))),
 		new NavigationAction('elasticMessage.specs', localize('nav.specs', "Specs"), Codicon.book, undefined,
 			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.specs'))),
 		new NavigationAction('elasticMessage.models', localize('nav.models', "Data Models"), Codicon.database, undefined,

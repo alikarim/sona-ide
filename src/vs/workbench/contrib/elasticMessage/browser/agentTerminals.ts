@@ -134,7 +134,7 @@ const LEAST_WIDTH = 480;
 /** Below this, terminals already side by side are shown one at a time. */
 const UNREADABLE_WIDTH = 300;
 
-export async function startAgent(accessor: ServicesAccessor, known: { readonly host?: string; readonly name?: string }): Promise<void> {
+export async function startAgent(accessor: ServicesAccessor, known: { readonly host?: string; readonly name?: string; readonly roleId?: string; readonly roleFolder?: string }): Promise<void> {
 	const model = accessor.get(IElasticMessageModel);
 	const fileService = accessor.get(IFileService);
 	const instantiationService = accessor.get(IInstantiationService);
@@ -239,7 +239,7 @@ async function openTerminal(agent: IKnownAgent, sessions: IAgentSessions, engine
 			cwd: URI.parse(agent.folder),
 			hideFromUser: !!inference,
 			isFeatureTerminal: !!inference,
-			env: { EM_COMPOSER: composer, SONA_CHAT: inference ? '1' : null },
+			env: { EM_EXTENDED_BRIEF: '1', EM_COMPOSER: composer, SONA_CHAT: inference ? '1' : null },
 			waitOnExit: inference ? false : localize('ended', "This agent has ended. Press any key to close its terminal."),
 		},
 		location: { viewColumn: beside ? SIDE_GROUP : ACTIVE_GROUP },
@@ -319,7 +319,10 @@ export class StartAgentAction extends Action2 {
 		});
 	}
 
-	run(accessor: ServicesAccessor, host?: unknown): Promise<void> {
+	run(accessor: ServicesAccessor, host?: unknown, roleId?: unknown, folder?: unknown): Promise<void> {
+		if (typeof roleId === 'string' && typeof folder === 'string') {
+			return startAgent(accessor, { roleId, roleFolder: folder });
+		}
 		return startAgent(accessor, typeof host === 'string' ? { host } : {});
 	}
 }
