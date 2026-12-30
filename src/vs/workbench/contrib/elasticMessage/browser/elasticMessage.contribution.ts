@@ -3,11 +3,14 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
-import { IntervalTimer } from '../../../../base/common/async.js';
+import { IProjectState, ProjectState } from './projectState.js';
+import { HealthHistory, IHealthHistory } from './healthHistory.js';
 import { autorun, observableValue } from '../../../../base/common/observable.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { activityWarningBadgeBackground, activityWarningBadgeForeground } from '../../../../platform/theme/common/colors/miscColors.js';
 import { IColorTheme } from '../../../../platform/theme/common/themeService.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { WorkspaceFolderCountContext } from '../../../common/contextkeys.js';
 import { CompositeBar } from '../../../browser/parts/compositeBar.js';
 import { CompositeBarAction } from '../../../browser/parts/compositeBarActions.js';
 import { navigationCounts } from './navigation.js';
@@ -42,12 +45,17 @@ import { AgentsContainer } from './agentsContainer.js';
 import { ConversationView, DecisionsView } from './conversationViews.js';
 import { ElasticMessageModel, IElasticMessageModel } from './elasticMessageModel.js';
 import { AgentsView, ConversationsView, NeedsYouView, OpenView } from './elasticMessageViews.js';
+import { MeetingsAction, MeetingsEditor, MeetingsInput } from './meetingsEditor.js';
+import { EventsAction, EventsEditor, EventsInput } from './eventsEditor.js';
+import { IOrchestrator, Orchestrator } from './orchestrator.js';
+import { IProjectEvents, ProjectEvents } from './projectEvents.js';
 import { MonitorAction, MonitorEditor, MonitorInput } from './monitorEditor.js';
 import { CandidateEditor, CandidateInput, ModelsAction, ModelsEditor, ModelsInput, PreviewAction, PreviewEditor, PreviewInput } from './designEditor.js';
 import { ModelChatEditor, ModelChatInput } from './modelChat.js';
 import { InferenceAction, InferenceEditor, InferenceInput } from './inferenceEditor.js';
 import { SpecsAction, SpecsEditor, SpecsInput } from './specsEditor.js';
 import { PlanAction, PlanEditor, PlanInput } from './planEditor.js';
+import { ProjectContextAction, ProjectContextEditor, ProjectContextInput } from './projectContextEditor.js';
 import { RolesAction, RolesEditor, RolesInput } from './rolesEditor.js';
 import { TasksAction, TasksEditor, TasksInput } from './tasksEditor.js';
 import { ContinueSessionAction, NewSessionAction } from './sessionActions.js';
@@ -82,6 +90,7 @@ registerAction2(SendMessageAction);
 registerAction2(NewSessionAction);
 registerAction2(ContinueSessionAction);
 registerAction2(RolesAction);
+registerAction2(ProjectContextAction);
 registerAction2(SpecsAction);
 registerAction2(InferenceAction);
 registerAction2(ModelsAction);
@@ -89,12 +98,19 @@ registerAction2(PreviewAction);
 registerAction2(PlanAction);
 registerAction2(TasksAction);
 registerAction2(MonitorAction);
+registerAction2(MeetingsAction);
+registerAction2(EventsAction);
 registerSingleton(IAgentSessions, AgentSessions, InstantiationType.Delayed);
 registerSingleton(IAgentRoles, AgentRoles, InstantiationType.Delayed);
 registerSingleton(IElasticMessageModel, ElasticMessageModel, InstantiationType.Delayed);
+registerSingleton(IOrchestrator, Orchestrator, InstantiationType.Delayed);
+registerSingleton(IProjectEvents, ProjectEvents, InstantiationType.Eager);
+registerSingleton(IProjectState, ProjectState, InstantiationType.Delayed);
+registerSingleton(IHealthHistory, HealthHistory, InstantiationType.Delayed);
 registerSingleton(IAgentGoals, AgentGoals, InstantiationType.Eager);
 registerSingleton(IAgentActivity, AgentActivity, InstantiationType.Eager);
 
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(ProjectContextEditor, ProjectContextEditor.ID, localize('projectContext', "Project Context")), [new SyncDescriptor(ProjectContextInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(SpecsEditor, SpecsEditor.ID, localize('specs', "Specs")), [new SyncDescriptor(SpecsInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(InferenceEditor, InferenceEditor.ID, localize('inference', "Models")), [new SyncDescriptor(InferenceInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(ModelChatEditor, ModelChatEditor.ID, localize('modelChat', "Model Chat")), [new SyncDescriptor(ModelChatInput)]);
@@ -105,13 +121,18 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(RolesEditor, RolesEditor.ID, localize('roles', "Roles")), [new SyncDescriptor(RolesInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(TasksEditor, TasksEditor.ID, localize('tasks', "Tasks")), [new SyncDescriptor(TasksInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(MonitorEditor, MonitorEditor.ID, localize('monitor', "Monitor")), [new SyncDescriptor(MonitorInput)]);
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(EventsEditor, EventsEditor.ID, localize('events', "Events")), [new SyncDescriptor(EventsInput)]);
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(MeetingsEditor, MeetingsEditor.ID, localize('meetings', "Meetings")), [new SyncDescriptor(MeetingsInput)]);
 
 const containers = Registry.as<IViewContainersRegistry>(Extensions.ViewContainersRegistry);
 const views = Registry.as<IViewsRegistry>(Extensions.ViewsRegistry);
 
+const hasProject = WorkspaceFolderCountContext.notEqualsTo(0);
+
 // Left: who is working?
 const agents = containers.registerViewContainer({
 	id: CONTAINER,
+	hideIfEmpty: true,
 	title: localize2('agentsContainer', "Agents"),
 	icon: Codicon.agent,
 	order: -1,
@@ -125,7 +146,7 @@ views.registerViews([
 	{ id: AgentsView.ID, name: localize2('agentsView', "Agents"), ctorDescriptor: new SyncDescriptor(AgentsView), order: 2, canToggleVisibility: true, canMoveView: true, containerIcon: Codicon.agent },
 	{ id: OpenView.ID, name: localize2('openView', "Open Requests"), ctorDescriptor: new SyncDescriptor(OpenView), order: 3, canToggleVisibility: true, canMoveView: true, containerIcon: Codicon.inbox },
 	{ id: ConversationsView.ID, name: localize2('conversationsView', "Conversations"), ctorDescriptor: new SyncDescriptor(ConversationsView), order: 4, canToggleVisibility: true, canMoveView: true, containerIcon: Codicon.commentDiscussion },
-], agents);
+].map(view => ({ ...view, when: hasProject })), agents);
 
 // Below: what do they say to each other? In the panel, which a person can enlarge, move and hide.
 function registerPanel(id: string, title: ILocalizedString, icon: ThemeIcon, order: number, view: typeof ConversationView | typeof DecisionsView): void {
@@ -136,8 +157,9 @@ function registerPanel(id: string, title: ILocalizedString, icon: ThemeIcon, ord
 		order,
 		ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [id, { mergeViewWithContainerWhenSingleView: true }]),
 		storageId: id,
+		hideIfEmpty: true,
 	}, ViewContainerLocation.Panel);
-	views.registerViews([{ id: view.ID, name: title, ctorDescriptor: new SyncDescriptor<ViewPane>(view), canToggleVisibility: false, canMoveView: true, containerIcon: icon, openCommandActionDescriptor: { id: view.ID, order } }], container);
+	views.registerViews([{ id: view.ID, when: hasProject, name: title, ctorDescriptor: new SyncDescriptor<ViewPane>(view), canToggleVisibility: false, canMoveView: true, containerIcon: icon, openCommandActionDescriptor: { id: view.ID, order } }], container);
 }
 registerPanel('workbench.panel.elasticMessage.conversation', localize2('conversationPanel', "Conversation"), Codicon.commentDiscussion, -2, ConversationView);
 registerPanel(DECISIONS, localize2('decisionsPanel', "Needs You"), Codicon.bell, -1, DecisionsView);
@@ -167,27 +189,40 @@ class NavigationAction extends CompositeBarAction {
 	}
 }
 
-CompositeBar.shortcuts = services => ({
-	after: CONTAINER,
-	actions: [
-		new NavigationAction('elasticMessage.specs', localize('nav.specs', "Specs"), Codicon.book, undefined,
-			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.specs'))),
-		new NavigationAction('elasticMessage.models', localize('nav.models', "Data Models"), Codicon.database, undefined,
-			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.models'))),
-		new NavigationAction('elasticMessage.preview', localize('nav.preview', "Preview"), Codicon.preview, undefined,
-			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.preview'))),
-		new NavigationAction('elasticMessage.plan', localize('nav.plan', "Plan"), Codicon.typeHierarchy, undefined,
-			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.plan'))),
-		new NavigationAction('elasticMessage.tasks', localize('nav.tasks', "Tasks"), Codicon.checklist, 'tasks',
-			n => localize('nav.tasks.count', "Unfinished tasks: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.tasks'))),
-		new NavigationAction('elasticMessage.monitor', localize('nav.monitor', "Monitor"), Codicon.pulse, 'monitor',
-			n => localize('nav.monitor.count', "Worth a look: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.monitor'))),
-		new NavigationAction('elasticMessage.inference', localize('nav.inference', "Models"), Codicon.chip, undefined,
-			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.inference'))),
-		new NavigationAction(DecisionsView.ID, localize('nav.decisions', "Needs You"), Codicon.bell, 'decisions',
-			n => localize('nav.decisions.count', "Pending decisions: {0}", n), () => services.invokeFunction(a => a.get(IViewsService).openView(DecisionsView.ID, true))),
-	],
-});
+CompositeBar.shortcuts = services => {
+	const workspace = services.invokeFunction(a => a.get(IWorkspaceContextService));
+	return {
+		onDidChange: workspace.onDidChangeWorkspaceFolders,
+		visible: id => id === 'elasticMessage.roles' || id === 'elasticMessage.inference' || workspace.getWorkspace().folders.length > 0,
+		first: new NavigationAction('elasticMessage.projectContext', localize('nav.projectContext', "Project Context"), Codicon.library, undefined,
+			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.projectContext'))),
+		after: CONTAINER,
+		actions: [
+			new NavigationAction('elasticMessage.roles', localize('nav.roles', "Roles"), Codicon.organization, undefined,
+				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.roles'))),
+			new NavigationAction('elasticMessage.specs', localize('nav.specs', "Specs"), Codicon.book, undefined,
+				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.specs'))),
+			new NavigationAction('elasticMessage.models', localize('nav.models', "Data Models"), Codicon.database, undefined,
+				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.models'))),
+			new NavigationAction('elasticMessage.preview', localize('nav.preview', "Preview"), Codicon.preview, undefined,
+				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.preview'))),
+			new NavigationAction('elasticMessage.plan', localize('nav.plan', "Plan"), Codicon.typeHierarchy, undefined,
+				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.plan'))),
+			new NavigationAction('elasticMessage.tasks', localize('nav.tasks', "Tasks"), Codicon.checklist, 'tasks',
+				n => localize('nav.tasks.count', "Unfinished tasks: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.tasks'))),
+			new NavigationAction('elasticMessage.meetings', localize('nav.meetings', "Meetings"), Codicon.commentDiscussion, undefined,
+				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.meetings'))),
+			new NavigationAction('elasticMessage.events', localize('nav.events', "Events"), Codicon.calendar, undefined,
+				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.events'))),
+			new NavigationAction('elasticMessage.monitor', localize('nav.monitor', "Monitor"), Codicon.pulse, 'monitor',
+				n => localize('nav.monitor.count', "Worth a look: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.monitor'))),
+			new NavigationAction('elasticMessage.inference', localize('nav.inference', "Models"), Codicon.chip, undefined,
+				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.inference'))),
+			new NavigationAction(DecisionsView.ID, localize('nav.decisions', "Needs You"), Codicon.bell, 'decisions',
+				n => localize('nav.decisions.count', "Pending decisions: {0}", n), () => services.invokeFunction(a => a.get(IViewsService).openView(DecisionsView.ID, true))),
+		],
+	};
+};
 
 /** What a person sees without opening anything. */
 class ElasticMessageStatus extends Disposable implements IWorkbenchContribution {
@@ -201,29 +236,39 @@ class ElasticMessageStatus extends Disposable implements IWorkbenchContribution 
 	constructor(
 		@IElasticMessageModel private readonly model: IElasticMessageModel,
 		@IActivityService private readonly activityService: IActivityService,
+		@IWorkspaceContextService private readonly workspace: IWorkspaceContextService,
 		@IStatusbarService private readonly statusbarService: IStatusbarService,
 		@IStorageService storageService: IStorageService,
 		@IViewsService viewsService: IViewsService,
 		// Made here, so that they watch from the beginning, and not from when a page first asks for them.
+		@IProjectState project: IProjectState,
 		@IAgentGoals _goals: IAgentGoals,
+		@IProjectEvents _events: ProjectEvents,
 		@IAgentActivity _activity: IAgentActivity,
 	) {
 		super();
 		// A window that opens for the first time begins with the agents. After that it is as the person left it.
 		// Upstream restores only its default view when a packaged program starts, so this one is remembered here.
-		if (storageService.isNew(StorageScope.WORKSPACE) || storageService.getBoolean(SHOWN, StorageScope.WORKSPACE, false)) {
+		if (workspace.getWorkspace().folders.length && (storageService.isNew(StorageScope.WORKSPACE) || storageService.getBoolean(SHOWN, StorageScope.WORKSPACE, false))) {
 			viewsService.openViewContainer(CONTAINER);
 		}
 		this._register(storageService.onWillSaveState(() => storageService.store(SHOWN, viewsService.isViewContainerVisible(CONTAINER), StorageScope.WORKSPACE, StorageTarget.MACHINE)));
-		const updateCounts = () => counts.set(navigationCounts(model, _goals, Date.now()), undefined);
+		const updateCounts = () => counts.set(navigationCounts(model, _goals, project.snapshot.at, project.snapshot), undefined);
 		this._register(_goals.onDidChange(updateCounts));
-		this._register(new IntervalTimer()).cancelAndSet(updateCounts, 15_000);
-		this._register(model.onDidChange(() => { this.update(); updateCounts(); }));
+		this._register(project.onDidChange(updateCounts));
+		this._register(workspace.onDidChangeWorkspaceFolders(() => { this.update(); updateCounts(); }));
+		this._register(model.onDidChange(() => this.update()));
 		updateCounts();
 		this.update();
 	}
 
 	private update(): void {
+		if (!this.workspace.getWorkspace().folders.length) {
+			this.entry.clear();
+			this.badge.clear();
+			this.panelBadge.clear();
+			return;
+		}
 		const waiting = this.model.needsYou.length;
 		const running = this.model.state.agents.filter(agent => agent.state !== 'gone').length;
 		const text = !this.model.state.connected ? localize('status.offline', "No Broker")

@@ -12,11 +12,14 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IEmRequest, IEmState } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
+import { IProviderWarning } from '../../../../../platform/elasticMessage/common/telemetry.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { AgentGoals, briefOf } from '../../browser/agentGoals.js';
 import { IAgentSessions, IAgentWork, ISessionRecord } from '../../browser/agentSessions.js';
-import { IElasticMessageModel } from '../../browser/elasticMessageModel.js';
+import { defaults, IProjectState, Observation } from '../../browser/projectState.js';
+import { IHealthHistory, Reason } from '../../browser/healthHistory.js';
+import { IntervalTimer } from '../../../../../base/common/async.js';
 import { SessionFileProvider } from './sessionFileProvider.js';
 
 suite('Agent goals', () => {
@@ -49,17 +52,28 @@ suite('Agent goals', () => {
 		};
 		const changed = store.add(new Emitter<void>());
 		let state: IEmState = { connected: true, agents: [], requests: [] };
-		const model = new class extends mock<IElasticMessageModel>() {
+		const warnings = new Map<string, IProviderWarning>();
+		const terminals = new Map<string, { inputAt: number }>();
+		let visibility: Observation = 'clear';
+		const history: Reason[] = [];
+		const project = new class extends mock<IProjectState>() {
 			override readonly onDidChange = changed.event;
-			override get state() { return state; }
+			override readonly settings = defaults;
+			override get snapshot() {
+				return { warnings, terminals, session: 'aaaa', at: Date.now(), sampledAt: Date.now(), state, commands: new Map(), observations: new Map(state.agents.map(a => [a.name, visibility])) };
+			}
 		};
-		const goals = store.add(new AgentGoals(sessions, model, files, new NullLogService()));
+		store.add(new IntervalTimer()).cancelAndSet(() => changed.fire(), 5000);
+		const events = new class extends mock<IHealthHistory>() {
+			override record(_agent: string, reason: Reason) { history.push(reason); }
+		};
+		const goals = store.add(new AgentGoals(sessions, project, events, files, new NullLogService()));
 		const is = (states: Record<string, string>, requests: Partial<IEmRequest>[] = []) => {
 			state = { connected: true, agents: Object.entries(states).map(([name, state]) => ({ name, state, host: 'claude', project: '/' })), requests: requests as IEmRequest[] };
 			changed.fire();
 		};
 		const read = async (name: string) => await files.exists(joinPath(home, 'briefs', name)) ? (await files.readFile(joinPath(home, 'briefs', name))).value.toString() : undefined;
-		return { goals, is, read, files };
+		return { goals, is, read, files, history, warnings, terminals, observe: (value: Observation) => { visibility = value; changed.fire(); } };
 	}
 
 	test('tells an agent its own part, from the top down', () => {
@@ -104,6 +118,75 @@ suite('Agent goals', () => {
 		assert.ok((await read('b'))?.includes('New'));
 		assert.strictEqual(await read('b.now'), 'Keep this');
 		await clock.tickAsync(11_000);
+	});
+
+	test('a gap in observations does not count as time spent idle', async () => {
+		const { goals, is, history } = session('a');
+		await goals.set('a', '', work);
+		is({ a: 'working' });
+		is({ a: 'idle' });
+		await clock.tickAsync(60000);
+		clock.setSystemTime(900000);
+		is({ a: 'idle' });
+		await clock.tickAsync(45000);
+		assert.ok(!goals.hasStopped('a'));
+		assert.ok(!history.includes('queued'));
+	});
+
+	test('recent terminal interaction restarts the idle window', async () => {
+		const { goals, is, terminals } = session('a');
+		await goals.set('a', '', work);
+		is({ a: 'working' });
+		is({ a: 'idle' });
+		await clock.tickAsync(80000);
+		terminals.set('a', { inputAt: Date.now() });
+		await clock.tickAsync(80000);
+		assert.ok(!goals.hasStopped('a'));
+		await clock.tickAsync(10000);
+		assert.ok(goals.hasStopped('a'));
+		await clock.tickAsync(11000);
+	});
+
+	test('closed Monitor, long commands and missing process evidence do not trigger a reminder', async () => {
+		const { goals, is, observe, history } = session('a');
+		await goals.set('a', '', work);
+		is({ a: 'working' });
+		observe('executing');
+		is({ a: 'idle' });
+		for (const status of ['executing', 'long-running', 'unknown', 'unsupported'] as const) {
+			observe(status);
+			await clock.tickAsync(120000);
+			assert.strictEqual(goals.hasStopped('a'), false);
+			assert.ok(!goals.workOf('a')!.reminded);
+		}
+		observe('clear');
+		await clock.tickAsync(89_000);
+		assert.ok(!goals.hasStopped('a'));
+		await clock.tickAsync(2000);
+		assert.ok(goals.hasStopped('a'));
+		assert.strictEqual(history.filter(event => event === 'queued').length, 1);
+		is({ a: 'working' });
+		assert.strictEqual(history.at(-1), 'working');
+		await clock.tickAsync(11000);
+	});
+
+	test('provider warnings pause reminders through expiry and recovery starts a fresh idle interval', async () => {
+		const { goals, is, warnings, history } = session('a');
+		await goals.set('a', '', work);
+		is({ a: 'working' });
+		for (const status of ['rate_limited', 'auth_required', 'access_denied'] as const) {
+			warnings.set('a', { status, observedAt: Date.now(), resetsAt: Date.now() + 5000, confidence: 'reported', source: 'otlp' });
+			is({ a: 'idle' });
+			await clock.tickAsync(120000);
+			assert.ok(!goals.hasStopped('a') && !history.includes('queued'));
+		}
+		warnings.clear();
+		is({ a: 'idle' });
+		await clock.tickAsync(89000);
+		assert.ok(!goals.hasStopped('a'));
+		await clock.tickAsync(2000);
+		assert.ok(goals.hasStopped('a') && history.includes('queued'));
+		await clock.tickAsync(11000);
 	});
 
 	test('reminds once, and only an agent that worked and rests without a reason', async () => {

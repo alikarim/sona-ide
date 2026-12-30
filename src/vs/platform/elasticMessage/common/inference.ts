@@ -3,6 +3,12 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+export interface IReviewResponse {
+	readonly text: string;
+	readonly tokens?: number;
+	readonly cost?: number;
+}
+
 export interface IModelSettings {
 	folder: string;
 	context: number;

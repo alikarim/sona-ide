@@ -33,7 +33,7 @@ Ideas for Sona that are not decided or designed yet.
 
 **Why.** Agents drift away from what they were to do, and they often become idle.
 
-**Also:** agents can hold a meeting to bring each other up to date.
+Events now supports triggers and one-time or recurring schedules. The supervised Orchestrator reviews project changes. [Meetings](README.md#meetings) supports agenda-based check-ins, follow-ups and minutes.
 
 **Built first**: the goal of a session, and role, objective and "reached when" for each agent; one reminder at most, off by default. See "Goals" in the README.
 
@@ -44,8 +44,6 @@ Ideas for Sona that are not decided or designed yet.
 - A real lock that goes with a role, such as a reviewer that starts in the read-only mode of its program.
 - More than one role for an agent. They can contradict each other; one can be written that joins them.
 - An area between the session and the agent, until sessions are large enough to need it.
-- Meetings. When two agents disagree about something they share and writing did not settle it, the person could call one: a short statement from each, one round of objections, one written decision.
-- A schedule or a loop. It costs a turn also when all is well.
 - An agent that says itself that it is done or stuck, so that the person need not look.
 - Seeing drift. Resting can be seen from outside; working on the wrong thing cannot, without asking a model.
 
@@ -62,13 +60,13 @@ The Tasks page shows requests between agents. The Plan page now holds the person
 
 Built first on 2026-12-27; see "Monitor" in the README. Left out for now:
 
-- What an agent does at the moment, and its subagents. Looked up on 2026-12-27, not tried with real agents:
+- Verify live tool activity and subagent lifecycles. Looked up on 2026-12-27, not tried with real agents:
   - Claude Code has the hooks `SubagentStart` and `SubagentStop` (`agent_id`, `agent_type`), `PreToolUse` with `tool_name`, and at `Stop` a list `background_tasks`. Its documentation does not say whether background subagents are in that list.
   - Codex's app server has items `subAgentActivity` (started, interacted, interrupted, completed) and `collabAgentToolCall` with the state of each agent, in the types that version 0.180.0 writes.
   - Our adapters leave subagents out on purpose, because messages go to the main conversation. That stays. They would only note names, counts and times for Sona, in a file of the session, and nothing in the protocol.
 - A question before quitting when an idle agent still runs a command. Now Sona asks only if an agent works or waits for the person.
 - A notice from macOS when an agent has waited for the person for some minutes and Sona is not in front.
-- Tokens and limits of each agent. Each program tells it differently, some not at all.
+- Verify Antigravity OTLP exports and Codex USD cost reporting. Monitor already shows reported usage and provider warnings. Missing signals remain unavailable.
 - All open sessions on one page.
 
 ## Before a finished app is given to others

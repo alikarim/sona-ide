@@ -16,6 +16,7 @@ import { createWorkbenchDialogOptions } from '../../../browser/parts/dialogs/dia
 import { IHostService } from '../../../services/host/browser/host.js';
 
 export interface IForm {
+	close(): void;
 	/** Whether the first button can be pressed now. */
 	setValid(valid: boolean): void;
 	/** Shows it. Answers whether the person pressed the first button. */
@@ -29,7 +30,9 @@ export function createForm(accessor: ServicesAccessor, title: string, action: st
 	let fields: HTMLElement | undefined;
 	let button: IButton | undefined;
 	let valid = true;
+	let active: Dialog | undefined;
 	return {
+		close: () => active?.dispose(),
 		setValid: value => {
 			valid = value;
 			if (button) {
@@ -50,6 +53,7 @@ export function createForm(accessor: ServicesAccessor, title: string, action: st
 				isExternalFocusAllowed: target => !!fields && isHTMLElement(target) && isAncestor(target, fields),
 				buttonOptions: [{ styleButton: first => { button = first; first.enabled = valid; } }],
 			}, ...options)));
+			active = dialog;
 			const answer = dialog.show();
 			shown?.();
 			return (await answer).button === 0;

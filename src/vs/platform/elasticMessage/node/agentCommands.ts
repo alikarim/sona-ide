@@ -9,7 +9,9 @@ import { IEmCommand } from '../common/elasticMessage.js';
 /** Programs that only run another one. */
 const WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'env', 'nice', 'timeout', 'sandbox-exec']);
 
-interface IProcess {
+export interface IProcess {
+	readonly group?: number;
+	readonly started?: string;
 	readonly pid: number;
 	readonly parent: number;
 	readonly tty: string;
@@ -22,18 +24,18 @@ interface IProcess {
 
 /** The arguments are not asked for: they may hold a password or a key. */
 export function listProcesses(): Promise<string> {
-	return new Promise((resolve, reject) => execFile(process.platform === 'linux' ? '/usr/bin/ps' : '/bin/ps', ['-axo', 'pid=,ppid=,tty=,stat=,%cpu=,rss=,etime=,comm='],
+	return new Promise((resolve, reject) => execFile(process.platform === 'linux' ? '/usr/bin/ps' : '/bin/ps', ['-axo', 'pid=,ppid=,pgid=,lstart=,tty=,stat=,%cpu=,rss=,etime=,comm='],
 		{ env: { LC_ALL: 'C' }, timeout: 5000, maxBuffer: 8 * 1024 * 1024 }, (error, out) => error ? reject(error) : resolve(out)));
 }
 
-function parse(table: string): Map<number, IProcess> {
+export function parse(table: string): Map<number, IProcess> {
 	const all = new Map<number, IProcess>();
 	for (const line of table.split('\n')) {
-		const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+([\d.]+)\s+(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(.+?)\s*$/.exec(line);
+		const match = /^\s*(\d+)\s+(\d+)\s+(?:(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+)?(\S+)\s+(\S+)\s+([\d.]+)\s+(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(.+?)\s*$/.exec(line);
 		if (match) {
-			const [, pid, parent, tty, stat, cpu, memory, days, hours, minutes, seconds, path] = match;
+			const [, pid, parent, group, started, tty, stat, cpu, memory, days, hours, minutes, seconds, path] = match;
 			all.set(Number(pid), {
-				pid: Number(pid), parent: Number(parent), tty, ended: stat.startsWith('Z'), cpu: Number(cpu), memory: Number(memory) * 1024,
+				started, group: Number(group) || undefined, pid: Number(pid), parent: Number(parent), tty, ended: stat.startsWith('Z'), cpu: Number(cpu), memory: Number(memory) * 1024,
 				seconds: ((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 60 + Number(minutes)) * 60 + Number(seconds),
 				// A program can call itself what it likes, also something with arguments.
 				program: path.split(' -')[0].split('/').pop()!.slice(0, 40),
@@ -43,16 +45,8 @@ function parse(table: string): Map<number, IProcess> {
 	return all;
 }
 
-/**
- * The commands that run below an agent's process. Claude Code and Codex cut a command off from their terminal, and their
- * permanent helpers, such as MCP servers, keep it: that tells them apart. A command that has left its agent is not found.
- */
-export function commandsOf(table: string, agent: number): IEmCommand[] {
-	const all = parse(table);
-	const root = all.get(agent);
-	if (!root) {
-		return [];
-	}
+export function processTree(table: string | Map<number, IProcess>) {
+	const all = typeof table === 'string' ? parse(table) : table;
 	const children = new Map<number, IProcess[]>();
 	for (const process of all.values()) {
 		if (!process.ended && process.pid !== process.parent) {
@@ -61,6 +55,21 @@ export function commandsOf(table: string, agent: number): IEmCommand[] {
 			children.set(process.parent, list);
 		}
 	}
+	return (pid: number): IEmCommand[] | undefined => {
+		const root = all.get(pid);
+		return root && !root.ended ? descendants(root, children) : undefined;
+	};
+}
+
+export function commandsOf(table: string, agent: number): IEmCommand[] {
+	return processTree(table)(agent) ?? [];
+}
+
+/**
+ * The commands that run below an agent's process. Claude Code and Codex cut a command off from their terminal, and their
+ * permanent helpers, such as MCP servers, keep it: that tells them apart. A command that has left its agent is not found.
+ */
+function descendants(root: IProcess, children: Map<number, IProcess[]>): IEmCommand[] {
 	const seen = new Set<number>([root.pid]);
 	const below = (from: IProcess): IProcess[] => {
 		const found = [from];

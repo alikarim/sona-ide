@@ -16,8 +16,10 @@ import { FileService } from '../../../../../platform/files/common/fileService.js
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
-import { AgentActivity, ISpan, note, readSpans, segmentsOf, sinceWhen, totalOf, writeSpans } from '../../browser/agentActivity.js';
+import { activityWindow, AgentActivity, ISpan, note, readSpans, segmentsOf, sinceWhen, totalOf, writeSpans } from '../../browser/agentActivity.js';
 import { IAgentSessions } from '../../browser/agentSessions.js';
+import { IProjectState } from '../../browser/projectState.js';
+import { IntervalTimer } from '../../../../../base/common/async.js';
 import { IElasticMessageModel } from '../../browser/elasticMessageModel.js';
 
 suite('Agent activity', () => {
@@ -25,6 +27,36 @@ suite('Agent activity', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const MIN = 60_000;
 	const file = URI.file('/s/aaaa/activity.jsonl');
+
+	test('shows an uninterrupted 15-hour idle streak across an eight-hour window without inventing a completed one', () => {
+		const hour = 60 * MIN;
+		const spans: ISpan[] = [
+			{ from: 0, to: 15 * hour, states: { dev: 'idle' } },
+			{ from: 15 * hour, to: 15 * hour, states: { dev: 'idle', other: 'working' } }
+		];
+		const { segments, lastIdle } = activityWindow(spans, 'dev', 7 * hour, 15 * hour);
+		assert.strictEqual(totalOf(segments, 'idle'), 8 * hour);
+		assert.strictEqual(segments[0].started, 0);
+		assert.strictEqual(segments[0].knownStart, false);
+		assert.strictEqual(lastIdle, undefined);
+	});
+
+	test('separates completed idle time, current idle time and unobserved gaps', () => {
+		const spans = [
+			{ from: 0, to: 1, states: { dev: 'working' } },
+			{ from: 1, to: 6, states: { dev: 'idle' } },
+			{ from: 6, to: 7, states: { dev: 'working' } },
+			{ from: 7, to: 8, states: { dev: 'idle' } },
+			{ from: 12, to: 20, states: { dev: 'idle' } },
+		];
+		const { segments, lastIdle } = activityWindow(spans, 'dev', 4, 20);
+		assert.strictEqual(totalOf(segments, 'idle'), 11);
+		assert.strictEqual(lastIdle?.started, 1);
+		assert.strictEqual(lastIdle?.to, 6);
+		assert.strictEqual(lastIdle?.knownStart, true);
+		assert.strictEqual(segments.at(-1)?.knownStart, false);
+		assert.strictEqual(activityWindow(spans, 'dev', 6, 20).lastIdle, undefined);
+	});
 
 	test('what was seen is put together, and what nobody saw stays empty', () => {
 		const spans: ISpan[] = [];
@@ -72,9 +104,9 @@ suite('Agent activity', () => {
 			override readonly onDidChange = Event.None;
 			override readonly ready = Promise.resolve();
 			override readonly home = URI.file('/s/aaaa');
-		}, new class extends mock<IElasticMessageModel>() {
+		}, new class extends mock<IProjectState>() {
 			override readonly onDidChange = Event.None;
-			override get state() { return { connected: false, agents: [], requests: [] }; }
+			override get snapshot() { return { session: 'aaaa', at: Date.now(), state: { connected: false, agents: [], requests: [] }, commands: new Map(), observations: new Map() }; }
 		}, files, new NullLogService(), new class extends mock<ILifecycleService>() { override readonly onWillShutdown = Event.None; }));
 		await Event.toPromise(activity.onDidLoad);
 		assert.strictEqual((await files.readFile(file)).value.toString(), old);
@@ -90,14 +122,18 @@ suite('Agent activity', () => {
 			const lines = async () => (await files.readFile(file)).value.toString().split('\n').filter(line => line);
 			const open = async () => {
 				const changed = store.add(new Emitter<void>());
+				const timer = store.add(new IntervalTimer());
+				timer.cancelAndSet(() => changed.fire(), MIN);
 				const activity = store.add(new AgentActivity(new class extends mock<IAgentSessions>() {
 					override readonly onDidChange = Event.None;
 					override readonly ready = Promise.resolve();
 					override readonly home = URI.file('/s/aaaa');
-				}, new class extends mock<IElasticMessageModel>() {
+				}, new class extends mock<IProjectState>() {
 					override readonly onDidChange = changed.event;
-					override get state() { return { connected: true, agents: [], requests: [] }; }
-					override get allAgents() { return Object.entries(states).map(([name, state]) => ({ name, state, host: 'claude', project: '/' })); }
+					override get snapshot() { return { session: 'aaaa', at: Date.now(), state: { connected: true, agents: [], requests: [] }, commands: new Map(), observations: new Map() }; }
+					override readonly model = new class extends mock<IElasticMessageModel>() {
+						override get allAgents() { return Object.entries(states).map(([name, state]) => ({ name, state, host: 'claude', project: '/' })); }
+					};
 				}, files, new NullLogService(), new class extends mock<ILifecycleService>() { override readonly onWillShutdown = Event.None; }));
 				await settle();
 				return { activity, is: async (now: Record<string, string>) => { states = now; changed.fire(); await settle(); } };

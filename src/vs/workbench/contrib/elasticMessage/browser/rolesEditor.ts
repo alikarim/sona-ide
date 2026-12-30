@@ -29,6 +29,10 @@ import { IEditorGroup } from '../../../services/editor/common/editorGroupsServic
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { IAgentRoles, IListedRole, IRole, LONGEST_ROLE, roleProblem } from './agentRoles.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { builtinBlocks, expandRole, parseContext, projectBlocks } from './roleContext.js';
+import { LONGEST_BRIEF } from './agentGoals.js';
 import { PageInput } from './pages.js';
 
 export class RolesInput extends PageInput {
@@ -50,6 +54,13 @@ export class RolesEditor extends EditorPane {
 	private readonly inForm = this._register(new DisposableStore());
 	private all: readonly IListedRole[] = [];
 	private chosen = 'architect';
+	private filter = '';
+	private folder = '';
+	private contextText = '';
+	private picker!: HTMLSelectElement;
+	private search!: HTMLInputElement;
+	private generation = 0;
+	private refreshPreview?: () => void;
 	/** Retain the original comparison base with each draft across role switches. */
 	private readonly unsaved = new Map<string, { draft: IRole; baseline: IRole | undefined; failed: string | undefined }>();
 	private readonly saves = new Sequencer();
@@ -65,6 +76,8 @@ export class RolesEditor extends EditorPane {
 		@IStorageService storageService: IStorageService,
 		@IAgentRoles private readonly roles: IAgentRoles,
 		@IDialogService private readonly dialogService: IDialogService,
+		@ICommandService private readonly commands: ICommandService,
+		@IWorkspaceContextService private readonly workspace: IWorkspaceContextService,
 		@ILifecycleService lifecycleService: ILifecycleService,
 	) {
 		super(RolesEditor.ID, group, telemetryService, themeService, storageService);
@@ -74,16 +87,77 @@ export class RolesEditor extends EditorPane {
 
 	protected createEditor(parent: HTMLElement): void {
 		this.page = append(parent, $('.elastic-message-page.sona-roles', { tabindex: -1 }));
-		append(this.page, $('h2', undefined, localize('roles', "Roles")));
-		append(this.page, $('p.detail', undefined, localize('roles.detail', "You choose a role when you start an agent. It gets these instructions at the start and keeps them. A change here is for agents that you give the role from now on. Instructions are advice, not a lock: what an agent may do is set in its own program.")));
+		const header = append(this.page, $('.roles-header'));
+		append(header, $('h2', undefined, localize('roles', "Roles")));
+		this.picker = append(header, $<HTMLSelectElement>('select', { 'aria-label': 'Project folder' }));
+		this._register(addDisposableListener(this.picker, 'change', () => this.loadContext(this.picker.value)));
+		const context = this._register(new Button(header, { ...defaultButtonStyles, secondary: true }));
+		context.label = 'Project Context';
+		context.element.classList.add('project-only');
+		this._register(context.onDidClick(() => this.commands.executeCommand('elasticMessage.projectContext', this.folder)));
+		const add = this._register(new Button(header, defaultButtonStyles));
+		add.label = localize('role.add', "New Role");
+		this._register(add.onDidClick(() => this.run(async () => (await this.roles.create()).id)));
+		this._register(addDisposableListener(this.page, 'keydown', event => {
+			if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+				event.preventDefault();
+				event.stopPropagation();
+				this.save();
+			}
+		}));
 		this.notice = append(this.page, $('p.problem', { role: 'alert' }));
 		const columns = append(this.page, $('.columns'));
-		this.list = append(columns, $('.roles', { role: 'group', 'aria-label': localize('roles', "Roles") }));
+		const rail = append(columns, $('.roles-rail'));
+		this.search = append(rail, $<HTMLInputElement>('input', { type: 'search', placeholder: 'Find a role', 'aria-label': 'Find a role' }));
+		this._register(addDisposableListener(this.search, 'input', () => { this.filter = this.search.value.trim().toLowerCase(); this.showList(); }));
+		this.list = append(rail, $('.roles', { role: 'group', 'aria-label': localize('roles', "Roles") }));
 		this.form = append(columns, $('.role'));
+		this._register(this.workspace.onDidChangeWorkspaceFolders(() => this.projects()));
+		this._register(this.roles.onDidChangeContext(folder => {
+			if (folder === this.folder) { this.loadContext(folder); }
+		}));
+	}
+
+	private projects(folder = this.folder): Promise<void> {
+		const folders = this.workspace.getWorkspace().folders.filter(f => f.uri.scheme === 'file');
+		clearNode(this.picker);
+		for (const f of folders) {
+			append(this.picker, $('option', { value: f.uri.toString(), title: f.uri.fsPath }, f.name));
+		}
+		if (folders.some(f => f.uri.toString() === folder)) { this.picker.value = folder; }
+		this.picker.hidden = !folders.length;
+		this.page.classList.toggle('no-project', !folders.length);
+		return this.loadContext(this.picker.value);
+	}
+
+	private async loadContext(folder: string): Promise<void> {
+		const generation = ++this.generation;
+		this.folder = folder;
+		this.contextText = '';
+		this.refreshPreview?.();
+		try {
+			const text = folder ? await this.roles.context(folder) : '';
+			if (this.generation !== generation) { return; }
+			projectBlocks(text);
+			this.contextText = text;
+			this.refreshPreview?.();
+		} catch (error) {
+			if (this.generation === generation) { this.notice.textContent = error.message; }
+		}
+	}
+
+	async reveal(id?: string, folder?: string): Promise<void> {
+		if (folder) { await this.projects(folder); }
+		if (id && this.all.some(r => r.id === id)) {
+			this.search.value = this.filter = '';
+			await this.choose(id);
+			this.list.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
+		}
 	}
 
 	override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
 		await super.setInput(input, options, context, token);
+		await this.projects();
 		await this.load(true);
 	}
 
@@ -98,6 +172,7 @@ export class RolesEditor extends EditorPane {
 			this.save();
 		} else if (this.input) {
 			this.load(); // another window may have changed them
+			this.projects();
 		}
 	}
 
@@ -171,6 +246,7 @@ export class RolesEditor extends EditorPane {
 	private async run(change: () => Promise<string>): Promise<void> {
 		try {
 			await this.save();
+			this.search.value = this.filter = '';
 			await this.choose(await change());
 		} catch (error) {
 			this.notice.textContent = error.message;
@@ -185,6 +261,7 @@ export class RolesEditor extends EditorPane {
 			return;
 		}
 		for (const { id, name, summary, changed } of this.all) {
+			if (!(name + ' ' + summary).toLowerCase().includes(this.filter)) { continue; }
 			const item = append(this.list, $<HTMLButtonElement>('button.item', { type: 'button', 'aria-current': String(id === this.chosen) },
 				$('span.name', undefined, changed ? localize('role.changed', "{0} (changed)", name) : name), $('span.detail', undefined, summary)));
 			this.inList.add(addDisposableListener(item, 'click', () => this.choose(id)));
@@ -192,9 +269,7 @@ export class RolesEditor extends EditorPane {
 				item.focus();
 			}
 		}
-		const add = this.inList.add(new Button(this.list, { ...defaultButtonStyles, secondary: true }));
-		add.label = localize('role.add', "New Role");
-		this.inList.add(add.onDidClick(() => this.run(async () => (await this.roles.create()).id)));
+		if (!this.list.childElementCount) { append(this.list, $('p.detail', undefined, 'No matching roles')); }
 	}
 
 	private state: HTMLElement | undefined;
@@ -205,6 +280,7 @@ export class RolesEditor extends EditorPane {
 		this.inForm.clear();
 		clearNode(this.form);
 		this.state = this.restore = this.discard = undefined;
+		this.refreshPreview = undefined;
 		const role = this.role;
 		if (!this.draft) {
 			this.baseline = role;
@@ -213,8 +289,9 @@ export class RolesEditor extends EditorPane {
 		if (!role) {
 			return;
 		}
+		const details = append(this.form, $('.role-details'));
 		const field = (label: string) => {
-			const field = append(this.form, $('.field'));
+			const field = append(details, $('.field'));
 			append(field, $('.label', undefined, label));
 			return field;
 		};
@@ -235,12 +312,69 @@ export class RolesEditor extends EditorPane {
 		const name = input(localize('role.name', "Name"), values.name, 40);
 		const summary = input(localize('role.summary', "What It Is For"), values.summary, 120);
 		const label = localize('role.instructions', "Instructions");
-		const instructions = append(field(label), $<HTMLTextAreaElement>('textarea.sona-text', { rows: 14, 'aria-label': label }));
+		const bar = append(this.form, $('.role-toolbar'));
+		append(bar, $('strong', undefined, label));
+		const mode = this.inForm.add(new Button(bar, { ...defaultButtonStyles, secondary: true }));
+		const tokens = append(this.form, $('.role-tokens'));
+		const instructions = append(this.form, $<HTMLTextAreaElement>('textarea.sona-text', { rows: 18, 'aria-label': label, spellcheck: false }));
 		instructions.value = values.instructions;
-		this.inForm.add(addDisposableListener(instructions, 'input', () => change({})));
+		const preview = append(this.form, $('pre.role-preview', { 'aria-label': 'Resolved instructions' }));
+		preview.hidden = true;
+		const status = append(this.form, $('p.role-resolution', { role: 'status' }));
+		const tokenListeners = this.inForm.add(new DisposableStore());
+		const resolve = () => {
+			try {
+				const expanded = expandRole(instructions.value, projectBlocks(this.contextText));
+				preview.textContent = expanded || 'No instructions for this role.';
+				status.textContent = expanded.length > LONGEST_BRIEF ? 'Resolved instructions exceed the brief limit. Shorten the role or its project blocks.' : (preview.hidden ? 'Select a block to insert it. ' : '') + expanded.length.toLocaleString() + ' characters after expansion. Existing agents keep their copy.';
+				status.classList.toggle('problem', expanded.length > LONGEST_BRIEF);
+			} catch (error) {
+				status.textContent = error.message;
+				status.classList.add('problem');
+				preview.textContent = '';
+			}
+		};
+		this.refreshPreview = () => {
+			tokenListeners.clear();
+			clearNode(tokens);
+			append(tokens, $('span', undefined, 'Insert'));
+			const { blocks, descriptions } = parseContext(this.contextText);
+			for (const [key, value] of blocks) {
+				const token = '{{' + key + '}}';
+				const description = descriptions.get(key) || builtinBlocks.get(key)?.hint || value.trim() || 'Empty block. Edit Project Context to fill it.';
+				const chip = append(tokens, $<HTMLButtonElement>('button', { type: 'button', title: description, 'aria-description': description }, token));
+				tokenListeners.add(addDisposableListener(chip, 'click', () => {
+					instructions.setRangeText(token, instructions.selectionStart, instructions.selectionEnd, 'end');
+					instructions.focus();
+					change({});
+					resolve();
+				}));
+			}
+			resolve();
+		};
+		this.refreshPreview();
+		mode.label = 'Preview';
+		this.inForm.add(mode.onDidClick(() => {
+			preview.hidden = !preview.hidden;
+			instructions.hidden = tokens.hidden = !preview.hidden;
+			mode.label = preview.hidden ? 'Preview' : 'Edit Instructions';
+			resolve();
+			if (preview.hidden) { instructions.focus(); }
+		}));
+		this.inForm.add(addDisposableListener(instructions, 'input', () => { change({}); resolve(); }));
 		this.state = append(this.form, $('p.hint', { 'aria-live': 'polite' }));
 
 		const buttons = append(this.form, $('.buttons'));
+		const start = this.inForm.add(new Button(buttons, defaultButtonStyles));
+		start.label = 'Start Agent…';
+		start.element.classList.add('project-only');
+		this.inForm.add(start.onDidClick(async () => {
+			await this.save();
+			if (this.draft || this.chosen !== role.id) { return; }
+			try {
+				await this.commands.executeCommand('elasticMessage.startAgent', undefined, role.id, this.folder);
+			} catch (error) { this.notice.textContent = error.message; }
+		}));
 		const discard = this.discard = this.inForm.add(new Button(buttons, { ...defaultButtonStyles, secondary: true }));
 		discard.label = localize('role.discard', "Discard draft");
 		this.inForm.add(discard.onDidClick(async () => {
@@ -298,7 +432,8 @@ export class RolesAction extends Action2 {
 		});
 	}
 
-	async run(accessor: ServicesAccessor): Promise<void> {
-		await accessor.get(IEditorService).openEditor(new RolesInput(), { pinned: true });
+	async run(accessor: ServicesAccessor, id?: string, folder?: string): Promise<void> {
+		const pane = await accessor.get(IEditorService).openEditor(new RolesInput(), { pinned: true, revealIfOpened: true });
+		if (pane instanceof RolesEditor) { await pane.reveal(id, folder); }
 	}
 }

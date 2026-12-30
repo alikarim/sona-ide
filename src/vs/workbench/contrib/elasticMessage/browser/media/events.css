@@ -1,0 +1,30 @@
+.sona-events {
+	box-sizing: border-box;
+	padding: 20px clamp(16px, 4%, 48px) 40px;
+	overflow: auto;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+.sona-events .event-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sona-events .entry { padding: 12px 0; border-bottom: 1px solid var(--vscode-widget-border, #8884); }
+.sona-events .details, .sona-events h2 { flex: 1 1 220px; margin: 0; }
+.sona-events h3 { margin: 24px 0 8px; }
+.sona-events p, .sona-events time { color: var(--vscode-descriptionForeground); margin: 6px 0; }
+.sona-events .event-form:not(:empty) { padding: 16px; margin: 16px 0; background: var(--vscode-editorWidget-background); border-radius: 6px; }
+.sona-events .event-form h3 { margin-top: 0; }
+.sona-events .fields { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); margin-bottom: 12px; }
+.sona-events :is(select, input:not([type=checkbox]), textarea) { display: block; margin-top: 6px; width: 100%; box-sizing: border-box; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); padding: 6px; font: inherit; }
+.sona-events textarea { resize: vertical; }
+.sona-events button { cursor: pointer; padding: 5px 10px; border-radius: 3px; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: 1px solid var(--vscode-button-border, transparent); }
+.sona-events button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+.sona-events button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.sona-events button.primary:hover { background: var(--vscode-button-hoverBackground); }
+.sona-events button:disabled { opacity: .5; cursor: default; }
+.sona-events .error { color: var(--vscode-errorForeground); margin-bottom: 10px; }
+.sona-events select { appearance: auto; cursor: pointer; }
+.sona-events .fields label { min-width: 0; }
+.sona-events .event-form > label { display: block; margin-top: 8px; }
+.sona-events .orchestrator pre { white-space: pre-wrap; font: inherit; user-select: text; }
+.sona-events .orchestrator details { max-height: 260px; overflow: auto; margin-top: 12px; }
+.sona-events .orchestrator summary { cursor: pointer; }
+.sona-events .orchestrator .event-row select { width: auto; margin: 0; }

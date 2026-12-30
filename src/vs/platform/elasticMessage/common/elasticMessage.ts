@@ -3,7 +3,8 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
-import type { IModelCatalog, IModelSettings } from './inference.js';
+import type { ITelemetryLaunch, ITelemetrySnapshot } from './telemetry.js';
+import type { IModelCatalog, IModelSettings, IReviewResponse } from './inference.js';
 import { Event } from '../../../base/common/event.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 
@@ -41,6 +42,9 @@ export interface IEmPart {
 }
 
 export interface IEmAgent {
+	/** Inert operator metadata. Never launch a program or dial a URL from this value. */
+	readonly reach?: { readonly via: string; readonly target: string; readonly resume?: boolean };
+	readonly delivery_waiting?: boolean;
 	readonly name: string;
 	readonly host: string;
 	readonly state: string;
@@ -86,12 +90,40 @@ export interface IEmPage {
 }
 
 export interface IEmState {
+	readonly supportsReach?: boolean;
 	readonly connected: boolean;
 	/** Why there is no connection, for the person. */
 	readonly problem?: string;
 	readonly agents: readonly IEmAgent[];
 	/** Requests that are not closed. */
 	readonly requests: readonly IEmRequest[];
+}
+
+export interface IProcessRow {
+	readonly pid: number;
+	readonly parent: number;
+	readonly program: string;
+	readonly agent?: string;
+	readonly source: 'tree' | 'history' | 'group' | 'folder';
+	readonly confidence: 'confirmed' | 'previously observed' | 'inferred';
+	readonly observedAt: number;
+	readonly seconds: number;
+	readonly cpu: number;
+	readonly memory: number;
+	readonly ports?: readonly number[];
+	readonly quietSince?: number;
+	readonly leftover: boolean;
+}
+
+export interface IProcessReport {
+	readonly samples: Readonly<Record<string, IProcessSample>>;
+	readonly rows: readonly IProcessRow[];
+	readonly limited?: boolean;
+}
+
+export interface IProcessSample {
+	readonly pid: number;
+	readonly commands: readonly IEmCommand[];
 }
 
 /** A command that an agent has started and that still runs. Its arguments are not read. */
@@ -121,7 +153,7 @@ export interface IElasticMessageService {
 	/** The newest messages, or those before a `seq`. */
 	getMessages(session: string, before?: number): Promise<IEmPage>;
 	/** What the agents of a session run now, by their names. */
-	getCommands(session: string): Promise<{ readonly [agent: string]: readonly IEmCommand[] }>;
+	getCommands(session: string): Promise<IProcessReport>;
 	/** The committed design files for a local candidate. */
 	getCandidateDesign(folder: string, commit: string): Promise<Record<string, string>>;
 	agentWorktree(folder: string, session: string, name: string, create: boolean): Promise<string>;
@@ -131,8 +163,12 @@ export interface IElasticMessageService {
 	getInferenceCatalog(): Promise<IModelCatalog>;
 	saveInferenceSettings(settings: IModelSettings): Promise<void>;
 	setInferenceLoaded(id: string, loaded: boolean): Promise<void>;
+	prepareTelemetry(session: string, agent: string, host: string, limit: number): Promise<ITelemetryLaunch>;
+	getTelemetry(session: string, limit: number): Promise<ITelemetrySnapshot>;
+	stopTelemetry(session: string, launch?: string): Promise<void>;
 	prepareComposer(session: string, name: string): Promise<string>;
 	sendDraft(session: string, from: string, pid: number, draft: IEmDraft): Promise<string>;
+	reviewProject(session: string, id: string, external: boolean, prompt: string): Promise<IReviewResponse>;
 	launchInference(id: string, server: boolean): Promise<string[]>;
 	/** The sessions that a window shows now. */
 	getOpen(): Promise<string[]>;

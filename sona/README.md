@@ -41,6 +41,7 @@ What it shows and why: `specs/13-view.md` of Elastic Message.
 | File | Change | Why no other way |
 |---|---|---|
 | `README.md`, `CONTRIBUTING.md`, `SECURITY.md` | Ours | Upstream's speak for Microsoft, and send reports there |
+| `.github/copilot-instructions.md` | Removes a reference to the upstream design skill | The public snapshot omits those skill files |
 | `build/lib/electron.ts` | Names us in the application's own data, beside Microsoft | The build has no option for it |
 | `build/npm/postinstall.ts` | Does not change the Git settings of the clone | They name commits that are not here |
 | `.gitignore` | Leaves out the tools that `build.sh` downloads | |
@@ -119,17 +120,32 @@ Upstream would run the command of each terminal again when the window opens; tha
 |---|---|
 | The agent starts or continues | It is told its own part, from the top down. It stays with it when the conversation is made shorter |
 | The person changes it | An agent that works is told with its next step. One that rests is not woken |
-| It rests for 90 seconds with an open objective, owes nothing and waits for nobody | The list says **Stopped, Goal Open** |
+| It rests with an open objective for the configured interval (90 seconds by default), with no EM request or observed command and sufficient process visibility | The list says **Stopped, Goal Open** |
 | The same, **Remind It Once** is on, and it has worked since it started | It is woken with one short text. Once for each objective, and once more if the goal of the session changes; then only the list says it. **Remind Now** in its menu does it again |
 | The person chooses **Goal Reached** | It is told, and nothing is shown or reminded any more |
 
 Sona sees only that an agent rests, not whether it has finished or gone the wrong way. An agent that is done and says so in its terminal is shown as stopped, too, until the person says that the goal is reached. A step shorter than a second may go unseen. The texts are files in the session's folder (`briefs`), handed over by the engine (`em run --brief`); an agent that can write the person's files can change them. With Antigravity, a change made since the start can get lost when the conversation is made shorter.
 
-**Roles.** An agent can be given one role from a list: Architect, Developer, Reviewer, Tester, Researcher, Writer, Product Owner, Scrum Master, Build Engineer, Merge Request Reviewer, Specification Writer, UI/UX Designer, Wireframe Designer, Data Modeler, Mock Data Generator, or one that the person wrote. The form shows what the role says, and it can be changed there for this agent only. **Agents: Roles** opens the page where roles are written, changed, copied and deleted; the fifteen standard ones can be restored instead of deleted. What is typed there is saved by itself.
+**Roles.** An agent can be given one role from a list: Architect, Developer, Reviewer, Tester, Researcher, Writer, Product Owner, Scrum Master, Build Engineer, Merge Request Reviewer, Specification Writer, UI/UX Designer, Wireframe Designer, Data Modeler, Mock Data Generator, or one that the person wrote. Open **Roles** from the Activity Bar or choose **Edit Roles** beside the picker in Start Agent. Search, create, copy or edit roles. Restore a standard role or delete a custom role. Role edits save automatically. Use **Goal** to change the copy held by one agent.
 
-- The agent is told its role between the goal of the session and its objective, in the same way and at the same times as its goal.
-- It has a copy. A role that is changed later reaches only agents that are given it from then on.
-- A role may have 1500 characters on its page, and all that one agent is told 3000. The forms refuse more, also if a new goal of the session makes it too long for another agent, because the engine would leave out the end, which is the objective.
+### Project Context
+
+Open **Project Context** in the Activity Bar, from **Roles**, or with **Agents: Project Context**. Choose the project folder, select a block and enter its instructions. Switch blocks to edit several before choosing **Save Context**. **Discard Changes** reloads the last saved context for that folder.
+
+| Block | Placeholder | Example |
+| --- | --- | --- |
+| Project | `{{project}}` | Build a desktop notebook for researchers. |
+| Tech Stack | `{{stack}}` | Use TypeScript and SQLite. |
+| Policies | `{{policies}}` | Keep personal data out of logs. |
+| Checks | `{{checks}}` | Run migration tests before handing off schema changes. |
+
+Choose **New Block…**, enter **Best Practices**, then accept or edit the suggested key `best_practices`. Use `{{best_practices}}` in role instructions. Add an optional **Placeholder description** of up to 240 characters, then choose **Save Context**. Hover over the placeholder in Roles to see the description. Only the instructions are inserted into the agent brief. The **⋯** menu beside each block offers **Rename** and **Copy Placeholder**. Renaming preserves the key. Custom blocks also support **Change Placeholder** and **Delete Block**. Update affected role templates manually if you change or delete a key. Enter instructions without the block heading. Use `###` for subheadings because the saved format reserves `##` for block names. Each folder has its own entries in `~/.sona/role-context.json`. Sona does not import instructions from the checkout.
+
+Insert blocks wherever you need them in a role, for example `{{policies}}` and `{{migrations}}`. **Preview** shows the expanded text. The four built-in blocks (project, stack, policies, checks) can be empty. Define custom blocks before starting an agent. Expansion runs once. Keep credentials out of these blocks because the selected agent or server receives the expanded text.
+
+- Each assignment keeps a copy of the resolved role. Changing the template or project context leaves existing assignments unchanged.
+- Templates can contain 10,000 characters. Sona enables the extended Elastic Message brief for up to 12,000 characters including project blocks, the session goal, the objective and acceptance criteria. The form rejects longer briefs. Long instructions consume model context.
+
 - **A role is advice, not a lock.** A reviewer that is told to change no files still can. What an agent may do is set in its own program.
 - They are kept in `~/.sona/roles.json`, for all sessions. A project cannot bring roles along. If the file cannot be read, it is not written over, and the standard roles can still be chosen.
 
@@ -137,11 +153,11 @@ Sona sees only that an agent rests, not whether it has finished or gone the wron
 
 **Models.** See [local models and servers](../README.md#local-models-and-servers). Run `node --test sona/models-test.mjs` for offline installation, discovery and gateway tests. UI part 15 checks provider separation and native EM registration with Pi unavailable.
 
-**Activity Bar.** The nine buttons at the top show Agents (running agents), Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Monitor (items under Worth a Look), Models and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Monitor, Specs, Data Models, Preview, Models and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
+**Activity Bar.** Without an open folder, Sona shows only Roles and Models alongside the standard editor tools. Open a project or continue a session to see all thirteen buttons. They show Project Context, Agents (running agents), Roles, Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Meetings, Events, Monitor (items under Worth a Look), Models and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Meetings, Events, Monitor, Specs, Data Models, Preview, Models and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
 
 **Specs.** Use the book icon or **Agents: Specs**. The Specification Writer role helps draft rules and examples. You enter the proposed text into the form. Write each requirement as an observable EARS rule, such as “When a reviewer requests changes, the system shall block completion.” Give it a Gherkin scenario with Given, When and Then steps. A test name or path is optional. **Save draft** shows selectable Markdown with YAML front matter. Documents live in the session’s `sona.json`. Sona does not write project files, validate EARS grammar or run scenarios.
 
-**Adopt v1** makes that version available in **Plan**. Choose one or more approved requirements during task creation or editing. The owner and reviewers get the selected identifiers, rules, scenarios and test references in their briefs. Keep these short enough for the engine’s 3000-character limit. The Specs page lists linked tasks, branches and candidate commits when available.
+**Adopt v1** makes that version available in **Plan**. Choose one or more approved requirements during task creation or editing. The owner and reviewers get the selected identifiers, rules, scenarios and test references in their briefs. Keep these short enough for the 12,000-character brief limit. The Specs page lists linked tasks, branches and candidate commits when available.
 
 **Revise** keeps earlier versions. Preserve the meaning of numbered requirements and append new ones with **+ Requirement**. Drafts leave assignments and votes intact. Adopting a revision clears open review rounds for tasks linked to that document, even if only its title changed. Withdraw outdated assignments, edit and save affected tasks to relink to the latest version, then reassign. When the assignment or review becomes obsolete, Sona replaces the old brief with a stop instruction and withdraws outstanding reminders. Running commands can still finish. Completed tasks keep their original links and show a follow-up notice. Decide whether to create new work for them.
 
@@ -191,11 +207,31 @@ These checks coordinate cooperating agents. Processes running as the same person
 - What a person asks an agent in its terminal is not a task here, and Sona does not count it. An objective is shown, and only the person says that it is reached.
 - It shows this session only, and it decides nothing: a task that needs the person leads to **Needs You**.
 
+**Project Context → Monitoring** controls the intervals for this workspace. A session scheduler refreshes activity, reminders and relative times, and supplies command observations to Monitor, even while the page is closed. With no live terminal agents, Sona skips process scans. Concurrent scans share one process tree, and each window receives only its session’s commands.
+
+A failed scan or missing process resets the idle countdown. For Antigravity and Pi, an empty result is inconclusive. Local and server models have no shell tools. After 15 minutes by default, a command associated with an idle agent and open objective appears for review. Duration and CPU usage alone do not establish progress or failure. A missed short turn can leave an agent flagged without an automatic wake because Sona did not observe it working.
+
+The recent history lists the latest 50 changes from the session’s `monitoring.jsonl`. It stores only timestamps, agent names and event codes. The journal compacts to 500 entries after 600. A queued reminder can expire before pickup. Resumed work is an observation and does not verify completion. Idle reminders run without a model. The optional supervised Orchestrator requires approval for plan changes.
+
+### Meetings
+
+Choose **Meetings → New Meeting**. Give the meeting a name and agenda. Choose a running agent to send questions through Elastic Message and select up to 16 other attendees. **Select all** captures the current list. Choose **Manual**, **Once** or **Recurring**. **Start Now** also respects the cooldown, run limit and **Log Only** setting. Check the Events log for previews and skipped runs. Times are local. A closed session skips missed runs.
+
+Turn off **Log Only** and confirm to allow live questions. The sender and attendees must be idle with clear process observations or no shell, no recent terminal input, no provider warning and no unrelated open request. Check the attendance list for absences. Each round allows two minutes for replies. Questions ask agents to report status without editing files or running commands. Agents retain their existing tools and permissions.
+
+With two rounds enabled, you can send one follow-up to a respondent about a conflict or dependency. Do this before editing minutes. **Orchestrator** sends the agenda, follow-up and abbreviated replies to the configured review model, which may be an external endpoint. Each draft shares the Orchestrator budget and uses its tool-free gateway. If drafting is unavailable, write minutes yourself.
+
+Review the decisions, blockers and proposed actions. Apply any agreed changes separately in **Plan**. Only the decision you enter for each recipient goes out with their return-to-work message. **Save minutes and adjourn** closes the meeting. After three minutes of review Sona closes automatically without sending draft decisions. Check Conversations for unresolved questions or unconfirmed deliveries. Reloading interrupts a meeting without replaying it.
+
+The session keeps the last 30 meetings in `meetings.jsonl`, including agendas, attendance, minutes and scoped decisions. Replies stay in EM conversations. Drafts may summarize their contents.
+
 **Monitor.** **Agents: Monitor**, also a button in the Activity Bar, shows who works, who rests and why, and who waits for the person: how many now, what is worth a look, and for each agent a strip of its last hour, 8 hours, 24 hours or 7 days.
 
 - **Worth a Look** names an agent that waits in its terminal, a request that only the person can move on, a request that nobody has begun for 10 minutes or whose agent is not running, and an agent that rests with an open objective. Each leads to its place.
-- **Commands Running Now** names the programs that an agent has started and that still run, such as a build or a test, also after its turn has ended: with time, processor and memory, all below it counted together. They are looked for every 5 seconds while the page can be seen, and shown after 5 seconds. Arguments are not read, because they may hold a password. A command is told from a permanent helper (an MCP server) by its terminal: agents cut commands off from theirs. This was seen with Claude Code and Codex; with Antigravity and Pi it was not looked at. A command that has left its agent is not found.
-- The broker knows only the present. So Sona writes each change of state into the session's folder (`activity.jsonl`): names, states and times, and nothing that was said. What is older than two weeks is taken out when the session is opened. No agent is asked, and no model is used.
+- **Commands Running Now** names the programs that an agent has started and that still run, such as a build or a test, also after its turn has ended: with time, processor and memory, all below it counted together. Sona samples terminal agents every 15 seconds in the background and every 5 seconds while Monitor is visible or an agent rests with an open objective. The table shows commands running for at least 5 seconds. Arguments are not read, because they may hold a password. A command is told from a permanent helper (an MCP server) by its terminal: agents cut commands off from theirs. This was seen with Claude Code and Codex; with Antigravity and Pi it was not looked at. A command that has left its agent is not found.
+- While a window observes a session, Sona takes a change cursor before reading the broker lists. A dedicated socket waits up to 20 seconds for changes. Sona groups bursts for 75 ms and refreshes after a wake or timeout. After a reconnect it obtains a fresh cursor. Older brokers get one-second polling. A full observer pool gets the same fallback for 30 seconds before Sona tries again.
+- Optional Reach descriptors and offline delivery hints are read as operator data. Sona does not execute routes, restart participants or retry work. A descriptor is separate from a permission to act.
+- Brief transitions can coalesce between reads. Sona writes each observed change of state into the session's folder (`activity.jsonl`): names, states and times, and nothing that was said. What is older than two weeks is taken out when the session is opened. No agent is asked, and no model is used.
 - It is recorded only while the window of the session is open. Other times stay empty; only a silence of up to three minutes is taken as unchanged. "At least" stands before a time whose beginning was not seen.
 - Subagents are not shown: they work inside the program of their agent.
 - Working means that the program is in a turn. Whether the work is any good, how many tokens it uses, and what it costs are not seen.
@@ -273,7 +309,7 @@ The engine does not open the store of another version, and Sona says so in the v
 | Size of `Sona.app` | 598 MB, of which Electron 278 MB |
 | Window until the workbench is ready | 1.0 s the first time, 0.6 s after (2 runs) |
 | Memory | 1,141 MB in 10 processes. Not compared with unchanged Code - OSS |
-| Changed upstream files | 18 on 2026-12-25; `sona/divergence.sh` lists them |
+| Changed upstream files | 25 modified on 2026-12-30 against Code - OSS 1.151.1. `sona/divergence.sh` counts the 206 deletions separately |
 
 ## Signing
 

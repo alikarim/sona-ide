@@ -24,6 +24,20 @@ class FakeBroker {
 	readonly asked: string[] = [];
 	readonly sockets = new Set<Socket>();
 	private server: Server | undefined;
+	epoch = 'first';
+	revision = 0;
+	watching = false;
+	includeReach = false;
+	onRead?: () => void;
+	closeWatch?: () => void;
+	waiter?: () => void;
+
+	change(): void {
+		this.revision++;
+		const wake = this.waiter;
+		this.waiter = undefined;
+		wake?.();
+	}
 
 	constructor(private readonly path: string) { }
 
@@ -39,6 +53,21 @@ class FakeBroker {
 				for (const line of lines) {
 					const { id, method, params } = JSON.parse(line);
 					this.asked.push(method);
+					if (method === 'changes.wait') {
+						this.closeWatch = () => socket.end();
+						if (!this.watching) {
+							socket.write(JSON.stringify({ id, error: { code: -32601, message: 'unrecognized RPC' } }) + '\n');
+							continue;
+						}
+						const reply = () => socket.write(JSON.stringify({ id, result: { epoch: this.epoch, rev: this.revision, changed: true, reach: true } }) + '\n');
+						if (params.epoch === this.epoch && params.after_rev === this.revision) { this.waiter = reply; }
+						else { reply(); }
+						continue;
+					}
+					if (method === 'participants.list') {
+						this.includeReach = params.include_reach === true;
+						this.onRead?.();
+					}
 					const answer = JSON.stringify({ id, result: this.answer(method, params) }) + '\n';
 					// One after another, but in pieces
 					sending = sending.then(() => new Promise(resolve => socket.write(answer.slice(0, 7), () => setImmediate(() => socket.write(answer.slice(7), () => resolve())))));
@@ -113,6 +142,76 @@ suite('ElasticMessageService', () => {
 		} finally { server.close(); }
 	});
 
+	test('unknown_method uses the original poll once per interval without probing again', async () => {
+		await broker.start();
+		store.add(service.onDidChangeState(() => {}));
+		await Event.toPromise(service.onDidChangeState);
+		await service.getMessages();
+		broker.seqs.push(1);
+		await Event.toPromise(service.onDidReceiveMessages);
+		assert.deepStrictEqual(received, [1]);
+		assert.strictEqual(broker.asked.filter(m => m === 'changes.wait').length, 1);
+		assert.strictEqual(broker.includeReach, false);
+	});
+
+	test('a replacement broker can upgrade a polling connection without stale reads', async () => {
+		await broker.start();
+		store.add(service.onDidChangeState(() => {}));
+		await Event.toPromise(service.onDidChangeState);
+		await broker.stop();
+		broker.watching = true;
+		await broker.start();
+		for (let i = 0; i < 300 && !broker.waiter; i++) { await new Promise(resolve => setTimeout(resolve, 10)); }
+		assert.ok(broker.waiter);
+		assert.strictEqual(broker.asked.filter(m => m === 'participants.list').length, 2);
+		assert.ok((await service.getState()).connected);
+	});
+
+	test('an ended observer between refreshes is replaced without dropping the RPC socket', async () => {
+		broker.watching = true;
+		await broker.start();
+		store.add(service.onDidChangeState(() => {}));
+		const waiting = async () => {
+			for (let i = 0; i < 150 && !broker.waiter; i++) { await new Promise(resolve => setTimeout(resolve, 10)); }
+			assert.ok(broker.waiter);
+		};
+		await waiting();
+		broker.change();
+		broker.closeWatch!();
+		await waiting();
+		assert.strictEqual(broker.asked.filter(m => m === 'requests.list').length, 2);
+		assert.strictEqual(broker.sockets.size, 2);
+	});
+
+	test('watch captures changes during reads, coalesces bursts and keeps ordinary RPCs usable', async () => {
+		broker.watching = true;
+		broker.onRead = () => { broker.onRead = undefined; broker.change(); };
+		await broker.start();
+		const listener = service.onDidChangeState(() => {});
+		const settled = async () => {
+			for (let i = 0; i < 200 && !broker.waiter; i++) { await new Promise(resolve => setTimeout(resolve, 10)); }
+			assert.ok(broker.waiter);
+		};
+		try {
+			await settled();
+			assert.strictEqual(broker.includeReach, true);
+			assert.strictEqual(broker.sockets.size, 2);
+			assert.strictEqual(broker.asked.filter(m => m === 'requests.list').length, 2);
+			await service.getMessages();
+			for (let i = 1; i <= 10; i++) { broker.seqs.push(i); broker.change(); }
+			await settled();
+			assert.deepStrictEqual(received, broker.seqs);
+			await new Promise(resolve => setTimeout(resolve, 1150));
+			assert.strictEqual(broker.asked.filter(m => m === 'requests.list').length, 3);
+			broker.epoch = 'replacement';
+			broker.change();
+			await settled();
+			assert.strictEqual(broker.asked.filter(m => m === 'requests.list').length, 4);
+		} finally { listener.dispose(); }
+		await Promise.all([...broker.sockets].map(socket => new Promise(resolve => socket.once('close', resolve))));
+		assert.strictEqual(broker.sockets.size, 0);
+	});
+
 	test('the final unsubscribe stops catch-up before requesting another page', async () => {
 		await broker.start();
 		const active = service.onDidChangeState(() => {});
@@ -167,10 +266,19 @@ suite('ElasticMessageService', () => {
 		await assert.rejects(channel.call('window:2', 'getState', ['abcd']));
 		const draft = { kind: 'ask', to: 'codex', text: 'Review this' };
 		await assert.rejects(channel.call('window:2', 'prepareComposer', ['abcd', 'model']));
+		const review = ['abcd', 'a'.repeat(24), false, 'Review'];
+		assert.strictEqual(await channel.call('window:1', 'reviewProject', review), true);
+		await assert.rejects(channel.call('window:2', 'reviewProject', review));
+		await assert.rejects(channel.call('window:1', 'reviewProject', ['abcd', '../config', false, 'Review']));
+		await assert.rejects(channel.call('window:1', 'reviewProject', [...review.slice(0, 3), 'a'.repeat(20001)]));
 		await assert.rejects(channel.call('window:2', 'sendDraft', ['abcd', 'model', 123, draft]));
 		await assert.rejects(channel.call('window:1', 'sendDraft', ['abcd', 'model', 123, { ...draft, kind: 'answer' }]));
 		await assert.rejects(channel.call('window:1', 'sendDraft', ['abcd', 'model', 123, { ...draft, to: 'model' }]));
 		await assert.rejects(channel.call('window:1', 'getCommands', ['efgh']));
+		await assert.rejects(channel.call('window:2', 'prepareTelemetry', ['abcd', 'dev', 'claude', 100]));
+		await assert.rejects(channel.call('window:1', 'prepareTelemetry', ['abcd', 'dev', 'unknown', 100]));
+		await assert.rejects(channel.call('window:1', 'getTelemetry', ['abcd', 501]));
+		await assert.rejects(channel.call('window:1', 'stopTelemetry', ['efgh']));
 		await assert.rejects(channel.call('window:1', 'getMessages', ['abcd', -1]));
 		await assert.rejects(channel.call('window:1', 'agentWorktree', ['/other', 'abcd', 'test', true]));
 		await assert.rejects(channel.call('window:1', 'getCandidateDesign', ['/other', 'a'.repeat(40)]));
@@ -258,7 +366,7 @@ suite('ElasticMessageService', () => {
 		await broker.start();
 		await Event.toPromise(service.onDidChangeState);
 		await service.getMessages();
-		assert.deepStrictEqual([...new Set(broker.asked)].sort(), ['messages.list', 'participants.list', 'requests.list']);
+		assert.deepStrictEqual([...new Set(broker.asked)].sort(), ['changes.wait', 'messages.list', 'participants.list', 'requests.list']);
 	});
 
 	test('each session has a broker of its own, and one without agents needs none', async () => {

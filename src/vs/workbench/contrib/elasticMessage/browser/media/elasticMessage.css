@@ -388,23 +388,103 @@
 	outline-offset: -1px;
 }
 
-.sona-roles .columns {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 16px 24px;
-	margin-top: 12px;
+.sona-role-picker {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: 12px;
+	align-items: center;
 }
 
-.sona-roles .roles {
-	flex: 1 1 200px;
+.sona-role-link, .sona-roles .role-tokens button {
+	border: none;
+	background: none;
+	color: var(--vscode-textLink-foreground);
+	font: inherit;
+	cursor: pointer;
+}
+
+.sona-role-link:hover { text-decoration: underline; }
+
+.elastic-message-page.sona-roles {
 	display: flex;
 	flex-direction: column;
-	gap: 2px;
+	container-type: inline-size;
+	padding: 16px 22px;
 }
 
-.sona-roles .role {
-	flex: 3 1 340px;
+.elastic-message-page.sona-roles > * { max-width: none; }
+.sona-roles.no-project .project-only, .sona-roles [hidden], .sona-roles .problem:empty { display: none !important; }
+
+.sona-roles .roles-header, .sona-roles .role-toolbar, .sona-roles .role-tokens {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.sona-roles .roles-header h2 { margin-right: auto; font-size: 18px; }
+.sona-roles .monaco-button { width: auto; white-space: nowrap; }
+.sona-roles .roles-header select, .sona-roles .roles-rail input, .sona-project-context .block-description input {
+	box-sizing: border-box;
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 4px;
+	font: inherit;
+	color: var(--vscode-input-foreground);
+	background: var(--vscode-input-background);
+	padding: 5px 8px;
+	max-width: 100%;
+}
+.sona-roles .roles-header select { max-width: 200px; }
+.sona-roles .roles-rail input { width: 100%; margin-bottom: 10px; }
+.sona-roles .columns {
+	display: grid;
+	grid-template-columns: clamp(195px, 24%, 300px) minmax(0, 1fr);
+	flex: 1;
+	min-height: 460px;
+	gap: 22px;
+	margin-top: 16px;
+	padding-top: 16px;
+	border-top: 1px solid var(--vscode-panel-border);
+}
+.sona-roles .roles-rail, .sona-roles .roles, .sona-roles .role {
+	min-height: 0;
 	min-width: 0;
+	display: flex;
+	flex-direction: column;
+}
+.sona-roles .roles-rail { padding-right: 14px; border-right: 1px solid var(--vscode-panel-border); }
+.sona-roles .roles { gap: 3px; overflow: auto; }
+.sona-roles .item { flex: none; overflow-wrap: anywhere; }
+.sona-roles .role-details { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(160px, 2fr); gap: 14px; }
+.sona-roles .role-toolbar { justify-content: space-between; margin-bottom: 8px; }
+.sona-roles .role-tokens { font-size: 12px; margin-bottom: 8px; color: var(--vscode-descriptionForeground); }
+.sona-roles .role-tokens button {
+	padding: 3px 6px;
+	font-family: var(--monaco-monospace-font);
+	background: var(--vscode-textCodeBlock-background);
+	border-radius: 3px;
+}
+.sona-roles .role-tokens button:hover { background: var(--vscode-list-hoverBackground); }
+.sona-roles .role .sona-text, .sona-roles .role-preview {
+	flex: 1 1 0;
+	min-height: 210px;
+	padding: 14px 16px;
+	resize: none;
+	line-height: 1.65;
+	font-family: var(--monaco-monospace-font);
+	font-size: 13px;
+	overflow: auto;
+	margin: 0 0 8px;
+}
+.sona-roles .role-preview { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--vscode-textCodeBlock-background); }
+.sona-roles .role-resolution { margin: 0 0 5px; color: var(--vscode-descriptionForeground); }
+.sona-roles .role-context h3 { margin: 0; }
+.sona-roles .buttons { flex-wrap: wrap; }
+@container (max-width: 650px) {
+	.sona-roles .columns { display: flex; flex-direction: column; min-height: 690px; gap: 10px; }
+	.sona-roles .roles-rail { height: 150px; border: none; padding: 0; }
+	.sona-roles .role { flex: 1; }
+	.sona-roles .role-details { display: block; }
 }
 
 .sona-roles .item {
@@ -743,6 +823,14 @@
 	color: var(--vscode-editorWarning-foreground);
 }
 
+.sona-live .look.provider-error .codicon {
+	color: var(--vscode-editorError-foreground);
+}
+
+.sona-live .look.provider-pending .codicon {
+	color: var(--vscode-descriptionForeground);
+}
+
 .sona-live .look .title,
 .sona-live .look .detail,
 .sona-live .who > span {
@@ -786,7 +874,7 @@
 
 .sona-live .strip-row {
 	display: grid;
-	grid-template-columns: 190px minmax(160px, 1fr) 210px;
+	grid-template-columns: 198px minmax(160px, 1fr) 368px;
 	gap: 0 14px;
 	align-items: center;
 	padding: 6px 0;
@@ -806,6 +894,13 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.sona-live .who > .live-state {
+	white-space: normal;
+	overflow: visible;
+	overflow-wrap: anywhere;
+	line-height: 1.45;
 }
 
 .sona-live .who .codicon {
@@ -848,6 +943,7 @@
 
 .sona-live .part.blocked {
 	min-width: 3px;
+	z-index: 1;
 }
 
 .sona-live .part.idle,
@@ -886,9 +982,13 @@
 	display: none;
 	position: absolute;
 	bottom: calc(100% + 2px);
-	z-index: 1;
+	z-index: 2;
 	padding: 2px 8px;
-	white-space: nowrap;
+	box-sizing: border-box;
+	width: min(100%, 350px);
+	left: clamp(0px, calc(var(--position, 50%) - 175px), max(0px, 100% - 350px));
+	white-space: normal;
+	overflow-wrap: anywhere;
 	pointer-events: none;
 	color: var(--vscode-editorHoverWidget-foreground);
 	background: var(--vscode-editorHoverWidget-background);
@@ -896,13 +996,19 @@
 	border-radius: 3px;
 }
 
-.sona-live .strip:hover .tip {
+.sona-live .strip:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.sona-live .strip:hover .tip,
+.sona-live .strip:focus-visible .tip {
 	display: block;
 }
 
 .sona-live .sums {
 	display: grid;
-	grid-template-columns: repeat(3, 1fr);
+	grid-template-columns: repeat(4, minmax(0, 1fr));
 	gap: 8px;
 	text-align: right;
 	white-space: nowrap;
@@ -910,20 +1016,47 @@
 	font-variant-numeric: tabular-nums;
 }
 
-/* Beside a terminal the times go below their strip. */
-@container (max-width: 640px) {
+.sona-live .sum-value { display: block; }
+
+.sona-live .sum-label {
+	display: none;
+	color: var(--vscode-descriptionForeground);
+}
+
+.sona-live .sums > span {
+	white-space: normal;
+}
+
+@container (max-width: 870px) {
 	.sona-live .strip-row {
-		grid-template-columns: 150px minmax(0, 1fr);
+		grid-template-columns: 174px minmax(0, 1fr);
 	}
 
-	.sona-live .who > span {
-		white-space: normal;
-	}
+	.sona-live .axis-row .sums { display: none; }
 
 	.sona-live .sums {
 		grid-column: 2;
-		margin-top: 4px;
+		margin-top: 5px;
+		text-align: left;
 	}
+
+	.sona-live .sum-label { display: block; }
+	.sona-live .ticks span:nth-child(even) { display: none; }
+}
+
+@container (max-width: 570px) {
+	.sona-live .strip-row {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 6px;
+	}
+
+	.sona-live .axis-row .who { display: none; }
+	.sona-live .sums { grid-column: 1; }
+}
+
+@container (max-width: 355px) {
+	.sona-live .sums { grid-template-columns: 1fr 1fr; }
+	.sona-live .ticks span:nth-child(3) { display: none; }
 }
 
 /* The person's plan */
@@ -1084,3 +1217,56 @@
 	.sona-chat .provider, .sona-chat meter, .sona-chat .status { display: none; }
 	.sona-chat footer, .sona-chat .thread { width: calc(100% - 24px); }
 }
+
+.sona-project-context .context-status { margin: 10px 0 0; color: var(--vscode-descriptionForeground); }
+.sona-project-context .context-status.problem { color: var(--vscode-errorForeground); }
+.sona-project-context .roles-rail { gap: 12px; }
+.sona-project-context .roles { flex: 1; }
+.sona-project-context .item { gap: 4px; padding: 10px; }
+.sona-project-context .item code { font-family: var(--monaco-monospace-font); color: var(--vscode-textLink-foreground); }
+.sona-project-context .role-toolbar { font-size: 15px; }
+.sona-project-context .block-description { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; margin: 6px 0 16px; }
+.sona-project-context .block-description input { width: 100%; }
+.sona-project-context .block-description input:focus { outline: 1px solid var(--vscode-focusBorder); }
+.sona-project-context .role > .detail { margin: 4px 0 8px; }
+.sona-project-context .buttons { align-items: center; }
+.sona-project-context .buttons .detail { margin-right: auto; }
+@container (max-width: 650px) {
+	.sona-project-context .roles-rail { height: 205px; }
+}
+
+.sona-project-context .block-row { display: flex; align-items: center; border-radius: 4px; }
+.sona-project-context .block-row .item { flex: 1; min-width: 0; }
+.sona-project-context .block-row:has([aria-current="true"]) { background: var(--vscode-list-inactiveSelectionBackground); color: var(--vscode-list-inactiveSelectionForeground, inherit); }
+.sona-project-context .block-more { background: transparent; border: none; color: inherit; cursor: pointer; padding: 4px; margin-right: 4px; border-radius: 4px; }
+.sona-project-context .block-more:hover { background: var(--vscode-toolbar-hoverBackground); }
+.sona-project-context .block-more:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+
+.sona-project-context .monitoring-settings {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+	gap: 32px;
+	overflow: auto;
+	padding: 8px 2px;
+}
+.sona-project-context .monitoring-settings h3 { margin: 18px 0 10px; font-size: 15px; }
+.sona-project-context .monitoring-settings .interval {
+	display: grid;
+	grid-template-columns: 1fr 78px auto;
+	gap: 6px 10px;
+	align-items: center;
+	margin: 18px 0;
+}
+.sona-project-context .interval input {
+	font: inherit;
+	color: var(--vscode-input-foreground);
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 4px;
+	padding: 5px 8px;
+	min-width: 0;
+}
+.sona-project-context .interval .detail { grid-column: 1 / -1; }
+.sona-project-context .observation { display: flex; gap: 12px; align-items: baseline; border-bottom: 1px solid var(--vscode-panel-border); padding: 9px 0; overflow-wrap: anywhere; }
+.sona-project-context .observation time { flex: none; }
+.sona-project-context .observation span:last-child { margin-left: auto; text-align: right; }

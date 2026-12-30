@@ -9,6 +9,53 @@ import { stripVTControlCharacters } from 'node:util';
 const { hook, tools, notice, history: baseHistory } = JSON.parse(process.env.EM_MODEL_LAUNCH);
 delete process.env.EM_MODEL_LAUNCH;
 const chat = process.env.SONA_CHAT === '1';
+const endpoint = process.env.SONA_OTLP_ENDPOINT;
+const bearer = process.env.SONA_OTLP_TOKEN;
+delete process.env.SONA_OTLP_ENDPOINT;
+delete process.env.SONA_OTLP_TOKEN;
+const observing = /^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint) && /^[a-f0-9]{64}$/.test(bearer);
+let pendingExports = 0;
+function report(signal, body) {
+	if (pendingExports >= 8) { return; }
+	pendingExports++;
+	fetch(endpoint + '/v1/' + signal, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(1500),
+		headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + bearer }, body: JSON.stringify(body)
+	}).then(r => r.body?.cancel()).catch(() => {}).finally(() => pendingExports--);
+}
+// Both the streaming SDK and terminal client use this boundary. Do not forward provider error bodies.
+async function providerFetch(input, init) {
+	const start = Date.now();
+	const response = await fetch(input, init);
+	const status = response.status;
+	if (![401, 403, 429].includes(status)) { return response; }
+	const now = Date.now();
+	if (observing) {
+		const attrs = [{ key: 'status_code', value: { intValue: String(status) } }];
+		const retry = status === 429 && response.headers.get('retry-after')?.trim();
+		if (retry) {
+			const at = /^\d{1,12}$/.test(retry) ? now + Number(retry) * 1000
+				: /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(retry) ? Date.parse(retry) : NaN;
+			if (Number.isSafeInteger(at)) { attrs.push({ key: 'sona.reset_ms', value: { intValue: String(Math.max(now, at)) } }); }
+		}
+		const span = { name: 'sona.request_error', traceId: randomUUID().replaceAll('-', ''), spanId: randomUUID().replaceAll('-', '').slice(0, 16),
+			startTimeUnixNano: String(start) + '000000', endTimeUnixNano: String(now) + '000000', attributes: attrs, status: { code: 2 } };
+		report('traces', { resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] });
+	}
+	void response.body?.cancel().catch(() => {});
+	const message = status === 429 ? 'Rate limited' : status === 401 ? 'Authentication required' : 'Access denied';
+	return Response.json({ error: { message } }, { status });
+}
+function measure(start, messages, answer, total) {
+	const end = Math.max(Date.now(), start + 1);
+	const time = ms => String(BigInt(ms) * 1000000n);
+	const estimated = !Number.isSafeInteger(total) || total <= 0;
+	const tokens = estimated ? Math.ceil((JSON.stringify(messages).length + JSON.stringify(answer).length) / 4) : total;
+	const span = { name: 'sona.completion', traceId: randomUUID().replaceAll('-', ''), spanId: randomUUID().replaceAll('-', '').slice(0, 16),
+		startTimeUnixNano: time(start), endTimeUnixNano: time(end) };
+	report('traces', { resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] });
+	const point = { startTimeUnixNano: time(start), timeUnixNano: time(end), asInt: String(tokens), attributes: [{ key: 'estimated', value: { boolValue: estimated } }] };
+	report('metrics', { resourceMetrics: [{ scopeMetrics: [{ metrics: [{ name: 'sona.tokens', sum: { aggregationTemporality: 1, isMonotonic: true, dataPoints: [point] } }] }] }] });
+}
 const emit = value => { if (chat) { process.stdout.write('\x1e' + JSON.stringify(value) + '\n'); } };
 function readConfig(file) {
 	const config = JSON.parse(readFileSync(file, 'utf8'));
@@ -137,22 +184,28 @@ async function complete(turn) {
 	for (let step = 0; step < 12 && !closing; step++) {
 		request.signal.throwIfAborted();
 		const messages = [system, ...recent(context * 2).flat().filter(m => !m.direct).map(({ peer, files, tools, ...m }) => m)];
-		let answer;
+		let answer, total;
+		const started = Date.now();
 		if (chat) {
 			const { completion } = await import('./model-stream.mjs');
-			answer = await completion(config, messages, available, request.signal, emit);
+			answer = await completion(config, messages, available, request.signal, providerFetch, value => {
+				if (value.type === 'usage') { total = value.tokens; }
+				emit(value);
+			});
 		} else {
-			const response = await fetch(baseUrl + '/chat/completions', {
+			const response = await providerFetch(baseUrl + '/chat/completions', {
 				method: 'POST', headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
 				body: JSON.stringify({ model: id, messages, tools: functions, stream: false, max_tokens: Math.min(2048, Math.floor(context / 4)) }),
 				signal: request.signal
 			});
 			const data = await response.json();
 			if (!response.ok) { throw new Error(data.error?.message ?? 'Model returned HTTP ' + response.status); }
+			total = data.usage?.total_tokens;
 			answer = data.choices?.[0]?.message;
 		}
 		request.signal.throwIfAborted();
 		if (!answer || answer.role !== 'assistant') { throw new Error('Invalid completion from model.'); }
+		if (observing) { measure(started, messages, answer, total); }
 		const calls = answer.tool_calls ?? [];
 		if (!available.length && calls.length) { throw new Error('EM tools are off for this prompt.'); }
 		if (!Array.isArray(calls) || calls.length > 16) { throw new Error('Invalid tool calls.'); }

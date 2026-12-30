@@ -25,7 +25,8 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { ActivityBarPosition, LayoutSettings } from '../../../services/layout/browser/layoutService.js';
 import { IAgentGoals } from './agentGoals.js';
 import { showConversation, showDecision } from './conversationViews.js';
-import { agentStateLabel, displayName, IElasticMessageModel } from './elasticMessageModel.js';
+import { IProjectState } from './projectState.js';
+import { agentStateLabel, displayName } from './elasticMessageModel.js';
 import { agentIcon } from './elasticMessageViews.js';
 import { editGoal } from './goalFields.js';
 import { IPageContent, LivePage, PageInput } from './pages.js';
@@ -61,13 +62,13 @@ export class TasksEditor extends LivePage {
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IThemeService themeService: IThemeService,
 		@IStorageService storageService: IStorageService,
-		@IElasticMessageModel model: IElasticMessageModel,
+		@IProjectState project: IProjectState,
 		@IContextViewService contextViewService: IContextViewService,
 		@IAgentGoals private readonly goals: IAgentGoals,
 		@IHoverService private readonly hoverService: IHoverService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 	) {
-		super(TasksEditor.ID, localize('tasks', "Tasks"), 30_000, group, telemetryService, themeService, storageService, model, contextViewService);
+		super(TasksEditor.ID, localize('tasks', "Tasks"), group, telemetryService, themeService, storageService, project, contextViewService);
 		this._register(goals.onDidChange(() => this.changed()));
 	}
 
@@ -91,7 +92,7 @@ export class TasksEditor extends LivePage {
 	}
 
 	protected getContent(now: number): IPageContent {
-		const { state } = this.model;
+		const { state } = this.project.snapshot;
 		this.readOlder();
 		const all = tasksOf(this.model.threads, state.requests, now);
 		this.showNames([...new Set([...state.agents.map(({ name }) => name), ...all.map(({ to }) => to)])].sort());
@@ -114,7 +115,7 @@ export class TasksEditor extends LivePage {
 
 	private render(tasks: readonly ITask[], agents: readonly string[], now: number): HTMLElement[] {
 		if (!agents.length) {
-			return [$('p.detail', undefined, this.model.state.connected ? localize('tasks.empty', "No agent works in this session yet. Tasks appear here when agents give them to each other.") : this.model.state.problem ?? localize('tasks.connecting', "Connecting to the Elastic Message broker…"))];
+			return [$('p.detail', undefined, this.project.snapshot.state.connected ? localize('tasks.empty', "No agent works in this session yet. Tasks appear here when agents give them to each other.") : this.project.snapshot.state.problem ?? localize('tasks.connecting', "Connecting to the Elastic Message broker…"))];
 		}
 		const periods = periodsOf(tasks, this.days, now);
 		const inRange = tasks.filter(task => !isOpen(task) && (task.ended ?? task.asked) >= periods[0].from);
@@ -147,7 +148,7 @@ export class TasksEditor extends LivePage {
 		const head = [localize('col.agent', "Agent"), localize('col.objective', "Objective"), localize('col.now', "Working On"), localize('col.open', "Open"), localize('col.done', "Done"), localize('col.time', "Typical Time"), ''];
 		const body = $('tbody');
 		for (const name of agents) {
-			const known = this.model.state.agents.find(agent => agent.name === name);
+			const known = this.project.snapshot.state.agents.find(agent => agent.name === name);
 			const work = this.goals.workOf(name);
 			const stopped = this.goals.hasStopped(name);
 			const { icon, tone } = agentIcon(known?.state ?? 'gone');

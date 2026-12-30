@@ -39,6 +39,17 @@ for (const chat of [false, true]) {
 }
 
 async function exercise(t, chat) {
+	const exports = [];
+	const receiver = createServer(async (req, res) => {
+		let body = '';
+		for await (const chunk of req) { body += chunk; }
+		exports.push({ url: req.url, auth: req.headers.authorization, body });
+		res.end('{}');
+	});
+	receiver.listen(0, '127.0.0.1');
+	await once(receiver, 'listening');
+	t.after(() => receiver.close());
+	const endpoint = 'http://127.0.0.1:' + receiver.address().port;
 	if (chat) {
 		await access(join(dirname(em), 'model-stream.mjs')).catch(() => assert.fail('Missing model-stream.mjs beside em. Run node sona/chat/build.mjs for the development binary.'));
 	}
@@ -55,6 +66,17 @@ async function exercise(t, chat) {
 		}
 		assert.fail('Expected ' + text + ' in ' + agents.map(a => a.output).join('\n'));
 	}
+	// Output can be a streamed delta or an earlier turn's acknowledgement.
+	// After seeing the expected text, wait for both agents to finish saving.
+	async function settled() {
+		const deadline = Date.now() + 60000;
+		do {
+			const { agents } = status();
+			if (['alpha', 'beta'].every(name => agents.some(a => a.name === name && a.state === 'idle'))) { return; }
+			await wait(100);
+		} while (Date.now() < deadline);
+		assert.fail('Timed out waiting for alpha and beta to become idle');
+	}
 	const calls = [];
 	const server = createServer(async (req, res) => {
 		let raw = '';
@@ -62,6 +84,11 @@ async function exercise(t, chat) {
 		const { messages, tools, stream } = JSON.parse(raw);
 		const last = messages.at(-1);
 		calls.push({ messages, tools });
+		if (last.content === 'Simulate limit') {
+			res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '90' });
+			res.end(JSON.stringify({ error: { message: 'PRIVATE_PROVIDER_BODY' } }));
+			return;
+		}
 		const message = { role: 'assistant', content: 'Acknowledged.' };
 		function invoke(name, args) {
 			message.content = null;
@@ -74,7 +101,7 @@ async function exercise(t, chat) {
 		} else if (last.content === 'History') {
 			message.content = messages.some(m => m.content?.includes('Total is 21.')) ? 'Earlier answer available.' : 'Lost history.';
 		}
-		if (!stream) { res.end(JSON.stringify({ choices: [{ message }] })); return; }
+		if (!stream) { res.end(JSON.stringify({ usage: { total_tokens: 23 }, choices: [{ message }] })); return; }
 		if (message.tool_calls) { message.tool_calls[0].index = 0; }
 		res.writeHead(200, { 'Content-Type': 'text/event-stream' });
 		const send = (delta, finish_reason) => res.write('data: ' + JSON.stringify({
@@ -111,7 +138,7 @@ async function exercise(t, chat) {
 	async function start(name, resume = false) {
 		const config = await pool.launch(model.id, true);
 		const child = spawn('/usr/bin/python3', ['-c', pty, em, '--home', home, 'run', 'server', '--name', name,
-			'--brief', join(root, 'brief'), '--resume-or-new', '--', ...config], { cwd: join(root, 'project'), env: { SONA_CHAT: chat ? '1' : '0', HOME: root, PATH: join(root, 'bin') + ':/usr/bin:/bin' } });
+			'--brief', join(root, 'brief'), '--resume-or-new', '--', ...config], { cwd: join(root, 'project'), env: { SONA_OTLP_ENDPOINT: endpoint, SONA_OTLP_TOKEN: 'a'.repeat(64), SONA_CHAT: chat ? '1' : '0', HOME: root, PATH: join(root, 'bin') + ':/usr/bin:/bin' } });
 		const agent = { child, output: '' };
 		agents.push(agent);
 		for (const stream of [child.stdout, child.stderr]) { stream.on('data', chunk => agent.output += chunk); }
@@ -133,6 +160,8 @@ async function exercise(t, chat) {
 	} else { alpha.child.stdin.write(command('send', 'Question')); }
 	await until(beta, 'What is the total?');
 	await until(alpha, 'Total is 21.');
+	await until(alpha, 'Acknowledged.');
+	await settled();
 	assert.equal(status().requests[0].state, 'answered');
 	if (chat) {
 		assert.ok(calls[0].messages.at(-1).content.includes('from="alpha"'));
@@ -141,11 +170,29 @@ async function exercise(t, chat) {
 		assert.equal(status().requests.length, 1);
 	}
 	assert.ok(calls.every(c => c.tools.some(tool => tool.function.name === 'answer')));
-	await until(alpha, 'Acknowledged.');
 	assert.ok(calls.length && calls.every(c => c.messages[0].content.includes('Revised objective') && !c.messages[0].content.includes('Old objective')));
 	await stop(alpha);
 	const resumed = await start('alpha', true);
+	resumed.child.stdin.write(command('send', 'Simulate limit'));
+	await until(resumed, 'Rate limited');
+	await settled();
 	resumed.child.stdin.write(command('send', 'History'));
 	await until(resumed, 'Earlier answer available.');
+	await settled();
 	assert.equal((await pool.catalog()).models[0].requests, calls.length);
+	const completion = () => exports.some(e => e.url === '/v1/traces' && e.body.includes('sona.completion'));
+	const metrics = () => exports.some(e => e.url === '/v1/metrics' && e.body.includes(chat ? '"boolValue":true' : '"asInt":"23"'));
+	const failure = () => exports.find(e => e.body.includes('sona.request_error'));
+	for (let i = 0; i < 50 && !(failure() && completion() && metrics()); i++) { await wait(50); }
+	assert.ok(!resumed.output.includes('PRIVATE_PROVIDER_BODY') && exports.every(e => !e.body.includes('PRIVATE_PROVIDER_BODY')));
+	const error = failure();
+	assert.ok(error);
+	const span = JSON.parse(error.body).resourceSpans[0].scopeSpans[0].spans[0];
+	assert.deepEqual(span.attributes, [
+		{ key: 'status_code', value: { intValue: '429' } },
+		{ key: 'sona.reset_ms', value: { intValue: String(Number(BigInt(span.endTimeUnixNano) / 1000000n) + 90000) } }
+	]);
+	assert.ok(completion(), 'missing completion span');
+	assert.ok(metrics(), 'missing token metric');
+	assert.ok(exports.every(e => e.auth === 'Bearer ' + 'a'.repeat(64) && !/Question|Total is 21|Earlier answer/.test(e.body)));
 }

@@ -19,7 +19,8 @@ import { IEditorGroup } from '../../../services/editor/common/editorGroupsServic
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { briefOf, IAgentGoals, LONGEST_BRIEF } from './agentGoals.js';
 import { IAgentSessions } from './agentSessions.js';
-import { displayName, IElasticMessageModel } from './elasticMessageModel.js';
+import { IProjectState } from './projectState.js';
+import { displayName } from './elasticMessageModel.js';
 import { CandidateInput } from './designEditor.js';
 import { PageInput } from './pages.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -68,11 +69,11 @@ export class PlanEditor extends EditorPane {
 		@IElasticMessageService private readonly service: IElasticMessageService,
 		@IWorkspaceContextService private readonly workspace: IWorkspaceContextService,
 		@IWorkspaceTrustManagementService private readonly trust: IWorkspaceTrustManagementService,
-		@IElasticMessageModel private readonly model: IElasticMessageModel,
+		@IProjectState private readonly projectState: IProjectState,
 	) {
 		super(PlanEditor.ID, group, telemetry, theme, storage);
 		this._register(sessions.onDidChangePlan(() => this.refresh()));
-		this._register(model.onDidChange(() => this.refresh()));
+		this._register(projectState.model.onDidChange(() => this.refresh()));
 		this._register(goals.onDidChange(() => this.refresh()));
 		this._register(sessions.onDidChange(() => {
 			this.editing = false;
@@ -122,7 +123,7 @@ export class PlanEditor extends EditorPane {
 	}
 
 	private state(t: IPlanTask) {
-		return situation(this.plan, t, this.model.state, this.goals.workOf(t.owner));
+		return situation(this.plan, t, this.projectState.snapshot.state, this.goals.workOf(t.owner));
 	}
 
 	private reset(): void {
@@ -353,7 +354,7 @@ export class PlanEditor extends EditorPane {
 	}
 
 	private async wake(name: string, feedback?: string): Promise<void> {
-		const state = this.model.state;
+		const state = this.projectState.snapshot.state;
 		if (!state.connected || !state.agents.some(a => a.name === name && a.state === 'idle') || state.requests.some(r => r.to === name || r.from === name)) {
 			throw new Error('Agent unavailable or handling another request. Check Monitor.');
 		}
@@ -364,7 +365,7 @@ export class PlanEditor extends EditorPane {
 		const round = t.mr!.round!;
 		const build = await this.checkBuild(t);
 		const work = this.goals.workOf(name);
-		const state = this.model.state;
+		const state = this.projectState.snapshot.state;
 		if (!this.plan.tasks.includes(t) || build.candidate !== round.candidate || build.merged || !matchesTask(t, this.goals.workOf(t.owner), this.plan)) {
 			throw new Error('Check the current assignment and build before sending a review.');
 		}
@@ -383,11 +384,11 @@ export class PlanEditor extends EditorPane {
 	}
 
 	private ballots(t: IPlanTask) {
-		return consensus(t, this.model.threads.flatMap(thread => thread.messages));
+		return consensus(t, this.projectState.model.threads.flatMap(thread => thread.messages));
 	}
 
 	private accepted(t: IPlanTask): boolean {
-		return this.model.state.connected && t.mr?.round?.goal === this.goals.goal &&
+		return this.projectState.snapshot.state.connected && t.mr?.round?.goal === this.goals.goal &&
 			!!t.mr?.reviewers.every(name => this.reviewers(t.owner).includes(name)) && this.ballots(t).approved;
 	}
 
@@ -434,7 +435,7 @@ export class PlanEditor extends EditorPane {
 			}
 			append(card, $('.detail', undefined, name + ' · ' + (vote ? (vote.approve ? 'Approved · ' : 'Changes requested · ') + vote.reason : 'Pending')));
 		}
-		if (this.model.hasOlder) { this.button(card, 'Load older votes', () => this.model.loadOlder()); }
+		if (this.projectState.model.hasOlder) { this.button(card, 'Load older votes', () => this.projectState.model.loadOlder()); }
 		append(card, $('p', undefined, 'Brief updates the next turn. Start review wakes the reviewer once. Include build evidence in the criteria. The review instruction is also available here.'));
 		append(card, $('code', undefined, `Review T${t.id} independently. Use EM tell only to ${t.owner}. Choose one verdict and replace the reason: SONA-MR ${mr.round.id} ${mr.round.candidate} APPROVE|CHANGES reason`));
 	}

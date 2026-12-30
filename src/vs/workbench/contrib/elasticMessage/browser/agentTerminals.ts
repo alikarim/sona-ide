@@ -3,6 +3,8 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+import { telemetryLaunch } from '../../../../platform/elasticMessage/common/telemetry.js';
+import { IProjectState } from './projectState.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -42,12 +44,18 @@ export const START_AGENT = 'elasticMessage.startAgent';
 const AGENTS_CONTAINER = 'workbench.view.elasticMessage';
 
 /** The same command starts the agent again when Sona brings its terminal back, so it continues its conversation if it has one. */
-export function startArguments(home: string, host: string, name: string, tasksFrom: readonly string[], checkout?: string, inference?: string[]): string[] {
+export function startArguments(home: string, host: string, name: string, tasksFrom: readonly string[], checkout?: string, inference?: string[], reach?: IEmAgent['reach']): string[] {
 	const valid = (value: string) => /^[a-z][a-z0-9-]{0,31}$/.test(value);
 	if (!valid(host) || !valid(name) || !tasksFrom.every(valid) || !home.startsWith('/') || (checkout && !checkout.startsWith('/'))) {
 		throw new Error('Invalid agent launch arguments.');
 	}
-	return ['--home', home, 'run', host, '--name', name, '--brief', join(home, 'briefs', name), ...tasksFrom.length ? ['--tasks-from', tasksFrom.join(',')] : [], '--resume-or-new', ...checkout ? ['--', '--cd', checkout] : (host === 'model' || host === 'server') && inference ? ['--', ...inference] : []];
+	const args = ['--home', home, 'run', host, '--name', name, '--brief', join(home, 'briefs', name)];
+	if (tasksFrom.length) { args.push('--tasks-from', tasksFrom.join(',')); }
+	if (reach) { args.push('--reach', JSON.stringify(reach)); }
+	args.push('--resume-or-new');
+	if (checkout) { args.push('--', '--cd', checkout); }
+	else if ((host === 'model' || host === 'server') && inference) { args.push('--', ...inference); }
+	return args;
 }
 
 /** The engine names the process of each agent; a terminal of ours runs exactly that one. */
@@ -134,7 +142,7 @@ const LEAST_WIDTH = 480;
 /** Below this, terminals already side by side are shown one at a time. */
 const UNREADABLE_WIDTH = 300;
 
-export async function startAgent(accessor: ServicesAccessor, known: { readonly host?: string; readonly name?: string }): Promise<void> {
+export async function startAgent(accessor: ServicesAccessor, known: { readonly host?: string; readonly name?: string; readonly roleId?: string; readonly roleFolder?: string }): Promise<void> {
 	const model = accessor.get(IElasticMessageModel);
 	const fileService = accessor.get(IFileService);
 	const instantiationService = accessor.get(IInstantiationService);
@@ -143,6 +151,7 @@ export async function startAgent(accessor: ServicesAccessor, known: { readonly h
 	const notificationService = accessor.get(INotificationService);
 	const sessions = accessor.get(IAgentSessions);
 	const goals = accessor.get(IAgentGoals);
+	const project = accessor.get(IProjectState);
 	const engine = accessor.get(IElasticMessageService);
 	const trust = accessor.get(IWorkspaceTrustManagementService);
 	const log = accessor.get(ILogService);
@@ -190,7 +199,7 @@ export async function startAgent(accessor: ServicesAccessor, known: { readonly h
 	});
 	if (session !== sessions.id) { throw new Error('Session changed. Resume the agent from the original session.'); }
 	await goals.set(agent.name, answer.goal, answer.work);
-	await openTerminal(agent, sessions, engine, terminalService, editorGroupsService, log, model.allAgents.some(agent => terminalOf(agent, terminalService)), checkout, inference);
+	await openTerminal(project, agent, sessions, engine, terminalService, editorGroupsService, log, model.allAgents.some(agent => terminalOf(agent, terminalService)), checkout, inference);
 }
 
 /** The + dialog supplies the name only when submitted. Removed agents keep their checkout. */
@@ -220,7 +229,7 @@ async function inferenceFor(agent: IKnownAgent, engine: IElasticMessageService):
 	return engine.launchInference(agent.inference, agent.host === 'server');
 }
 
-async function openTerminal(agent: IKnownAgent, sessions: IAgentSessions, engine: IElasticMessageService, terminalService: ITerminalService, editorGroupsService: IEditorGroupsService, log: ILogService, others: boolean, checkout?: string, inference?: string[]): Promise<void> {
+async function openTerminal(project: IProjectState, agent: IKnownAgent, sessions: IAgentSessions, engine: IElasticMessageService, terminalService: ITerminalService, editorGroupsService: IEditorGroupsService, log: ILogService, others: boolean, checkout?: string, inference?: string[]): Promise<void> {
 	const { mainPart } = editorGroupsService;
 	const beside = others && mainPart.contentDimension.width / (mainPart.count + 1) >= LEAST_WIDTH;
 	const session = sessions.id;
@@ -229,21 +238,30 @@ async function openTerminal(agent: IKnownAgent, sessions: IAgentSessions, engine
 		return null;
 	});
 	if (session !== sessions.id) { throw new Error('Session changed while starting the agent.'); }
+	const launch = project.settings.telemetry && ['claude', 'codex', 'model', 'server'].includes(agent.host)
+		? await engine.prepareTelemetry(session, agent.name, agent.host, project.settings.retention).catch(() => undefined) : undefined;
+	const release = () => { if (launch) { engine.stopTelemetry(session, launch.launch).catch(() => {}); } };
+	if (session !== sessions.id || (launch && !project.settings.telemetry)) { release(); throw new Error('Monitoring or session changed during launch.'); }
+	const reach = project.snapshot.state.supportsReach ? { via: 'sona', target: session + '/' + agent.name } : undefined;
+	const args = startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout, inference, reach);
+	const telemetry = telemetryLaunch(agent.host, args, launch);
 	const terminal = await terminalService.createTerminal({
 		config: {
 			name: displayName(agent.name),
 			icon: Codicon.hubot,
 			executable: engineProgram(),
 			reconnectionProperties: { ownerId: 'elasticMessage.agent', data: agent.host + '/' + agent.name },
-			args: startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout, inference),
+			args,
 			cwd: URI.parse(agent.folder),
 			hideFromUser: !!inference,
 			isFeatureTerminal: !!inference,
-			env: { EM_COMPOSER: composer, SONA_CHAT: inference ? '1' : null },
+			env: { ...telemetry, EM_EXTENDED_BRIEF: '1', EM_COMPOSER: composer, SONA_CHAT: inference ? '1' : null },
 			waitOnExit: inference ? false : localize('ended', "This agent has ended. Press any key to close its terminal."),
 		},
 		location: { viewColumn: beside ? SIDE_GROUP : ACTIVE_GROUP },
-	});
+	}).catch(error => { release(); throw error; });
+	if (launch) { terminal.store.add(terminal.onExit(release)); }
+	if (!inference && session === sessions.id) { project.terminals.attach(agent.name, terminal); }
 	if (inference) { return openModelChat(terminal, editorGroupsService, agent, sessions); }
 	await terminalService.focusInstance(terminal);
 }
@@ -263,8 +281,20 @@ export class ContinueAgents extends Disposable implements IWorkbenchContribution
 		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService,
 		@ILogService private readonly logService: ILogService,
 		@ILifecycleService lifecycleService: ILifecycleService,
+		@IProjectState private readonly project: IProjectState,
 	) {
 		super();
+		const bind = () => {
+			for (const agent of project.snapshot.state.agents) {
+				if (agent.state === 'gone' || agent.host === 'model' || agent.host === 'server') { continue; }
+				const instance = terminalOf(agent, terminalService);
+				if (instance) { project.terminals.attach(agent.name, instance); }
+			}
+		};
+		this._register(project.model.onDidChange(bind));
+		this._register(terminalService.onDidChangeInstances(bind));
+		this._register(terminalService.onAnyInstanceProcessIdReady(bind));
+		bind();
 		this._register(sessions.onDidChange(() => this.start()));
 		if (lifecycleService.startupKind !== StartupKind.ReloadedWindow) {
 			this.closeEmptyPlaces();
@@ -296,7 +326,7 @@ export class ContinueAgents extends Disposable implements IWorkbenchContribution
 					const inference = await inferenceFor(agent, this.engine);
 					if (this.sessions.id !== session) { return; }
 					await this.goals.prepare(agent.name);
-					await openTerminal(agent, this.sessions, this.engine, this.terminalService, this.editorGroupsService, this.logService, i > 0, checkout, inference);
+					await openTerminal(this.project, agent, this.sessions, this.engine, this.terminalService, this.editorGroupsService, this.logService, i > 0, checkout, inference);
 				} catch (error) {
 					this.notifications.error(error);
 				}
@@ -319,7 +349,10 @@ export class StartAgentAction extends Action2 {
 		});
 	}
 
-	run(accessor: ServicesAccessor, host?: unknown): Promise<void> {
+	run(accessor: ServicesAccessor, host?: unknown, roleId?: unknown, folder?: unknown): Promise<void> {
+		if (typeof roleId === 'string' && typeof folder === 'string') {
+			return startAgent(accessor, { roleId, roleFolder: folder });
+		}
 		return startAgent(accessor, typeof host === 'string' ? { host } : {});
 	}
 }

@@ -45,6 +45,15 @@ suite('Agent terminals', () => {
 
 	const agent = (name: string, state = 'idle', project = '/work/shop'): IEmAgent => ({ name, host: 'claude', state, project });
 
+	test('Reach is a launcher option before checkout and model arguments', () => {
+		const reach = { via: 'sona', target: 'aaaa/dev' };
+		const model = ['--config', '/path with spaces/model.json'];
+		const codex = startArguments('/s', 'codex', 'dev', ['reviewer'], '/work/tree', undefined, reach);
+		assert.deepStrictEqual(codex.slice(-8), ['--tasks-from', 'reviewer', '--reach', JSON.stringify(reach), '--resume-or-new', '--', '--cd', '/work/tree']);
+		const server = startArguments('/s', 'server', 'dev', [], undefined, model, reach);
+		assert.deepStrictEqual(server.slice(-6), ['--reach', JSON.stringify(reach), '--resume-or-new', '--', ...model]);
+	});
+
 	test('starts an agent with a command that can be repeated', () => {
 		assert.deepStrictEqual(startArguments('/s/aaaa', 'claude', 'reviewer', []), ['--home', '/s/aaaa', 'run', 'claude', '--name', 'reviewer', '--brief', '/s/aaaa/briefs/reviewer', '--resume-or-new']);
 		assert.deepStrictEqual(startArguments('/s/aaaa', 'codex', 'tester', ['a', 'b']), ['--home', '/s/aaaa', 'run', 'codex', '--name', 'tester', '--brief', '/s/aaaa/briefs/tester', '--tasks-from', 'a,b', '--resume-or-new']);

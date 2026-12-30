@@ -18,6 +18,7 @@ import { briefOf, IAgentGoals, LONGEST_BRIEF } from './agentGoals.js';
 import { IAgentRoles, IRole, STANDARD_ROLES } from './agentRoles.js';
 import { IAgentSessions, IAgentWork } from './agentSessions.js';
 import { displayName } from './elasticMessageModel.js';
+import { expandRole, projectBlocks } from './roleContext.js';
 import { createForm } from './forms.js';
 
 export interface IGoalForm {
@@ -37,7 +38,7 @@ export function rolesToChoose(accessor: ServicesAccessor): Promise<readonly IRol
  * The part of a form that says what an agent is there for. All of it may stay empty. Answers what stands in it now.
  * `setValid` hears whether all of it can be told.
  */
-export function renderGoalFields(body: HTMLElement, { goal, work }: IGoalForm, others: readonly IAgentWork[], roles: readonly IRole[], contextViewService: IContextViewService, setValid: (valid: boolean) => void, store: DisposableStore): () => IGoalForm {
+export function renderGoalFields(body: HTMLElement, { goal, work }: IGoalForm, others: readonly IAgentWork[], roles: readonly IRole[], contextViewService: IContextViewService, setValid: (valid: boolean) => void, store: DisposableStore, blocks: () => ReadonlyMap<string, string>, openRoles?: (id?: string) => void, initialRole?: string): (() => IGoalForm) & { refresh(): void } {
 	const field = (label: string) => {
 		const field = append(body, $('.field'));
 		append(field, $('.label', undefined, label));
@@ -61,19 +62,50 @@ export function renderGoalFields(body: HTMLElement, { goal, work }: IGoalForm, o
 	} else if (chosen > 0) {
 		choices[chosen] = given;
 	}
+	if (initialRole) {
+		chosen = Math.max(0, choices.findIndex(choice => choice.id === initialRole));
+	}
 	const roleLabel = localize('goal.role', "Role");
 	const select = store.add(new SelectBox(choices.map(({ name }) => ({ text: name || localize('goal.role.none', "No Role") })), chosen, contextViewService, defaultSelectBoxStyles, { ariaLabel: roleLabel }));
-	select.render(append(field(roleLabel), $('div')));
-	const instructionsLabel = localize('goal.instructions', "Instructions of the Role");
-	const instructionsField = field(instructionsLabel);
-	const instructions = append(instructionsField, $<HTMLTextAreaElement>('textarea.sona-text', { rows: 5, 'aria-label': instructionsLabel }));
-	append(instructionsField, $('p.hint', undefined, localize('goal.instructions.hint', "A change here is for this agent only. The command Agents: Roles changes the roles themselves.")));
-	const showRole = () => {
-		instructions.value = choices[chosen].instructions;
-		instructionsField.style.display = choices[chosen].name ? '' : 'none';
+	const rowRole = append(field(roleLabel), $('.sona-role-picker'));
+	select.render(append(rowRole, $('div')));
+	let problemText = '';
+	let resolved = '';
+	let showRole: () => void;
+	const resolve = () => {
+		const choice = choices[chosen];
+		problemText = '';
+		try {
+			resolved = choice === given ? given.instructions : expandRole(choice.instructions, blocks());
+		} catch (error) {
+			problemText = error.message;
+			resolved = '';
+		}
 	};
+	if (openRoles) {
+		const link = append(rowRole, $<HTMLButtonElement>('button.sona-role-link', { type: 'button' }, localize('roles.open', "Edit Roles")));
+		store.add(addDisposableListener(link, 'click', () => openRoles(choices[chosen].id)));
+		showRole = resolve;
+	} else {
+		const label = localize('goal.instructions', "Instructions of the Role");
+		const wrapper = field(label);
+		const instructions = append(wrapper, $<HTMLTextAreaElement>('textarea.sona-text', { rows: 9, 'aria-label': label }));
+		append(wrapper, $('p.hint', undefined, localize('goal.instructions.hint', "Only this agent receives these edits. Use Roles to change the template.")));
+		const edits = new Map<number, string>();
+		showRole = () => {
+			resolve();
+			resolved = edits.get(chosen) ?? resolved;
+			instructions.value = resolved;
+			instructions.disabled = !!problemText;
+			wrapper.hidden = !choices[chosen].name;
+		};
+		store.add(addDisposableListener(instructions, 'input', () => {
+			resolved = instructions.value;
+			edits.set(chosen, resolved);
+			check();
+		}));
+	}
 	store.add(select.onDidSelect(({ index }) => { chosen = index; showRole(); check(); }));
-	store.add(addDisposableListener(instructions, 'input', () => { choices[chosen] = { ...choices[chosen], instructions: instructions.value }; check(); }));
 
 	const readObjective = text(localize('goal.objective', "Objective"), work.objective, localize('goal.objective.hint', "The one result this agent is to reach now"));
 	const readDone = text(localize('goal.done', "Reached When"), work.doneWhen, localize('goal.done.hint', "Something that can be checked, such as a test that passes"));
@@ -85,18 +117,18 @@ export function renderGoalFields(body: HTMLElement, { goal, work }: IGoalForm, o
 	append(body, $('p.detail', undefined, localize('goal.remind.detail', "After 90 seconds of rest without a known reason. A reminder uses some of your plan.")));
 	const problem = append(body, $('p.hint.problem', { 'aria-live': 'polite' }));
 
-	const read = () => ({ goal: readGoal(), work: { roleId: choices[chosen].id, role: choices[chosen].name, instructions: choices[chosen].name ? choices[chosen].instructions.trim() : '', objective: readObjective(), doneWhen: readDone(), remind: box.checked } });
+	const read = () => ({ goal: readGoal(), work: { roleId: choices[chosen].id, role: choices[chosen].name, instructions: choices[chosen].name ? resolved.trim() : '', objective: readObjective(), doneWhen: readDone(), remind: box.checked } });
 	const check = () => {
 		const { goal, work } = read();
 		// The goal is told to all of them.
 		const length = Math.max(...[work, ...others].map(work => briefOf(goal, { ...work, reached: false }).length));
-		const fits = length <= LONGEST_BRIEF;
-		problem.textContent = fits ? '' : localize('goal.long', "This is too long to tell an agent: {0} of {1} characters in all.", length, LONGEST_BRIEF);
+		const fits = !problemText && length <= LONGEST_BRIEF;
+		problem.textContent = fits ? '' : problemText || localize('goal.long', "This is too long to tell an agent: {0} of {1} characters in all.", length, LONGEST_BRIEF);
 		setValid(fits);
 	};
 	showRole();
 	check();
-	return read;
+	return Object.assign(read, { refresh: () => { showRole(); check(); } });
 }
 
 /** Changes what an agent is there for. One that runs is told with its next step. */
@@ -105,12 +137,15 @@ export async function editGoal(accessor: ServicesAccessor, agent: string): Promi
 	const contextViewService = accessor.get(IContextViewService);
 	const instantiationService = accessor.get(IInstantiationService);
 	const others = (accessor.get(IAgentSessions).record?.agents ?? []).filter(({ name, work }) => work && name !== agent).map(({ work }) => work!);
+	const roleService = accessor.get(IAgentRoles);
+	const folder = accessor.get(IAgentSessions).record?.agents.find(a => a.name === agent)?.folder;
 	const roles = await rolesToChoose(accessor);
+	const blocks = projectBlocks(folder ? await roleService.context(folder) : '');
 	const store = new DisposableStore();
 	let read!: () => IGoalForm;
 	try {
 		const form = instantiationService.invokeFunction(createForm, localize('goal.title', "Goal of {0}", displayName(agent)), localize('goal.save', "Save"), store, (body: HTMLElement) => {
-			read = renderGoalFields(body, { goal: goals.goal, work: goals.workOf(agent) ?? NO_WORK }, others, roles, contextViewService, valid => form.setValid(valid), store);
+			read = renderGoalFields(body, { goal: goals.goal, work: goals.workOf(agent) ?? NO_WORK }, others, roles, contextViewService, valid => form.setValid(valid), store, () => blocks);
 		});
 		if (await form.show()) {
 			const { goal, work } = read();

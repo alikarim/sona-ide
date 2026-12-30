@@ -7,6 +7,7 @@ import { Composer } from './composer.js';
 import type { IEmDraft } from '../common/elasticMessage.js';
 import { candidateDesign } from './candidateDesign.js';
 import { agentWorktree } from './agentWorktree.js';
+import { measureReview } from './telemetryMetrics.js';
 import { InferencePool } from './inference.js';
 import type { IModelSettings } from '../common/inference.js';
 import { mergeBuild } from './mergeBuild.js';
@@ -22,11 +23,29 @@ import { equals } from '../../../base/common/objects.js';
 import { join } from '../../../base/common/path.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
-import { IElasticMessageService, IEmAgent, IEmCommand, IEmMessage, IEmPage, IEmRequest, IEmState, SESSION_ID } from '../common/elasticMessage.js';
-import { commandsOf, listProcesses } from './agentCommands.js';
+import { IElasticMessageService, IEmAgent, IProcessReport, IEmMessage, IEmPage, IEmRequest, IEmState, SESSION_ID } from '../common/elasticMessage.js';
+import { TelemetryCollector } from './telemetryCollector.js';
+import { ListenerDirectories, ProcessInventory, scanProcesses } from './processInventory.js';
 
 const POLL = 1000;
 const TIMEOUT = 5000;
+// Renew before the broker's 30s idle socket timeout on the ordinary RPC connection.
+const WATCH_SECONDS = 20;
+const COALESCE = 75;
+
+class BrokerRefusal extends Error {
+	constructor(message: string, readonly code?: number, readonly reason?: string) { super(message); }
+	get unsupported(): boolean { return this.code === -32601 || this.reason === 'unknown_method'; }
+}
+
+interface Cursor { epoch: string; rev: number; changed: boolean; reach?: boolean }
+function cursor(value: Cursor): Cursor {
+	if (!value || typeof value.epoch !== 'string' || !value.epoch || value.epoch.length > 64 ||
+		!Number.isSafeInteger(value.rev) || value.rev < 0 || typeof value.changed !== 'boolean') {
+		throw new Error('Invalid broker change cursor.');
+	}
+	return value;
+}
 /** A broker that does not come up is not started again and again. */
 const START_AGAIN_AFTER = 30_000;
 
@@ -38,6 +57,8 @@ export class BrokerConnection extends Disposable {
 	private rest = '';
 	private buffered = 0;
 	private closed: Error | undefined;
+
+	get ended(): boolean { return !!this.closed; }
 
 	private constructor(private readonly socket: Socket) {
 		super();
@@ -58,7 +79,7 @@ export class BrokerConnection extends Disposable {
 		});
 	}
 
-	call<T>(method: string, params: object): Promise<T> {
+	call<T>(method: string, params: object, timeout = TIMEOUT): Promise<T> {
 		if (this.closed) {
 			return Promise.reject(this.closed);
 		}
@@ -66,7 +87,7 @@ export class BrokerConnection extends Disposable {
 		const result = new DeferredPromise<unknown>();
 		this.calls.set(id, result);
 		// Not only this call is lost: later answers could not be trusted to be in time either.
-		const timer = setTimeout(() => this.fail(new Error(`The broker did not answer ${method}.`)), TIMEOUT);
+		const timer = setTimeout(() => this.fail(new Error(`The broker did not answer ${method}.`)), timeout);
 		this.socket.write(JSON.stringify({ v: 'em/0.3', id, method, params }) + '\n');
 		return result.p.finally(() => clearTimeout(timer)) as Promise<T>;
 	}
@@ -98,7 +119,7 @@ export class BrokerConnection extends Disposable {
 			if (answer.error) {
 				const { message, code, data } = answer.error;
 				const detail = typeof message === 'string' && message.trim() ? message : JSON.stringify({ code, data: data ?? answer.error });
-				call?.error(new Error(detail.slice(0, 2048)));
+				call?.error(new BrokerRefusal(detail.slice(0, 2048), code, data?.name));
 			} else {
 				call?.complete(answer.result);
 			}
@@ -150,6 +171,7 @@ const NOTHING: IEmState = { connected: false, agents: [], requests: [] };
 
 /** Watches the broker of one folder while somebody listens. */
 export class BrokerWatch extends Disposable {
+	inventory = new ProcessInventory();
 
 	private readonly watching = { onDidAddFirstListener: () => this.poll.schedule(0), onDidRemoveLastListener: () => this.rest() };
 	private readonly _onDidChangeState = this._register(new Emitter<IEmState>(this.watching));
@@ -169,6 +191,7 @@ export class BrokerWatch extends Disposable {
 		private readonly home: string,
 		private readonly program: string,
 		private readonly logService: ILogService,
+		private readonly observe?: (agents: readonly IEmAgent[]) => void,
 	) {
 		super();
 	}
@@ -190,6 +213,9 @@ export class BrokerWatch extends Disposable {
 	}
 
 	private connect(): Promise<BrokerConnection> {
+		// A broker restart can close both sockets between updates. Re-probe the new
+		// connection before reading state, even if the previous broker was legacy.
+		if (this.connection?.ended) { this.disconnect(); }
 		if (this.connection) {
 			return Promise.resolve(this.connection);
 		}
@@ -210,6 +236,35 @@ export class BrokerWatch extends Disposable {
 	}
 
 	private generation = 0;
+	private watcher?: BrokerConnection;
+	private retryWatch = 0;
+	private supportsReach = false;
+
+	private fallback(error: unknown): void {
+		this.watcher?.dispose();
+		this.watcher = undefined;
+		// Unsupported is sticky only for this connection. A busy observer pool can recover.
+		this.retryWatch = error instanceof BrokerRefusal && error.unsupported ? Infinity : Date.now() + 30_000;
+	}
+
+	private async beforeRead(current: () => boolean): Promise<Cursor | undefined> {
+		if (Date.now() < this.retryWatch) { return undefined; }
+		try {
+			if (this.watcher?.ended) { this.watcher.dispose(); this.watcher = undefined; }
+			if (!this.watcher) {
+				const watcher = await BrokerConnection.open(join(this.home, 'broker.sock'));
+				if (!current()) { watcher.dispose(); return undefined; }
+				this.watcher = watcher;
+			}
+			// Capture before reading any lists. A change during pagination will wake the next wait.
+			const before = cursor(await this.watcher.call<Cursor>('changes.wait', {}));
+			if (current()) { this.supportsReach = before.reach === true; }
+			return before;
+		} catch (error) {
+			if (current()) { this.fallback(error); }
+			return undefined;
+		}
+	}
 
 	private async update(): Promise<void> {
 		const generation = this.generation;
@@ -217,9 +272,12 @@ export class BrokerWatch extends Disposable {
 		try {
 			const broker = await this.connect();
 			if (!current()) { return; }
-			const [agents, requests] = await Promise.all([broker.call<IEmAgent[]>('participants.list', {}), broker.call<IEmRequest[]>('requests.list', {})]);
+			const before = await this.beforeRead(current);
 			if (!current()) { return; }
-			this.setState({ connected: true, agents, requests });
+			const [agents, requests] = await Promise.all([broker.call<IEmAgent[]>('participants.list', this.supportsReach ? { include_reach: true } : {}), broker.call<IEmRequest[]>('requests.list', {})]);
+			if (!current()) { return; }
+			this.observe?.(agents);
+			this.setState({ connected: true, agents, requests, ...this.supportsReach ? { supportsReach: true } : {} });
 			for (let more = this.seq !== undefined; more && current();) {
 				const page = await broker.call<IEmPage>('messages.list', { after: this.seq, limit: 200 });
 				if (!current()) { return; }
@@ -230,6 +288,21 @@ export class BrokerWatch extends Disposable {
 					this._onDidReceiveMessages.fire(page.messages);
 				}
 			}
+			if (before && this.watcher && current()) {
+				try {
+					const next = cursor(await this.watcher.call<Cursor>('changes.wait', {
+						epoch: before.epoch, after_rev: before.rev, seconds: WATCH_SECONDS
+					}, WATCH_SECONDS * 1000 + TIMEOUT));
+					if (!current()) { return; }
+					// One refresh per burst, including changes that happened while reading.
+					// The periodic renewal also checks that both sockets are still usable.
+					this.poll.schedule(next.changed ? COALESCE : POLL);
+					return;
+				} catch (error) {
+					if (!current()) { return; }
+					this.fallback(error);
+				}
+			}
 		} catch (error) {
 			if (!current()) { return; }
 			this.disconnect();
@@ -238,7 +311,8 @@ export class BrokerWatch extends Disposable {
 			if (!current()) { return; }
 			const problem = empty ? undefined : await this.start(error);
 			if (!current()) { return; }
-			this.setState({ connected: empty, problem, agents: [], requests: [] });
+			// A brand-new home will be started by the bundled CLI, which supports Reach.
+			this.setState({ connected: empty, problem, agents: [], requests: [], ...empty ? { supportsReach: true } : {} });
 		}
 		if (this._onDidChangeState.hasListeners() && !this._store.isDisposed) {
 			this.poll.schedule();
@@ -276,12 +350,17 @@ export class BrokerWatch extends Disposable {
 	}
 
 	private disconnect(): void {
+		this.retryWatch = 0;
+		this.supportsReach = false;
+		this.watcher?.dispose();
+		this.watcher = undefined;
 		this.connection?.dispose();
 		this.connection = undefined;
 	}
 
 	/** Nobody watches. An open connection would keep the broker alive, and what was seen last will not be true later. */
 	private rest(): void {
+		this.inventory = new ProcessInventory();
 		this.generation++;
 		this.state = NOTHING;
 		this.poll.cancel();
@@ -298,6 +377,7 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 
 	declare readonly _serviceBrand: undefined;
 
+	private readonly telemetry: TelemetryCollector;
 	private readonly composer = this._register(new Composer());
 	private readonly inference: InferencePool;
 	private readonly watches = this._register(new DisposableMap<string, BrokerWatch>());
@@ -308,12 +388,16 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		@ILogService private readonly logService: ILogService,
 	) {
 		super();
+		this.telemetry = this._register(new TelemetryCollector(home));
 		this.inference = this._register(new InferencePool(join(this.home, '..')));
 	}
 
 	getInferenceCatalog() { return this.inference.catalog(); }
 	saveInferenceSettings(settings: IModelSettings) { return this.inference.save(settings); }
 	setInferenceLoaded(id: string, loaded: boolean) { return this.inference.power(id, loaded); }
+	prepareTelemetry(session: string, agent: string, host: string, limit: number) { return this.telemetry.prepare(session, agent, host, limit); }
+	getTelemetry(session: string, limit: number) { return this.telemetry.snapshot(session, limit); }
+	async stopTelemetry(session: string, launch?: string) { this.telemetry.stop(session, launch); }
 	prepareComposer(session: string, name: string) { return this.composer.prepare(session, name); }
 
 	async sendDraft(session: string, from: string, pid: number, draft: IEmDraft): Promise<string> {
@@ -323,6 +407,17 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 			throw new Error('The sender or recipient is no longer active.');
 		}
 		return this.composer.send(session, from, pid, draft);
+	}
+
+	private readonly reviewing = new Set<string>();
+	async reviewProject(session: string, id: string, external: boolean, prompt: string) {
+		if (this.reviewing.has(session)) { throw new Error('Review already in progress.'); }
+		this.reviewing.add(session);
+		try {
+			const { text, tokens, cost } = await this.inference.review(id, external, prompt);
+			return { text, ...measureReview(tokens, cost) };
+		}
+		finally { this.reviewing.delete(session); }
 	}
 
 	launchInference(id: string, server: boolean) { return this.inference.launch(id, server); }
@@ -343,10 +438,19 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		return this.watch(session).getMessages(before);
 	}
 
-	async getCommands(session: string): Promise<{ [agent: string]: readonly IEmCommand[] }> {
-		const agents = (await this.watch(session).getState()).agents.filter(({ state, pid }) => state !== 'gone' && pid);
-		const table = agents.length ? await listProcesses() : '';
-		return Object.fromEntries(agents.map(({ name, pid }) => [name, commandsOf(table, pid!)]));
+	// Share the OS scan, but keep ownership history scoped to each broker.
+	private readonly directories = new ListenerDirectories();
+	private scanning?: ReturnType<typeof scanProcesses>;
+
+	async getCommands(session: string, folders: string[] = []): Promise<IProcessReport> {
+		const watch = this.watch(session);
+		const inventory = watch.inventory;
+		const state = await watch.getState();
+		if (!state.connected) { throw new Error('Broker disconnected'); }
+		const roots = state.agents.flatMap(a => a.state !== 'gone' && a.pid && a.host !== 'model' && a.host !== 'server'
+			? [{ name: a.name, pid: a.pid }] : []);
+		const scan = await (this.scanning ??= scanProcesses(this.directories).finally(() => this.scanning = undefined));
+		return inventory.update(scan, roots, folders);
 	}
 
 	getCandidateDesign(folder: string, commit: string) {
@@ -375,7 +479,7 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		}
 		let watch = this.watches.get(session);
 		if (!watch) {
-			this.watches.set(session, watch = new BrokerWatch(join(this.home, session), this.program, this.logService));
+			this.watches.set(session, watch = new BrokerWatch(join(this.home, session), this.program, this.logService, agents => this.telemetry.observe(session, agents)));
 		}
 		return watch;
 	}

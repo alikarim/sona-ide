@@ -14,7 +14,7 @@ The agents ask each other questions and give each other tasks over [Elastic Mess
 
 *The checkout example uses scripted agents and simulated activity.*
 
-[Why](#why) · [What it does](#what-it-does) · [How agents talk](#how-the-agents-talk-elastic-message) · [What is different](#what-is-different) · [What it does not do](#what-it-does-not-do) · [Build it](#build-it) · [Where it is going](#where-it-is-going)
+[Why](#why) · [What it does](#what-it-does) · [Events](#events-and-schedules) · [Orchestrator](#supervised-orchestrator) · [Meetings](#meetings) · [How agents talk](#how-the-agents-talk-elastic-message) · [What is different](#what-is-different) · [What it does not do](#what-it-does-not-do) · [Build it](#build-it) · [Where it is going](#where-it-is-going)
 
 ## Why
 
@@ -27,6 +27,8 @@ One coding agent is easy to follow. With four, you become the messenger: you cop
 | **Overview.** You see terminals, not work | Tasks, states and decisions stand in one window |
 
 ## What it does
+
+Open a project or continue a session to see all 13 Sona buttons in the Activity Bar. Open **Events** to schedule work, **Meetings** to bring agents together and **Monitor** to check progress. You can reach **Orchestrator** from **Events** or **Project Context**.
 
 ### Local models and servers
 
@@ -100,19 +102,70 @@ Each agent with its role, its objective, and one of its open tasks if it has any
 
 ![Tasks shows a discount review in progress, a missing tax fixture and six passing refund cases.](sona/pictures/tasks.png)
 
+### Events and schedules
+
+Open **Events → New Rule** in a project. Choose an event, a local date and time, or a repeating interval in minutes. Select an agent or a Plan task to follow its owner. Choose **Notify me**, **Instruct agent** or **Review project**. **Log Only** starts checked. Use **Run Now** to preview the decision in the event log before enabling live runs.
+
+A message can include `{{agent}}`, `{{task}}`, `{{objective}}`, `{{event}}` and `{{idle_duration}}` (seconds observed in the current window). Missing values skip the action. For example, choose **Idle with an open objective** and notify yourself with `{{agent}} has been idle for {{idle_duration}} on {{objective}}`.
+
+Rules belong to the current session and run while it is open, even with Events closed. Continue Session skips missed times. Repeating schedules keep their original cadence. Run Now respects cooldowns and live run limits and leaves the next scheduled time in place. A notification or a successfully queued instruction uses one run. Failed attempts still start the cooldown. Editing or pausing preserves the count. Select **Reset run count on save** to clear it, or re-enable a spent one-time rule with a new time. Both keep the cooldown. Each session keeps up to 50 rules and the last 300 log entries. Rule text is stored locally in the Sona profile. The session's `events.jsonl` contains event metadata, rule names and outcomes. Keep secrets out of both.
+
+Instructions can cost a turn. Sona uses the assigned agent's brief and checks its objective, process activity, terminal input, EM requests and provider warnings before publishing. A queued instruction can expire before pickup. Uncertain work and offline deliveries allow notifications only. The optional Sona Reach identifier is advisory. Rules cannot relaunch agents, retry EM tasks or change the Plan.
+
+### Supervised Orchestrator
+
+1. Choose **Project Context → Orchestrator** or **Events → Orchestrator**. Reviews start paused. Select a local or explicitly configured API model from Models. Set the review prompt, session limits and reply deadline.
+2. Choose **Observe** for summaries only. **Ask & Investigate** can also propose a question, an owner for an unowned Plan task, or an objective for its existing owner. You approve each action separately.
+3. In **Events → New Rule**, choose a trigger such as **Idle with an open objective**, select **Review project** and enter the focus for the review. **Log Only** keeps the model asleep. Clear it to run real reviews. **Run Now** respects rule limits. Recurring reviews skip unchanged evidence after the first review in this window.
+4. Review the result in **Events**. Approving an assignment updates the brief without waking the agent. New owners and assignments are separate approvals. For an EM question, choose a second available agent as sender and review the fixed question. Answers are in Conversations. Only a matching reply verifies a question. Unverified questions surface at the deadline and suppress further questions for that target. Sona limits questions to two per target per session, at least ten minutes apart.
+
+The reviewer is a single tool-free model call. A bounded snapshot includes project instruction blocks, approved specs, sprint and Plan status, agent roles, objectives, provider warnings, process metadata, outstanding request states, verification deadlines and changes since the previous review. The model receives no terminal text or EM message bodies. A rule target filters the trigger. Reviews still include project-wide context. For API models this sends project data to the configured server. Use a local model for private reviews.
+
+Session limits cover Orchestrator calls only. Sona reserves the prompt byte count plus 768 tokens before sending, requests at most 512 output tokens, then accounts for reported total tokens and optional USD cost through its local OpenTelemetry meter. If the server omits cost, Sona estimates it at the configured maximum USD per million tokens. Use the highest applicable rate. These checks cannot enforce a provider's final invoice. Missing token totals, malformed responses and failed calls pause reviews. Unknown usage retains the reservation. Worker telemetry remains opt-in.
+
+Settings, budget counters and the last 100 review entries including summaries stay in the local profile. The session's `interventions.jsonl` excludes summaries, prompts and reply text. Pending proposals expire on reload. Missed deadlines do not trigger an automatic retry.
+
+### Meetings
+
+Choose **Meetings → New Meeting**, write an agenda and pick a sender and up to 16 attendees. Start now, schedule once or repeat. **Log Only** previews the meeting in Events. Turn it off and confirm to send questions. Unavailable agents are listed as absent.
+
+Agents are asked to report without editing files. You can ask one respondent a follow-up about a conflict or dependency. Write minutes yourself or ask Orchestrator to draft them using your review budget. The configured model may receive the agenda and excerpts from replies.
+
+Choose **Save minutes and adjourn** to send each attendee their own decisions and return them to work. Apply agreed changes separately in **Plan**. See [meeting rules and timeouts](sona/README.md#meetings).
+
 ### Monitor: what is going on
 
 Who works, who rests, and who has been waiting for you, now and over the last hour up to 7 days. **Worth a Look** names what is stuck. No model is asked. States are recorded while the window is open.
 
-While the page can be seen, **Commands Running Now** shows builds and tests that an agent started and that have run for 5 seconds or more, also after its turn has ended. One that has detached itself from its agent can be missed. This part was tried with Claude Code and Codex only.
+**Commands Running Now** shows builds and tests observed for at least five seconds. **Processes** shows terminal input and output times, exit status, process ancestry, CPU, memory and listening TCP ports. Recent terminal input postpones idle reminders. Terminal output can be a spinner and does not count as progress. Input detection filters Sona’s programmatic terminal sends, but other terminal events can look like typing.
+
+Sona samples process metadata while terminal agents run and follows known survivors while the session stays open. A child seen under an agent can still be identified after detaching by its PID, start time and program. A **Leftover** is a surviving process, not a recommendation to stop it. Low CPU can be normal for a server. Sona does not stop processes from Monitor.
+
+A process that detaches between samples may be missed. A shared process group suggests a possible owner. A listener whose working directory is inside the project is shown as unassigned if no stronger evidence exists. Neither inference changes reminders. The shared process checks same-user TCP listeners and their working directories locally with `lsof`. The shared process reuses a listener’s directory lookup for up to 30 seconds while its process identity stays the same. Monitor receives port numbers without addresses or directory paths. Process and terminal observations stay in memory. Sona does not collect terminal text or command arguments for this view.
 
 ![Monitor shows eight hours of activity. Reviewer is waiting for input while Architect waits for Reviewer.](sona/pictures/monitor.png)
 
+### OpenTelemetry
+
+**Project Context → Monitoring → Enable for newly started agents** turns on a loopback OTLP/HTTP JSON receiver. It is off by default. Save the setting before starting agents. Turning it off revokes collection for the current session. Restart running agents to remove exporter settings from their environment.
+
+**Monitor → Usage & Cost** shows per-launch totals and the latest completed request duration. Claude Code can report token usage and USD cost. Codex reports tokens. Local models have no API charge. Server costs and missing signals are unavailable. For model agents, ≈ includes an estimate from text length when the server omits usage. Partial exports can undercount. Provider settings and versions can affect what arrives. Sona does not infer subagent lifetimes or active work from completed spans.
+
+**Monitor → Worth a Look** shows reported throttling (429), authentication required (401) and access denied (403). Automatic idle reminders pause for that agent. A model or server can supply a retry time through Retry-After. When that time passes, the warning stays pending until a newer successful provider request is observed. Idle status, command exit and token exports cannot establish recovery. Missing telemetry leaves availability unknown. A hold applies only to the monitored launch and ends if collection stops.
+
+Sona passes each supported launch its own credential in the environment. Processes running under the same user or inside an agent may access it. The receiver accepts only loopback requests, drops raw payloads and retains selected numerical measurements, timestamps, agent names, signal types and provider warning categories. It does not forward data. The provider itself can still contact its own services. The unencrypted session file `telemetry.jsonl` is limited to 10–500 summaries (100 by default), 512 KiB and 14 days on write. Monitoring leaves broker obligations and plan assignments unchanged.
+
+To check compatibility on macOS after `pnpm run transpile-client`, run `node --test sona/telemetry-probe.mjs` with the Claude Code and Codex CLIs installed. It uses disposable homes and scripted model endpoints with outbound IP connections restricted to a local fixture. It checks for prompt and response markers on all three export routes and verifies totals against the receiver. The probe sends two scripted turns to Claude Code and Codex app-server over standard input, without a live account.
+
 ### Goals and roles: what each agent is there for
 
-You can set a goal for the session, and for each agent a role, one objective, and how to tell that it is reached. The agent is told its own part at the start, and a change when it works next. Antigravity can lose a change when it shortens its conversation. Sona includes 15 standard roles. You can also write your own.
+You can set a goal for the session, and for each agent a role, one objective, and how to tell that it is reached. The agent is told its own part at the start, and a change when it works next. Antigravity can lose a change when it shortens its conversation. Use **Roles** in the Activity Bar to customize the 15 standard roles or create your own. **Edit Roles** beside the role picker opens the selected template.
 
-Sona cannot see whether a goal is reached: that you say. If an agent has rested for 90 seconds with its objective open, and no open request involves it, the list says so. If you want, one that had begun to work is then reminded once, which costs a turn.
+Open **Project Context** at the top of the Activity Bar. Pick a project folder, fill in **Tech Stack** or **Policies**, then choose **Save Context**. Choose **New Block…**, enter a name such as Best Practices, then accept or edit the suggested placeholder `best_practices`. The **⋯** menu lets you rename the block without changing `{{best_practices}}`. Insert `{{stack}}` or `{{policies}}` into a role and select **Preview** to check the result for the selected folder. An agent keeps its own copy when you assign the role.
+
+Open **Project Context → Monitoring** to adjust the sampling intervals and idle warnings, see command visibility and review recent reminders. Sona monitors active sessions even when you close Monitor. It makes no model calls to assess activity.
+
+By default, Sona flags an open objective after 90 seconds of unexplained rest. A running command or an open EM request pauses the idle check. If you enable **Remind It Once**, Sona can wake an agent it has seen working. That costs a turn. You decide when the objective is reached.
 
 <img src="sona/pictures/goal.png" width="380" alt="Start Agent sets a Tester objective and defines success as all six refund tests passing.">
 
@@ -168,7 +221,7 @@ These are choices, and each has a price.
 | **Uncertain is a state of its own** | Work that may be half done is not blindly repeated, and not called failed | You may be asked to decide |
 | **You lead.** There is no agent in charge that starts others or sets goals | Every agent in the list was started by you | You plan the work yourself, for now. An agent may still start subagents of its own, which Sona does not show |
 | **What is shown is observed.** States come from the programs, tasks from the messages. There is no percentage, because nobody knows one | No tokens for reports | Sona sees that an agent works, not whether the work is good |
-| **Local.** No account, no telemetry, no server of ours | Messages and history are files on your Mac | One computer, one person. The files are not encrypted. Agents can send messages and the content of files to the companies that run their models |
+| **Local.** No Sona account or outbound Sona telemetry | Messages and history stay on your Mac. Optional local OpenTelemetry (OTLP) collection is off by default | One computer, one person. The files are not encrypted. Agents can send messages and the content of files to the companies that run their models |
 
 ## What it does not do
 

@@ -5,7 +5,7 @@
 
 import * as assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { commandsOf, listProcesses } from '../../node/agentCommands.js';
+import { commandsOf, listProcesses, processTree } from '../../node/agentCommands.js';
 
 suite('Commands of an agent', () => {
 
@@ -29,6 +29,15 @@ suite('Commands of an agent', () => {
    43    41 ??       Ss    61.0 800000  2-00:06:50 /Library/Python.app/MacOS/Python
    44    41 ttys099  Ss     0.0   1000       00:09 -zsh
    45    41 ??       Ss     0.0   1000       00:07 server --token secret`;
+
+	test('a shared scan distinguishes an absent launcher from an observed idle one', () => {
+		const lookup = processTree(table);
+		assert.deepStrictEqual(lookup(10), commandsOf(table, 10));
+		assert.deepStrictEqual(lookup(40), commandsOf(table, 40));
+		assert.deepStrictEqual(lookup(44), []);
+		assert.strictEqual(lookup(30), undefined);
+		assert.strictEqual(lookup(99), undefined);
+	});
 
 	test('names what an agent runs, with all below it, and not its helpers', () => {
 		assert.deepStrictEqual(commandsOf(table, 10), [{ pid: 20, program: 'cargo', seconds: 64, cpu: 91.5, memory: 834000 * 1024 }]);

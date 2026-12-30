@@ -13,6 +13,7 @@ import { FileService } from '../../../../../platform/files/common/fileService.js
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { AgentRoles, LONGEST_ROLE, roleProblem, STANDARD_ROLES } from '../../browser/agentRoles.js';
+import { expandRole, parseContext, projectBlocks, serializeBlocks, suggestBlockKey, validBlockLabel } from '../../browser/roleContext.js';
 import { IAgentSessions } from '../../browser/agentSessions.js';
 
 suite('Agent roles', () => {
@@ -30,7 +31,87 @@ suite('Agent roles', () => {
 		return { files, open, roles: open() };
 	}
 
-	test('the standard roles are complete, short and have names of their own', () => {
+	test('expands only the requested project blocks, once, without reinterpreting template text', () => {
+		const blocks = projectBlocks('## stack\r\nRust\r\n## policies\nLeave {{stack}} in examples.\n## docs\n# Readme\nMore text');
+		assert.strictEqual(expandRole('{{policies}}\n{{docs}}\n{{checks}}', blocks), 'Leave {{stack}} in examples.\n# Readme\nMore text');
+		assert.throws(() => expandRole('{{missing}}', blocks), /missing/);
+		assert.throws(() => projectBlocks('## stack\nA\n## stack\nB'), /Duplicate/);
+		assert.throws(() => projectBlocks('text without heading'), /heading/);
+		assert.throws(() => expandRole('{{stack}}{{stack}}', projectBlocks('## stack\n' + 'x'.repeat(6500))), /exceed/);
+		for (const role of STANDARD_ROLES) {
+			const text = expandRole(role.instructions, blocks);
+			assert.ok(text.includes('Rust') && text.includes('## Working method') && !text.includes('undefined'));
+		}
+	});
+
+	test('project editor preserves existing placeholders and custom sections on save', () => {
+		const blocks = projectBlocks('## custom\nShip it.\n## stack\nRust\n### Version\n1.95');
+		blocks.set('policies', 'Do not publish.');
+		const reloaded = projectBlocks(serializeBlocks(blocks));
+		assert.strictEqual(expandRole('{{custom}} / {{stack}} / {{policies}}', reloaded), 'Ship it. / Rust\n### Version\n1.95 / Do not publish.');
+		assert.strictEqual(serializeBlocks(projectBlocks('')), '');
+		blocks.set('checks', 'Run tests.\n## hidden\nNo');
+		assert.throws(() => serializeBlocks(blocks), /subheadings/);
+	});
+
+	test('block labels stay out of instructions and survive saves independently of placeholder keys', () => {
+		assert.strictEqual(suggestBlockKey('Best Practices'), 'best_practices');
+		assert.strictEqual(suggestBlockKey('Déploy / QA'), 'deploy_qa');
+		assert.strictEqual(suggestBlockKey('2027 Goals'), 'block_2027_goals');
+		assert.strictEqual(suggestBlockKey('A'.repeat(65)).length, 40);
+		assert.ok(!validBlockLabel('  ') && !validBlockLabel('name\n## unsafe'));
+		const { blocks, labels } = parseContext('## best_practices\nRun tests.');
+		assert.strictEqual(labels.size, 0);
+		labels.set('best_practices', 'Team | Practices');
+		labels.set('stack', 'Technologies');
+		const text = serializeBlocks(blocks, labels);
+		const saved = parseContext(text);
+		assert.deepStrictEqual(saved.labels, labels);
+		assert.strictEqual(expandRole('{{best_practices}}', saved.blocks), 'Run tests.');
+		assert.throws(() => projectBlocks(text + '\n## best_practices | Other'), /Duplicate/);
+		labels.set('stack', 'Oops\n## extra');
+		assert.throws(() => serializeBlocks(blocks, labels), /Invalid/);
+	});
+
+	test('placeholder descriptions survive saved context and stay out of expanded instructions', () => {
+		const { blocks, labels, descriptions } = parseContext('## docs | Guide : A | B\nReview it.');
+		descriptions.set('docs', 'Read "this" | before {{stack}} : v2');
+		descriptions.set('stack', 'Empty built-in with a description');
+		const text = serializeBlocks(blocks, labels, descriptions);
+		const saved = parseContext(text);
+		assert.deepStrictEqual(saved.labels, labels);
+		assert.deepStrictEqual(saved.descriptions, descriptions);
+		assert.strictEqual(expandRole('{{docs}}{{stack}}', saved.blocks), 'Review it.');
+		assert.strictEqual(serializeBlocks(saved.blocks, saved.labels), '## docs | Guide : A | B\nReview it.');
+		for (const invalid of ['x'.repeat(241), 'one\n## two']) {
+			descriptions.set('docs', invalid);
+			assert.throws(() => serializeBlocks(blocks, labels, descriptions), /description/);
+		}
+	});
+
+	test('projects share templates but never context, and stale writes fail', async () => {
+		const { roles, open } = windows();
+		const second = open();
+		await roles.saveContext('file:///one', '## stack\nRust', '');
+		assert.strictEqual(await second.context('file:///one'), '## stack\nRust');
+		assert.strictEqual(await second.context('file:///two'), '');
+		await second.saveContext('file:///two', '## stack\nGo', '');
+		await assert.rejects(second.saveContext('file:///one', '## stack\nJava', ''), /another window/);
+		assert.strictEqual(await roles.context('file:///one'), '## stack\nRust');
+		await roles.saveContext('file:///one', '', '## stack\nRust');
+		assert.strictEqual(await roles.context('file:///two'), '## stack\nGo');
+	});
+
+	test('long role instructions survive save, copy and reopen', async () => {
+		const { roles, open } = windows();
+		const draft = await roles.create();
+		const instructions = 'x'.repeat(LONGEST_ROLE - 4) + ' end';
+		await roles.save({ ...draft, instructions });
+		const copy = await roles.create((await roles.all()).at(-1));
+		assert.strictEqual((await open().all()).find(r => r.id === copy.id)?.instructions, instructions);
+	});
+
+	test('the standard roles are complete and have names of their own', () => {
 		assert.deepStrictEqual(STANDARD_ROLES.filter(role => roleProblem(role, STANDARD_ROLES) || !role.summary || !role.instructions), []);
 	});
 

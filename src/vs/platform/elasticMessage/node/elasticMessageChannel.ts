@@ -127,7 +127,16 @@ export class ElasticMessageChannel implements IServerChannel {
 		let allowed = false;
 		switch (command) {
 			case 'getOpen': case 'getHome': case 'getInferenceCatalog': allowed = args.length === 0; break;
-			case 'getState': case 'getCommands': allowed = args.length === 1 && owns(a); break;
+			case 'getCommands': {
+				if (args.length !== 1 || !owns(a)) { break; }
+				const roots = await this.roots(Number(match[1]));
+				if (owns(a)) { return this.service.call<T>(ctx, command, [a, roots]); }
+				break;
+			}
+			case 'getState': allowed = args.length === 1 && owns(a); break;
+			case 'prepareTelemetry': allowed = args.length === 4 && owns(a) && agent(b) && Number.isInteger(d) && d >= 10 && d <= 500 && ['claude', 'codex', 'model', 'server'].includes(c); break;
+			case 'getTelemetry': allowed = args.length === 2 && owns(a) && Number.isInteger(b) && b >= 10 && b <= 500; break;
+			case 'stopTelemetry': allowed = owns(a) && (args.length === 1 || (args.length === 2 && typeof b === 'string' && /^[a-f0-9]{24}$/.test(b))); break;
 			case 'prepareComposer': allowed = args.length === 2 && owns(a) && agent(b); break;
 			case 'sendDraft':
 				allowed = args.length === 4 && owns(a) && agent(b) && Number.isSafeInteger(c) && c > 1 &&
@@ -138,6 +147,7 @@ export class ElasticMessageChannel implements IServerChannel {
 			case 'agentWorktree': allowed = args.length === 4 && typeof d === 'boolean' && typeof c === 'string' && owns(b) && await folder() && owns(b); break;
 			case 'getCandidateDesign': allowed = args.length === 2 && typeof b === 'string' && await folder(); break;
 			case 'getMergeBuild': allowed = args.length === 3 && typeof b === 'string' && typeof c === 'string' && await folder(); break;
+			case 'reviewProject': allowed = args.length === 4 && owns(a) && model(b) && typeof c === 'boolean' && typeof d === 'string' && d.length > 0 && d.length <= 20000; break;
 			case 'launchInference': case 'setInferenceLoaded': allowed = args.length === 2 && model(a) && typeof b === 'boolean'; break;
 			case 'saveInferenceSettings': allowed = args.length === 1 && !!a && typeof a === 'object' && !Array.isArray(a); break;
 		}
