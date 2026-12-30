@@ -18,6 +18,8 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { AgentActivity, ISpan, note, readSpans, segmentsOf, sinceWhen, totalOf, writeSpans } from '../../browser/agentActivity.js';
 import { IAgentSessions } from '../../browser/agentSessions.js';
+import { IProjectState } from '../../browser/projectState.js';
+import { IntervalTimer } from '../../../../../base/common/async.js';
 import { IElasticMessageModel } from '../../browser/elasticMessageModel.js';
 
 suite('Agent activity', () => {
@@ -72,9 +74,9 @@ suite('Agent activity', () => {
 			override readonly onDidChange = Event.None;
 			override readonly ready = Promise.resolve();
 			override readonly home = URI.file('/s/aaaa');
-		}, new class extends mock<IElasticMessageModel>() {
+		}, new class extends mock<IProjectState>() {
 			override readonly onDidChange = Event.None;
-			override get state() { return { connected: false, agents: [], requests: [] }; }
+			override get snapshot() { return { session: 'aaaa', at: Date.now(), state: { connected: false, agents: [], requests: [] }, commands: new Map(), observations: new Map() }; }
 		}, files, new NullLogService(), new class extends mock<ILifecycleService>() { override readonly onWillShutdown = Event.None; }));
 		await Event.toPromise(activity.onDidLoad);
 		assert.strictEqual((await files.readFile(file)).value.toString(), old);
@@ -90,14 +92,18 @@ suite('Agent activity', () => {
 			const lines = async () => (await files.readFile(file)).value.toString().split('\n').filter(line => line);
 			const open = async () => {
 				const changed = store.add(new Emitter<void>());
+				const timer = store.add(new IntervalTimer());
+				timer.cancelAndSet(() => changed.fire(), MIN);
 				const activity = store.add(new AgentActivity(new class extends mock<IAgentSessions>() {
 					override readonly onDidChange = Event.None;
 					override readonly ready = Promise.resolve();
 					override readonly home = URI.file('/s/aaaa');
-				}, new class extends mock<IElasticMessageModel>() {
+				}, new class extends mock<IProjectState>() {
 					override readonly onDidChange = changed.event;
-					override get state() { return { connected: true, agents: [], requests: [] }; }
-					override get allAgents() { return Object.entries(states).map(([name, state]) => ({ name, state, host: 'claude', project: '/' })); }
+					override get snapshot() { return { session: 'aaaa', at: Date.now(), state: { connected: true, agents: [], requests: [] }, commands: new Map(), observations: new Map() }; }
+					override readonly model = new class extends mock<IElasticMessageModel>() {
+						override get allAgents() { return Object.entries(states).map(([name, state]) => ({ name, state, host: 'claude', project: '/' })); }
+					};
 				}, files, new NullLogService(), new class extends mock<ILifecycleService>() { override readonly onWillShutdown = Event.None; }));
 				await settle();
 				return { activity, is: async (now: Record<string, string>) => { states = now; changed.fire(); await settle(); } };

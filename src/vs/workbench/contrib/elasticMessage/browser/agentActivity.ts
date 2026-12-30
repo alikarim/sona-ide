@@ -3,7 +3,7 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
-import { IntervalTimer, Queue } from '../../../../base/common/async.js';
+import { Queue } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -15,7 +15,7 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { IAgentSessions, refuseLinks } from './agentSessions.js';
-import { IElasticMessageModel } from './elasticMessageModel.js';
+import { IProjectState } from './projectState.js';
 
 export const IAgentActivity = createDecorator<IAgentActivity>('sonaActivity');
 
@@ -152,15 +152,14 @@ export class AgentActivity extends Disposable implements IAgentActivity {
 
 	constructor(
 		@IAgentSessions private readonly sessions: IAgentSessions,
-		@IElasticMessageModel private readonly model: IElasticMessageModel,
+		@IProjectState private readonly project: IProjectState,
 		@IFileService private readonly fileService: IFileService,
 		@ILogService private readonly logService: ILogService,
 		@ILifecycleService lifecycleService: ILifecycleService,
 	) {
 		super();
 		this._register(sessions.onDidChange(() => this.load()));
-		this._register(model.onDidChange(() => this.look()));
-		this._register(new IntervalTimer()).cancelAndSet(() => this.look(), BEAT);
+		this._register(project.onDidChange(() => this.look()));
 		this._register(lifecycleService.onWillShutdown(event => {
 			this.look(true);
 			event.join(this.writes.whenIdle(), { id: 'join.agentActivity', label: 'Activity' });
@@ -205,11 +204,11 @@ export class AgentActivity extends Disposable implements IAgentActivity {
 	}
 
 	private look(last = false): void {
-		if (!this.file || !this.model.state.connected) {
+		if (!this.file || !this.project.snapshot.state.connected) {
 			return;
 		}
 		const states: Record<string, string> = {};
-		for (const { name, state } of this.model.allAgents) {
+		for (const { name, state } of this.project.model.allAgents) {
 			if (state !== 'gone') {
 				states[name] = state;
 			}

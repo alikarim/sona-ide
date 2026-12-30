@@ -22,8 +22,8 @@ import { equals } from '../../../base/common/objects.js';
 import { join } from '../../../base/common/path.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
-import { IElasticMessageService, IEmAgent, IEmCommand, IEmMessage, IEmPage, IEmRequest, IEmState, SESSION_ID } from '../common/elasticMessage.js';
-import { commandsOf, listProcesses } from './agentCommands.js';
+import { IElasticMessageService, IEmAgent, IProcessSample, IEmMessage, IEmPage, IEmRequest, IEmState, SESSION_ID } from '../common/elasticMessage.js';
+import { listProcesses, processTree } from './agentCommands.js';
 
 const POLL = 1000;
 const TIMEOUT = 5000;
@@ -343,10 +343,20 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		return this.watch(session).getMessages(before);
 	}
 
-	async getCommands(session: string): Promise<{ [agent: string]: readonly IEmCommand[] }> {
-		const agents = (await this.watch(session).getState()).agents.filter(({ state, pid }) => state !== 'gone' && pid);
-		const table = agents.length ? await listProcesses() : '';
-		return Object.fromEntries(agents.map(({ name, pid }) => [name, commandsOf(table, pid!)]));
+	// Concurrent windows share the OS scan. Only return descendants of this session’s launchers.
+	private scanning?: Promise<ReturnType<typeof processTree>>;
+
+	async getCommands(session: string): Promise<{ [agent: string]: IProcessSample }> {
+		const agents = (await this.watch(session).getState()).agents.filter(a => a.state !== 'gone' && a.pid && a.host !== 'model' && a.host !== 'server');
+		if (!agents.length) { return {}; }
+		const lookup = await (this.scanning ??= listProcesses().then(processTree).finally(() => this.scanning = undefined));
+		const samples: { [agent: string]: IProcessSample } = Object.create(null);
+		for (const agent of agents) {
+			const pid = agent.pid!;
+			const commands = lookup(pid);
+			if (commands) { samples[agent.name] = { pid, commands }; }
+		}
+		return samples;
 	}
 
 	getCandidateDesign(folder: string, commit: string) {

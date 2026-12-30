@@ -1,5 +1,5 @@
 // Part of Sona. Starts, reloads, quits and reopens Sona with scripted agents; no model is used.
-// Its seventeen parts do not depend on each other and run at the same time.
+// Its eighteen parts do not depend on each other and run at the same time.
 // usage: node sona/agents-test.mjs APP [PICTURES]    APP is Sona.app, or `dev` for the sources after `pnpm run transpile-client`
 // macOS asks for the login password when a new build wants the keychain, and Sona waits for the answer. So a stand-in is used; KEYCHAIN=real uses the real one.
 import { execFileSync, spawn } from 'child_process';
@@ -10,7 +10,7 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const parts = await Promise.all((process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17').split(',').map(part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); })));
+	const parts = await Promise.all((process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18').split(',').map(part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); })));
 	process.exit(parts.every(code => code === 0) ? 0 : 1);
 }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), { chromium } = createRequire(join(root, 'package.json'))('playwright-core');
@@ -652,6 +652,53 @@ async function fullPages() {
 	ok('resize restores two terminals without a leftover page', await page.locator('.part.editor .elastic-message-page:visible').count() === 0);
 }
 
+async function backgroundMonitoring() {
+	await open();
+	await command('Agents: Project Context');
+	const context = page.locator('.sona-project-context:visible');
+	await context.getByText('Monitoring', { exact: true }).click();
+	const field = name => context.getByLabel(name + ' in seconds', { exact: true });
+	const save = context.getByText('Save Monitoring', { exact: true });
+	await field('Active sampling').fill('0');
+	ok('invalid sampling cannot be applied', await save.getAttribute('aria-disabled') === 'true');
+	await field('Active sampling').fill('3');
+	await field('Background sampling').fill('6');
+	await field('Idle warning').fill('30');
+	await save.click();
+	await context.getByText('Monitoring settings saved.', { exact: true }).waitFor();
+	await command('Agents: Start Agent');
+	const form = page.locator('.sona-start-agent');
+	await form.locator('.monaco-inputbox input').first().fill('Builder');
+	await form.locator('input[aria-label="Objective"]').fill('Check the package');
+	await form.locator('.other:has-text("Remind It Once") span').last().click();
+	await form.locator('.monaco-button:has-text("Start Agent")').click();
+	await until('builder idle', () => agent('builder')?.state === 'idle');
+	const journal = join(sessions().at(-1), 'monitoring.jsonl');
+	const history = () => existsSync(journal) ? readFileSync(journal, 'utf8') : '';
+	hook('builder', 'prompt');
+	await until('Sona observes work before resting', () => readFileSync(join(sessions().at(-1), 'activity.jsonl'), 'utf8').includes('"builder":"working"'));
+	act('builder', `perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sh", "-c", "sleep 45; true"' &`);
+	hook('builder', 'stop');
+	await until('builder rests with a command', () => agent('builder')?.state === 'idle');
+	await until('command detected without Monitor', () => history().includes('"executing"'));
+	await sleep(32000);
+	ok('background work prevents a false idle warning and wake', !history().includes('"stopped"') && !history().includes('"queued"') && !existsSync(join(sessions().at(-1), 'briefs/builder.now')));
+	await until('command ended', () => history().includes('"clear"'), 35);
+	act('builder', `(echo '{}' | ${EM} --home "$S" hook claude wait 2> ${H}/woken) &`);
+	await until('one reminder after the full idle grace period', () => history().includes('"queued"'), 55);
+	await until('reminder reaches the agent and work resumes', () => readFileSync(join(H, 'woken'), 'utf8').includes('your objective is still open') && history().includes('"working"'), 30);
+	ok('one wake followed by observed work', true);
+	ok('only transition metadata was written', !history().includes('Check the package') && !history().includes('sleep') && history().split('"queued"').length === 2);
+	await command('Agents: Project Context');
+	if (!await field('Idle warning').isVisible()) { await context.getByText('Monitoring', { exact: true }).click(); }
+	await context.getByText('One-time reminder queued', { exact: true }).waitFor();
+	ok('monitoring retains the chosen threshold', await field('Idle warning').inputValue() === '30');
+	await picture('25-monitoring');
+	await context.getByText('Open Monitor', { exact: true }).click();
+	await page.locator('.sona-live .strip-row:has-text("Builder")').waitFor();
+	ok('Monitor clears the warning when work resumes', await page.locator('.sona-live .look:has-text("Builder rests")').count() === 0);
+}
+
 async function noProject() {
 	await open('.sona-welcome', []);
 	const bar = page.locator('.part.activitybar .composite-bar');
@@ -915,6 +962,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode) { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

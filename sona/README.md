@@ -119,7 +119,7 @@ Upstream would run the command of each terminal again when the window opens; tha
 |---|---|
 | The agent starts or continues | It is told its own part, from the top down. It stays with it when the conversation is made shorter |
 | The person changes it | An agent that works is told with its next step. One that rests is not woken |
-| It rests for 90 seconds with an open objective, owes nothing and waits for nobody | The list says **Stopped, Goal Open** |
+| It rests with an open objective for the configured interval (90 seconds by default), with no EM request or observed command and sufficient process visibility | The list says **Stopped, Goal Open** |
 | The same, **Remind It Once** is on, and it has worked since it started | It is woken with one short text. Once for each objective, and once more if the goal of the session changes; then only the list says it. **Remind Now** in its menu does it again |
 | The person chooses **Goal Reached** | It is told, and nothing is shown or reminded any more |
 
@@ -206,10 +206,16 @@ These checks coordinate cooperating agents. Processes running as the same person
 - What a person asks an agent in its terminal is not a task here, and Sona does not count it. An objective is shown, and only the person says that it is reached.
 - It shows this session only, and it decides nothing: a task that needs the person leads to **Needs You**.
 
+**Project Context → Monitoring** controls the intervals for this workspace. Broker updates remain immediate. A session scheduler refreshes activity, reminders and relative times, and supplies command observations to Monitor, even while the page is closed. With no live terminal agents, Sona skips process scans. Concurrent scans share one process tree, and each window receives only its session’s commands.
+
+A failed scan or missing process resets the idle countdown. For Antigravity and Pi, an empty result is inconclusive. Local and server models have no shell tools. After 15 minutes by default, a command associated with an idle agent and open objective appears for review. Duration and CPU usage alone do not establish progress or failure. A missed short turn can leave an agent flagged without an automatic wake because Sona did not observe it working.
+
+The recent history lists the latest 50 changes from the session’s `monitoring.jsonl`. It stores only timestamps, agent names and event codes. The journal compacts to 500 entries after 600. A queued reminder can expire before pickup. Resumed work is an observation and does not verify completion. No Coordinator runs or changes the plan.
+
 **Monitor.** **Agents: Monitor**, also a button in the Activity Bar, shows who works, who rests and why, and who waits for the person: how many now, what is worth a look, and for each agent a strip of its last hour, 8 hours, 24 hours or 7 days.
 
 - **Worth a Look** names an agent that waits in its terminal, a request that only the person can move on, a request that nobody has begun for 10 minutes or whose agent is not running, and an agent that rests with an open objective. Each leads to its place.
-- **Commands Running Now** names the programs that an agent has started and that still run, such as a build or a test, also after its turn has ended: with time, processor and memory, all below it counted together. They are looked for every 5 seconds while the page can be seen, and shown after 5 seconds. Arguments are not read, because they may hold a password. A command is told from a permanent helper (an MCP server) by its terminal: agents cut commands off from theirs. This was seen with Claude Code and Codex; with Antigravity and Pi it was not looked at. A command that has left its agent is not found.
+- **Commands Running Now** names the programs that an agent has started and that still run, such as a build or a test, also after its turn has ended: with time, processor and memory, all below it counted together. Sona samples terminal agents every 15 seconds in the background and every 5 seconds while Monitor is visible or an agent rests with an open objective. The table shows commands running for at least 5 seconds. Arguments are not read, because they may hold a password. A command is told from a permanent helper (an MCP server) by its terminal: agents cut commands off from theirs. This was seen with Claude Code and Codex; with Antigravity and Pi it was not looked at. A command that has left its agent is not found.
 - The broker knows only the present. So Sona writes each change of state into the session's folder (`activity.jsonl`): names, states and times, and nothing that was said. What is older than two weeks is taken out when the session is opened. No agent is asked, and no model is used.
 - It is recorded only while the window of the session is open. Other times stay empty; only a silence of up to three minutes is taken as unchanged. "At least" stands before a time whose beginning was not seen.
 - Subagents are not shown: they work inside the program of their agent.

@@ -22,7 +22,7 @@ import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { EditorInputCapabilities, IEditorOpenContext, IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
-import { IElasticMessageModel } from './elasticMessageModel.js';
+import { IProjectState } from './projectState.js';
 
 /** One of Sona's own pages, which opens like a file. There is one of each kind. */
 export abstract class PageInput extends EditorInput {
@@ -48,23 +48,20 @@ export abstract class LivePage extends EditorPane {
 	/** Until the page is drawn again. */
 	protected readonly inContent = this._register(new DisposableStore());
 	private readonly soon = this._register(new RunOnceScheduler(() => this.update(), 100));
-	/** "5 minutes ago" becomes wrong by itself. */
-	private readonly later: RunOnceScheduler;
+	protected get model() { return this.project.model; }
 
 	constructor(
 		id: string,
 		private readonly name: string,
-		every: number,
 		group: IEditorGroup,
 		telemetryService: ITelemetryService,
 		themeService: IThemeService,
 		storageService: IStorageService,
-		protected readonly model: IElasticMessageModel,
+		protected readonly project: IProjectState,
 		private readonly contextViewService: IContextViewService,
 	) {
 		super(id, group, telemetryService, themeService, storageService);
-		this.later = this._register(new RunOnceScheduler(() => this.update(), every));
-		this._register(model.onDidChange(() => this.changed()));
+		this._register(project.onDidChange(() => this.changed()));
 	}
 
 	protected abstract createFilters(container: HTMLElement): void;
@@ -114,8 +111,6 @@ export abstract class LivePage extends EditorPane {
 		super.setEditorVisible(visible);
 		if (visible) {
 			this.update();
-		} else {
-			this.later.cancel();
 		}
 	}
 
@@ -132,15 +127,14 @@ export abstract class LivePage extends EditorPane {
 		if (!this.isVisible()) {
 			return;
 		}
-		this.later.schedule();
 		// What is so now is not known without the broker, so what was seen last stays.
-		const offline = !this.model.state.connected && !!this.shown;
+		const offline = !this.project.snapshot.state.connected && !!this.shown;
 		this.page.classList.toggle('offline', offline);
 		if (offline) {
 			return;
 		}
 		const { key, draw } = this.getContent(Date.now());
-		const shown = JSON.stringify([this.model.state.connected, key]);
+		const shown = JSON.stringify([this.project.snapshot.state.connected, key]);
 		if (shown === this.shown) {
 			return;
 		}

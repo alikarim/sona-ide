@@ -1,0 +1,165 @@
+// Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
+import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { IElasticMessageService, IEmAgent, IEmCommand, IEmState, IProcessSample } from '../../../../platform/elasticMessage/common/elasticMessage.js';
+import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { IAgentSessions } from './agentSessions.js';
+import { IElasticMessageModel } from './elasticMessageModel.js';
+import type { IPlan } from './plan.js';
+
+export const IProjectState = createDecorator<IProjectState>('sonaProjectState');
+export interface IMonitoringSettings {
+	readonly active: number;
+	readonly background: number;
+	readonly idle: number;
+	readonly long: number;
+}
+export const defaults: IMonitoringSettings = { active: 5, background: 15, idle: 90, long: 900 };
+export function validSettings(s: IMonitoringSettings): boolean {
+	return !!s && [s.active, s.background, s.idle, s.long].every(Number.isInteger)
+		&& s.active >= 3 && s.active <= 30 && s.background >= s.active && s.background <= 120
+		&& s.idle >= 30 && s.idle <= 3600 && s.long >= 60 && s.long <= 86400;
+}
+
+export type Observation = 'unknown' | 'unsupported' | 'no-shell' | 'clear' | 'executing' | 'long-running';
+export interface IProjectSnapshot {
+	readonly session: string;
+	readonly at: number;
+	readonly state: IEmState;
+	readonly plan?: IPlan;
+	readonly sampledAt?: number;
+	readonly commands: ReadonlyMap<string, readonly IEmCommand[]>;
+	readonly observations: ReadonlyMap<string, Observation>;
+}
+
+export interface IProjectState {
+	readonly _serviceBrand: undefined;
+	readonly onDidChange: Event<void>;
+	readonly snapshot: IProjectSnapshot;
+	readonly settings: IMonitoringSettings;
+	readonly model: IElasticMessageModel;
+	configure(settings: IMonitoringSettings): void;
+	watchMonitor(): IDisposable;
+	refresh(): void;
+}
+
+const KEY = 'sona.monitoring.v1';
+const terminal = (a: IEmAgent) => a.host !== 'server' && a.host !== 'model';
+export function observed(a: IEmAgent, sample: IProcessSample | undefined, long: number): Observation {
+	if (!terminal(a)) { return 'no-shell'; }
+	if (!sample || !a.pid || a.pid !== sample.pid) { return 'unknown'; }
+	if (sample.commands.some(c => c.seconds >= long)) { return 'long-running'; }
+	if (sample.commands.length) { return 'executing'; }
+	return a.host === 'claude' || a.host === 'codex' ? 'clear' : 'unsupported';
+}
+
+/** One clock per open session. Broker notifications remain immediate. A scan never queues behind itself. */
+export class ProjectState extends Disposable implements IProjectState {
+	declare readonly _serviceBrand: undefined;
+	private readonly changed = this._register(new Emitter<void>());
+	readonly onDidChange = this.changed.event;
+	private readonly timer = this._register(new RunOnceScheduler(() => this.refresh(), 15000));
+	private generation = 0;
+	private roots = '';
+	private viewers = 0;
+	private busy = false;
+	private lastAttempt = -Infinity;
+	private sampledAt: number | undefined;
+	private samples: Readonly<Record<string, IProcessSample>> = {};
+	private current!: IProjectSnapshot;
+	get snapshot() { return this.current; }
+	private config: IMonitoringSettings;
+	get settings() { return this.config; }
+
+	constructor(
+		@IElasticMessageModel readonly model: IElasticMessageModel,
+		@IAgentSessions private readonly sessions: IAgentSessions,
+		@IElasticMessageService private readonly service: IElasticMessageService,
+		@IStorageService private readonly storage: IStorageService,
+	) {
+		super();
+		const saved = storage.getObject<IMonitoringSettings>(KEY, StorageScope.WORKSPACE, defaults);
+		this.config = validSettings(saved) ? saved : defaults;
+		this._register(model.onDidChange(() => this.refresh()));
+		this._register(sessions.onDidChange(() => { this.invalidate(); this.refresh(); }));
+		this._register(sessions.onDidChangePlan(() => this.refresh()));
+		this.refresh();
+	}
+
+	configure(settings: IMonitoringSettings) {
+		if (!validSettings(settings)) { throw new Error('Invalid monitoring intervals.'); }
+		this.config = { ...settings };
+		this.storage.store(KEY, this.config, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		this.refresh();
+	}
+
+	watchMonitor(): IDisposable {
+		this.viewers++;
+		this.refresh();
+		return toDisposable(() => { this.viewers--; this.refresh(); });
+	}
+
+	private invalidate() {
+		this.generation++;
+		this.samples = {};
+		this.sampledAt = undefined;
+		this.lastAttempt = -Infinity;
+	}
+
+	refresh(): void {
+		if (this._store.isDisposed) { return; }
+		const state = this.model.state;
+		const session = this.sessions.id;
+		const at = Date.now();
+		const live = state.connected ? state.agents.filter(a => a.state !== 'gone') : [];
+		const roots = live.filter(a => terminal(a) && a.pid);
+		const identity = JSON.stringify([session, ...roots.map(a => [a.name, a.host, a.pid])]);
+		if (identity !== this.roots || at < this.lastAttempt) {
+			this.roots = identity;
+			this.invalidate();
+		}
+		const record = this.sessions.record;
+		const idle = live.some(a => a.state === 'idle' && record?.agents.some(k => k.name === a.name && k.work?.objective && !k.work.reached));
+		const interval = (idle || this.viewers ? this.config.active : this.config.background) * 1000;
+		const due = this.lastAttempt + interval;
+		if (roots.length && !this.busy && at >= due) {
+			this.busy = true;
+			this.lastAttempt = at;
+			this.scan(session, this.generation, at);
+		}
+		const commands = new Map<string, readonly IEmCommand[]>();
+		const observations = new Map<string, Observation>();
+		const fresh = this.sampledAt !== undefined && at >= this.sampledAt && at - this.sampledAt <= interval + 5000;
+		for (const agent of live) {
+			const sample = fresh ? this.samples[agent.name] : undefined;
+			observations.set(agent.name, observed(agent, sample, this.config.long));
+			if (sample && agent.pid === sample.pid) { commands.set(agent.name, sample.commands); }
+		}
+		this.current = { session, state, plan: record?.plan, at, commands, observations, sampledAt: fresh ? this.sampledAt : undefined };
+		this.timer.cancel();
+		if (state.connected && (live.length || state.requests.length)) {
+			// A disconnected broker should recover through its own subscription.
+			const limit = Math.min(15000, idle ? this.config.active * 1000 : 15000);
+			const deadline = roots.length && !this.busy ? this.lastAttempt + interval : Infinity;
+			const boundary = limit - at % limit;
+			this.timer.schedule(Math.max(1, Math.min(boundary, deadline - at)));
+		}
+		this.changed.fire();
+	}
+
+	private async scan(session: string, generation: number, at: number) {
+		let samples: Readonly<Record<string, IProcessSample>> | undefined;
+		try { samples = await this.service.getCommands(session); }
+		catch { /* An unavailable process list is not evidence of inactivity. */ }
+		if (this._store.isDisposed) { return; }
+		this.busy = false;
+		if (generation === this.generation && session === this.sessions.id) {
+			this.samples = samples ?? {};
+			this.sampledAt = samples ? at : undefined;
+			this.lastAttempt = Date.now();
+		}
+		this.refresh();
+	}
+}

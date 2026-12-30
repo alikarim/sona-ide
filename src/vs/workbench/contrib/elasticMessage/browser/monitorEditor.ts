@@ -5,7 +5,7 @@
 
 import './media/elasticMessage.css';
 import { $, addDisposableListener, append } from '../../../../base/browser/dom.js';
-import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { fromNow } from '../../../../base/common/date.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -13,7 +13,6 @@ import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId } from '../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
-import { IElasticMessageService, IEmCommand } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -23,10 +22,11 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { ActivityBarPosition, LayoutSettings } from '../../../services/layout/browser/layoutService.js';
 import { IAgentActivity, ISegment, segmentsOf, sinceWhen, totalOf } from './agentActivity.js';
 import { IAgentGoals } from './agentGoals.js';
-import { IAgentSessions } from './agentSessions.js';
+
 import { revealAgent } from './agentTerminals.js';
 import { showConversation, showDecision } from './conversationViews.js';
-import { agentStateLabel, displayName, firstLine, hostLabel, IElasticMessageModel, stopTitle } from './elasticMessageModel.js';
+import { IProjectState } from './projectState.js';
+import { agentStateLabel, displayName, firstLine, hostLabel, stopTitle } from './elasticMessageModel.js';
 import { agentIcon } from './elasticMessageViews.js';
 import { worthALook } from './navigation.js';
 import { IPageContent, LivePage, PageInput } from './pages.js';
@@ -58,49 +58,27 @@ export class MonitorEditor extends LivePage {
 	static readonly ID = 'sona.editor.monitor';
 
 	private range = RANGES[1];
-	/** Undefined if they could not be looked up. */
-	private commands: ReadonlyMap<string, readonly IEmCommand[]> | undefined = new Map();
-	private readonly look = this._register(new RunOnceScheduler(() => this.readCommands(), 5000));
+	private readonly watching = this._register(new MutableDisposable());
 
 	constructor(
 		group: IEditorGroup,
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IThemeService themeService: IThemeService,
 		@IStorageService storageService: IStorageService,
-		@IElasticMessageModel model: IElasticMessageModel,
+		@IProjectState project: IProjectState,
 		@IContextViewService contextViewService: IContextViewService,
 		@IAgentGoals private readonly goals: IAgentGoals,
 		@IAgentActivity private readonly activity: IAgentActivity,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
-		@IElasticMessageService private readonly service: IElasticMessageService,
-		@IAgentSessions private readonly sessions: IAgentSessions,
 	) {
-		super(MonitorEditor.ID, localize('monitor', "Monitor"), 15_000, group, telemetryService, themeService, storageService, model, contextViewService);
+		super(MonitorEditor.ID, localize('monitor', "Monitor"), group, telemetryService, themeService, storageService, project, contextViewService);
 		this._register(goals.onDidChange(() => this.changed()));
 		this._register(activity.onDidLoad(() => this.changed()));
 	}
 
 	protected override setEditorVisible(visible: boolean): void {
 		super.setEditorVisible(visible);
-		if (visible) {
-			this.look.schedule(0);
-		} else {
-			this.look.cancel();
-		}
-	}
-
-	/** Only while the page can be seen. */
-	private async readCommands(): Promise<void> {
-		const { id } = this.sessions;
-		const commands = await this.service.getCommands(id).then(all => new Map(Object.entries(all).map(([agent, all]) => [agent, all.filter(({ seconds }) => seconds >= SHOWN_AFTER)])), () => undefined);
-		if (this._store.isDisposed || !this.isVisible()) {
-			return;
-		}
-		if (id === this.sessions.id) {
-			this.commands = commands;
-			this.changed();
-		}
-		this.look.schedule();
+		this.watching.value = visible ? this.project.watchMonitor() : undefined;
 	}
 
 	protected createFilters(container: HTMLElement): void {
@@ -108,15 +86,15 @@ export class MonitorEditor extends LivePage {
 	}
 
 	protected getContent(now: number): IPageContent {
-		const { agents, requests } = this.model.state;
+		const { agents, requests } = this.project.snapshot.state;
 		return {
-			key: [agents, requests, agents.map(({ name }) => [this.goals.workOf(name), this.goals.hasStopped(name)]), this.range, this.commands && [...this.commands.values()].flat().map(({ pid }) => pid), this.activity.spans.length, Math.floor(now / 15_000)],
+			key: [agents, requests, agents.map(({ name }) => [this.goals.workOf(name), this.goals.hasStopped(name)]), this.range, this.project.snapshot.sampledAt, [...this.project.snapshot.observations], this.activity.spans.length, Math.floor(now / 15_000)],
 			draw: () => this.render(now),
 		};
 	}
 
 	private render(now: number): HTMLElement[] {
-		const { state } = this.model;
+		const { state } = this.project.snapshot;
 		const agents = [...state.agents].sort((a, b) => Number(a.state === 'gone') - Number(b.state === 'gone') || a.name.localeCompare(b.name));
 		if (!agents.length) {
 			return [$('p.detail', undefined, state.connected ? localize('monitor.empty', "No agent works in this session yet. From the first one on, this page shows who works, rests or waits.") : state.problem ?? localize('connecting', "Connecting to the Elastic Message broker…"))];
@@ -146,9 +124,13 @@ export class MonitorEditor extends LivePage {
 	}
 
 	private attention(now: number): IAttention[] {
-		const { blocked, decisions, delayed, stopped } = worthALook(this.model, this.goals, now);
+		const { blocked, decisions, delayed, stopped, inspect } = worthALook(this.model, this.goals, now, this.project.snapshot);
 		const all: IAttention[] = [];
 		const show = (name: string) => () => { this.instantiationService.invokeFunction(revealAgent, name); };
+		for (const { name } of inspect) {
+			const long = this.project.snapshot.observations.get(name) === 'long-running';
+			all.push({ key: 'inspect ' + name, title: displayName(name) + (long ? ' has a long-running command' : ' has limited process visibility'), detail: 'Check progress before intervening. Automatic reminders are paused.', open: show(name) });
+		}
 		for (const { name } of blocked) {
 			all.push({ key: `blocked ${name}`, title: localize('look.blocked', "{0} waits for you", displayName(name)), detail: localize('look.blocked.detail', "In its terminal, {0}. It asked for a permission or an answer, or was interrupted.", this.since(name, now)), open: show(name) });
 		}
@@ -179,16 +161,16 @@ export class MonitorEditor extends LivePage {
 	}
 
 	private running(agents: readonly string[]): HTMLElement {
-		const all = agents.flatMap(agent => (this.commands?.get(agent) ?? []).map(command => ({ agent, ...command })));
-		if (!this.commands) {
-			return $('p.detail', undefined, localize('commands.unknown', "The running commands could not be looked up."));
-		}
+		const { commands, observations } = this.project.snapshot;
+		const all = agents.flatMap(agent => (commands.get(agent) ?? []).filter(c => c.seconds >= SHOWN_AFTER).map(command => ({ agent, ...command })));
+		const missing = agents.filter(agent => ['unknown', 'unsupported'].includes(observations.get(agent) ?? ''));
+		const note = missing.length ? ' Limited process visibility for ' + missing.map(displayName).join(', ') + '.' : '';
 		if (!all.length) {
-			return $('p.detail', undefined, localize('commands.none', "No agent runs a command that takes longer than a moment."));
+			return $('p.detail', undefined, 'No commands observed for five seconds or longer.' + note);
 		}
 		const head = [localize('commands.agent', "Agent"), localize('commands.program', "Program"), localize('commands.time', "Running For"), localize('commands.cpu', "CPU"), localize('commands.memory', "Memory")];
 		const cell = (i: number) => i > 1 ? '.number' : '';
-		return $('.wide', undefined, $('table.commands', undefined,
+		return $('.wide', undefined, ...(note ? [$('p.detail', undefined, note)] : []), $('table.commands', undefined,
 			$('thead', undefined, $('tr', undefined, ...head.map((text, i) => $(`th${cell(i)}`, { scope: 'col' }, text)))),
 			$('tbody', undefined, ...all.map(({ agent, program, seconds, cpu, memory }) => $('tr', undefined,
 				$('th', { scope: 'row' }, displayName(agent)),
@@ -203,7 +185,7 @@ export class MonitorEditor extends LivePage {
 
 	/** What Sona knows of why an agent does what it does. */
 	private why(agent: string, state: string): string {
-		const { requests } = this.model.state;
+		const { requests } = this.project.snapshot.state;
 		if (state === 'blocked') {
 			return localize('why.blocked', "look at its terminal");
 		}
@@ -211,7 +193,7 @@ export class MonitorEditor extends LivePage {
 		if (state === 'working') {
 			return task ? firstLine(task.parts) : this.goals.workOf(agent)?.objective ?? '';
 		}
-		const running = this.commands?.get(agent)?.at(0);
+		const running = this.project.snapshot.commands.get(agent)?.find(c => c.seconds >= SHOWN_AFTER);
 		if (running) {
 			return localize('why.runs', "{0} still runs", running.program);
 		}

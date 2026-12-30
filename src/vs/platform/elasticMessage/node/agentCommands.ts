@@ -43,16 +43,8 @@ function parse(table: string): Map<number, IProcess> {
 	return all;
 }
 
-/**
- * The commands that run below an agent's process. Claude Code and Codex cut a command off from their terminal, and their
- * permanent helpers, such as MCP servers, keep it: that tells them apart. A command that has left its agent is not found.
- */
-export function commandsOf(table: string, agent: number): IEmCommand[] {
+export function processTree(table: string) {
 	const all = parse(table);
-	const root = all.get(agent);
-	if (!root) {
-		return [];
-	}
 	const children = new Map<number, IProcess[]>();
 	for (const process of all.values()) {
 		if (!process.ended && process.pid !== process.parent) {
@@ -61,6 +53,21 @@ export function commandsOf(table: string, agent: number): IEmCommand[] {
 			children.set(process.parent, list);
 		}
 	}
+	return (pid: number): IEmCommand[] | undefined => {
+		const root = all.get(pid);
+		return root && !root.ended ? descendants(root, children) : undefined;
+	};
+}
+
+export function commandsOf(table: string, agent: number): IEmCommand[] {
+	return processTree(table)(agent) ?? [];
+}
+
+/**
+ * The commands that run below an agent's process. Claude Code and Codex cut a command off from their terminal, and their
+ * permanent helpers, such as MCP servers, keep it: that tells them apart. A command that has left its agent is not found.
+ */
+function descendants(root: IProcess, children: Map<number, IProcess[]>): IEmCommand[] {
 	const seen = new Set<number>([root.pid]);
 	const below = (from: IProcess): IProcess[] => {
 		const found = [from];

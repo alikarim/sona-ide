@@ -26,6 +26,9 @@ import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAgentRoles } from './agentRoles.js';
+import { IProjectState } from './projectState.js';
+import { IHealthHistory } from './healthHistory.js';
+import { renderMonitoring } from './monitoringPanel.js';
 import { PageInput } from './pages.js';
 import { builtinBlocks, MAX_BLOCK_DESCRIPTION, parseContext, serializeBlocks, suggestBlockKey, validBlockLabel, validBlockName } from './roleContext.js';
 
@@ -55,6 +58,7 @@ export class ProjectContextInput extends PageInput {
 	private revision = 0;
 	folder = '';
 	key = 'project';
+	monitoring = false;
 	blocks = new Map<string, string>();
 	labels = new Map<string, string>();
 	descriptions = new Map<string, string>();
@@ -147,6 +151,8 @@ export class ProjectContextEditor extends EditorPane {
 		@IContextMenuService private readonly menus: IContextMenuService,
 		@IDialogService private readonly dialogs: IDialogService,
 		@ICommandService private readonly commands: ICommandService,
+		@IProjectState private readonly project: IProjectState,
+		@IHealthHistory private readonly history: IHealthHistory,
 		@IClipboardService private readonly clipboard: IClipboardService,
 		@IWorkspaceContextService workspace: IWorkspaceContextService,
 	) {
@@ -178,7 +184,9 @@ export class ProjectContextEditor extends EditorPane {
 
 	async reveal(folder: string): Promise<void> {
 		const input = this.input;
-		if (!(input instanceof ProjectContextInput) || folder === input.folder) { return; }
+		if (!(input instanceof ProjectContextInput)) { return; }
+		if (input.monitoring) { input.monitoring = false; this.draw(input); }
+		if (folder === input.folder) { return; }
 		if (input.isDirty()) {
 			input.error = 'Save or discard edits before switching projects.';
 			this.draw(input);
@@ -254,6 +262,13 @@ export class ProjectContextEditor extends EditorPane {
 			button(header, 'Open Folder…', () => this.commands.executeCommand('workbench.action.files.openFolder'), true);
 			return;
 		}
+		if (input.monitoring) {
+			button(header, 'Instruction Blocks', () => { input.monitoring = false; this.draw(input); });
+			button(header, 'Open Monitor', () => this.commands.executeCommand('elasticMessage.monitor'));
+			renderMonitoring(this.page, this.controls, this.project, this.history);
+			return;
+		}
+		button(header, 'Monitoring', () => { input.monitoring = true; this.draw(input); });
 		const picker = append(header, $<HTMLSelectElement>('select', { 'aria-label': 'Project folder' }));
 		for (const f of folders) { append(picker, $('option', { value: f.uri.toString(), title: f.uri.fsPath }, f.name)); }
 		picker.value = input.folder;

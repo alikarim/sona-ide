@@ -31,7 +31,8 @@ import { IAgentGoals } from './agentGoals.js';
 import { removeAgent, revealAgent, startAgent } from './agentTerminals.js';
 import { editGoal } from './goalFields.js';
 import { showConversation, showDecision } from './conversationViews.js';
-import { agentStateLabel, deliveryLabel, displayName, firstLine, hostLabel, IElasticMessageModel, kindLabel, stopLabel } from './elasticMessageModel.js';
+import { IProjectState } from './projectState.js';
+import { agentStateLabel, deliveryLabel, displayName, firstLine, hostLabel, kindLabel, stopLabel } from './elasticMessageModel.js';
 
 interface IRow {
 	readonly id: string;
@@ -138,12 +139,13 @@ export abstract class ElasticMessageView extends ViewPane {
 		@IOpenerService openerService: IOpenerService,
 		@IThemeService themeService: IThemeService,
 		@IHoverService hoverService: IHoverService,
-		@IElasticMessageModel protected readonly model: IElasticMessageModel,
+		@IProjectState protected readonly project: IProjectState,
 		@IAgentGoals protected readonly goals: IAgentGoals,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 	}
 
+	protected get model() { return this.project.model; }
 	protected abstract getRows(): IRow[];
 	/** Takes the room that the others leave. */
 	get takesRest(): boolean { return false; }
@@ -207,7 +209,7 @@ export abstract class ElasticMessageView extends ViewPane {
 	}
 
 	private update(): void {
-		const rows = this.model.state.connected ? this.getRows() : [];
+		const rows = this.project.snapshot.state.connected ? this.getRows() : [];
 		// Replacing equal rows would lose the focus once a second.
 		if (JSON.stringify(rows) === JSON.stringify(this.rows)) {
 			return;
@@ -265,7 +267,7 @@ export class AgentsView extends ElasticMessageView {
 
 	protected override renderEmpty(container: HTMLElement): void {
 		const text = append(container, $('p'));
-		const update = () => text.textContent = this.model.state.connected ? localize('agents.empty', "No agent works in this session yet.") : this.model.state.problem ?? localize('connecting', "Connecting to the Elastic Message broker…");
+		const update = () => text.textContent = this.project.snapshot.state.connected ? localize('agents.empty', "No agent works in this session yet.") : this.project.snapshot.state.problem ?? localize('connecting', "Connecting to the Elastic Message broker…");
 		this._register(this.model.onDidChange(update));
 		update();
 		const button = this._register(new Button(container, { ...defaultButtonStyles, title: true }));
@@ -276,8 +278,8 @@ export class AgentsView extends ElasticMessageView {
 	protected getRows(): IRow[] {
 		const rank = (state: string) => ['blocked', 'working', 'starting', 'idle', 'gone'].indexOf(state);
 		// All are of this window's projects; which one matters only if there are several.
-		const several = new Set(this.model.state.agents.map(agent => agent.project)).size > 1;
-		return [...this.model.state.agents].sort((a, b) => rank(a.state) - rank(b.state) || a.name.localeCompare(b.name)).map(agent => {
+		const several = new Set(this.project.snapshot.state.agents.map(agent => agent.project)).size > 1;
+		return [...this.project.snapshot.state.agents].sort((a, b) => rank(a.state) - rank(b.state) || a.name.localeCompare(b.name)).map(agent => {
 			const owes = this.model.owedBy(agent.name).length;
 			const work = this.goals.workOf(agent.name);
 			const stopped = this.goals.hasStopped(agent.name);
@@ -303,7 +305,7 @@ export class AgentsView extends ElasticMessageView {
 		if (!agent) {
 			return [];
 		}
-		const state = this.model.state.agents.find(other => other.name === agent)?.state ?? 'gone';
+		const state = this.project.snapshot.state.agents.find(other => other.name === agent)?.state ?? 'gone';
 		const running = state !== 'gone';
 		const work = this.goals.workOf(agent);
 		return [
@@ -333,7 +335,7 @@ export class OpenView extends ElasticMessageView {
 
 	protected getRows(): IRow[] {
 		return this.model.open.map(request => {
-			const waits = this.model.state.requests.find(other => other.id === request.waits_for);
+			const waits = this.project.snapshot.state.requests.find(other => other.id === request.waits_for);
 			return {
 				id: request.id,
 				icon: request.kind === 'task' ? Codicon.tasklist : Codicon.question,
@@ -355,7 +357,7 @@ export class ConversationsView extends ElasticMessageView {
 	override get takesRest(): boolean { return true; }
 
 	protected getRows(): IRow[] {
-		const requests = new Map(this.model.state.requests.map(request => [request.id, request]));
+		const requests = new Map(this.project.snapshot.state.requests.map(request => [request.id, request]));
 		return this.model.threads.map(thread => {
 			const last = thread.messages.at(-1)!;
 			const request = requests.get(last.id);

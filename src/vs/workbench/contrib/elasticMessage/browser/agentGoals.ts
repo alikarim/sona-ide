@@ -3,7 +3,7 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
-import { RunOnceScheduler, SequencerByKey, timeout } from '../../../../base/common/async.js';
+import { SequencerByKey, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { joinPath } from '../../../../base/common/resources.js';
@@ -16,7 +16,8 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { LONGEST_BRIEF } from './roleContext.js';
 import { IAgentSessions, IAgentWork, refuseLinks, writeSessionFile } from './agentSessions.js';
 import { matchesTask } from './plan.js';
-import { IElasticMessageModel } from './elasticMessageModel.js';
+import { IProjectState, Observation } from './projectState.js';
+import { IHealthHistory } from './healthHistory.js';
 
 export const IAgentGoals = createDecorator<IAgentGoals>('sonaGoals');
 
@@ -43,9 +44,6 @@ export interface IAgentGoals {
 	prepare(agent: string): Promise<void>;
 }
 
-/** Agents rest for a moment between steps. */
-const RESTS = 90_000;
-const LOOK_EVERY = 5000;
 /** By then the engine has given it, or it cannot. Later it would come at the wrong time. */
 const TAKEN_WITHIN = 10_000;
 
@@ -75,6 +73,8 @@ export function isExplained(agent: string, requests: readonly IEmRequest[]): boo
 }
 
 interface IRest {
+	pid?: number | null;
+	observation?: Observation;
 	/** Since then it rests without an explanation. Not there while it does not. */
 	since: number | undefined;
 	/** It has worked since this window knows it. One that has just started waits for its first words. */
@@ -88,14 +88,15 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	readonly onDidChange = this._onDidChange.event;
+	private lastLook?: number;
 	private readonly rests = new Map<string, IRest>();
 	private readonly writes = new SequencerByKey<string>();
 	private readonly pending = new Map<string, { feedback: boolean; goal: string }>();
-	private readonly soon = this._register(new RunOnceScheduler(() => this.look(), LOOK_EVERY));
 
 	constructor(
 		@IAgentSessions private readonly sessions: IAgentSessions,
-		@IElasticMessageModel private readonly model: IElasticMessageModel,
+		@IProjectState private readonly project: IProjectState,
+		@IHealthHistory private readonly history: IHealthHistory,
 		@IFileService private readonly fileService: IFileService,
 		@ILogService private readonly logService: ILogService,
 	) {
@@ -108,7 +109,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 				}
 			}
 		}));
-		this._register(model.onDidChange(() => this.look()));
+		this._register(project.onDidChange(() => this.look()));
 		this.look();
 	}
 
@@ -158,6 +159,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 		const work = this.workOf(agent);
 		if (work) {
 			await this.sessions.setWork(agent, { ...work, reached, reminded: false }, undefined, work);
+			if (reached) { this.history.record(agent, 'reached'); }
 			this.rests.delete(agent);
 			await this.prepare(agent);
 			this.look();
@@ -175,15 +177,15 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 		return !task || task.done || task.owner !== name || !matchesTask(task, work, plan);
 	}
 
-	async remind(agent: string, feedback?: string): Promise<void> {
+	async remind(agent: string, feedback?: string, automatic?: () => boolean): Promise<void> {
 		const work = this.workOf(agent);
 		if (!work?.objective || work.reached || this.outdated(agent, work)) {
 			return;
 		}
 		const home = this.sessions.home;
 		const key = joinPath(home, 'briefs', agent).toString();
-		const token = { feedback: !!feedback?.trim(), goal: this.goal };
-		const current = () => token.goal === this.goal && this.workOf(agent) === work && !this.outdated(agent, work);
+		const token = { feedback: !!feedback?.trim(), goal: this.goal, automatic: !!automatic };
+		const current = () => (!automatic || automatic()) && token.goal === this.goal && this.workOf(agent) === work && !this.outdated(agent, work);
 		const stale = () => {
 			if (token.feedback) {
 				throw new Error('The assignment changed. Review your feedback before sending again.');
@@ -205,6 +207,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 			try {
 				published = await this.sessions.publishReminder(agent, work, current, async () => {
 					await refuseLinks(this.fileService, home, 'briefs', agent + '.now');
+					if (automatic && !automatic()) { throw new Error('The agent is no longer idle.'); }
 					await this.fileService.move(staged, destination, !!previous && !previous.feedback);
 				});
 				if (!published) { return stale(); }
@@ -213,15 +216,17 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 					await this.fileService.del(staged).catch(error => this.logService.error('[elasticMessage]', error));
 				}
 			}
+			if (automatic && home.toString() === this.sessions.home.toString()) { this.history.record(agent, 'queued'); }
 			this.pending.set(key, token);
 			this.expire(home, agent, key, token).catch(error => this.logService.error('[elasticMessage]', error));
 		});
 	}
 
-	private async expire(home: URI, agent: string, key: string, token: { feedback: boolean }): Promise<void> {
+	private async expire(home: URI, agent: string, key: string, token: { feedback: boolean; automatic: boolean }): Promise<void> {
 		await timeout(TAKEN_WITHIN);
 		await this.writes.queue(key, async () => {
 			if (this.pending.get(key) === token && await this.withdraw(home, agent, key)) {
+				if (token.automatic && home.toString() === this.sessions.home.toString()) { this.history.record(agent, 'expired'); }
 				this.logService.warn('[elasticMessage]', `${agent} did not take its reminder.`);
 			}
 		});
@@ -276,26 +281,51 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 	}
 
 	private look(): void {
-		if (!this.model.state.connected) {
-			return;
-		}
+		const { state: broker, observations, sampledAt } = this.project.snapshot;
 		const now = Date.now();
 		let changed = false;
-		let later = false;
-		for (const { name, state } of this.model.state.agents) {
-			const rest: IRest = this.rests.get(name) ?? { since: undefined, worked: false, stopped: false };
-			this.rests.set(name, rest);
-			rest.worked = state !== 'gone' && (rest.worked || state === 'working');
-			const work = this.workOf(name);
-			const open = state === 'idle' && !!work?.objective && !work.reached && !this.outdated(name, work) && !isExplained(name, this.model.state.requests);
-			rest.since = open ? rest.since ?? now : undefined;
-			const stopped = rest.since !== undefined && now - rest.since >= RESTS;
-			later = later || open && !stopped;
-			if (stopped !== rest.stopped) {
+		// Do not count time asleep or after a wall clock jump as observed inactivity.
+		const gap = this.lastLook !== undefined && (now < this.lastLook || now - this.lastLook > 45000);
+		this.lastLook = now;
+		const names = new Set(broker.connected ? broker.agents.map(a => a.name) : []);
+		for (const [name, rest] of this.rests) {
+			if (!names.has(name)) { this.rests.delete(name); changed ||= rest.stopped; }
+		}
+		if (broker.connected) {
+			for (const { name, state, pid } of broker.agents) {
+				const previous = this.rests.get(name);
+				const rest: IRest = previous && previous.pid === pid ? previous : { pid, since: undefined, worked: false, stopped: false };
+				if (previous !== rest && previous?.stopped) { changed = true; }
+				this.rests.set(name, rest);
+				rest.worked = state !== 'gone' && (rest.worked || state === 'working');
+				const work = this.workOf(name);
+				const observation = observations.get(name);
+				const waiting = isExplained(name, broker.requests);
+				const open = state === 'idle' && !!work?.objective && !work.reached && !this.outdated(name, work) && !waiting;
+				if (open && observation !== rest.observation && (observation !== 'unknown' || rest.observation !== undefined)) {
+					if (observation === 'executing' || observation === 'long-running' || observation === 'unknown') {
+						this.history.record(name, observation);
+					} else if (rest.observation === 'executing' || rest.observation === 'long-running') {
+						this.history.record(name, 'clear');
+					}
+				}
+				rest.observation = observation;
+				const eligible = open && (observation === 'clear' || observation === 'no-shell');
+				rest.since = eligible ? (gap ? now : rest.since ?? now) : undefined;
+				// Require a successful scan after the deadline before waking a terminal agent.
+				const checkedAt = observation === 'clear' ? sampledAt : now;
+				const stopped = rest.since !== undefined && checkedAt !== undefined && checkedAt - rest.since >= this.project.settings.idle * 1000;
+				if (stopped === rest.stopped) { continue; }
 				rest.stopped = stopped;
 				changed = true;
+				if (stopped) { this.history.record(name, 'stopped'); }
+				else if (state === 'working' || state === 'blocked' || state === 'gone') { this.history.record(name, state); }
+				else if (waiting) { this.history.record(name, 'waiting'); }
 				if (stopped && work?.remind && !work.reminded && rest.worked) {
-					this.remind(name).catch(error => {
+					const stillIdle = () => this.rests.get(name) === rest && rest.stopped && this.project.snapshot.state.connected;
+					this.remind(name, undefined, stillIdle).catch(error => {
+						if (!stillIdle()) { return; }
+						this.history.record(name, 'failed');
 						this.logService.error('[elasticMessage]', error);
 						if (this.rests.get(name) === rest && this.workOf(name) === work && !this.pending.has(joinPath(this.sessions.home, 'briefs', name).toString())) {
 							rest.since = undefined;
@@ -304,9 +334,6 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 					});
 				}
 			}
-		}
-		if (later) {
-			this.soon.schedule();
 		}
 		if (changed) {
 			this._onDidChange.fire();

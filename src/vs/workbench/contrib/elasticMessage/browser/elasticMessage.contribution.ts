@@ -3,7 +3,8 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
-import { IntervalTimer } from '../../../../base/common/async.js';
+import { IProjectState, ProjectState } from './projectState.js';
+import { HealthHistory, IHealthHistory } from './healthHistory.js';
 import { autorun, observableValue } from '../../../../base/common/observable.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { activityWarningBadgeBackground, activityWarningBadgeForeground } from '../../../../platform/theme/common/colors/miscColors.js';
@@ -96,6 +97,8 @@ registerAction2(MonitorAction);
 registerSingleton(IAgentSessions, AgentSessions, InstantiationType.Delayed);
 registerSingleton(IAgentRoles, AgentRoles, InstantiationType.Delayed);
 registerSingleton(IElasticMessageModel, ElasticMessageModel, InstantiationType.Delayed);
+registerSingleton(IProjectState, ProjectState, InstantiationType.Delayed);
+registerSingleton(IHealthHistory, HealthHistory, InstantiationType.Delayed);
 registerSingleton(IAgentGoals, AgentGoals, InstantiationType.Eager);
 registerSingleton(IAgentActivity, AgentActivity, InstantiationType.Eager);
 
@@ -224,6 +227,7 @@ class ElasticMessageStatus extends Disposable implements IWorkbenchContribution 
 		@IStorageService storageService: IStorageService,
 		@IViewsService viewsService: IViewsService,
 		// Made here, so that they watch from the beginning, and not from when a page first asks for them.
+		@IProjectState project: IProjectState,
 		@IAgentGoals _goals: IAgentGoals,
 		@IAgentActivity _activity: IAgentActivity,
 	) {
@@ -234,11 +238,11 @@ class ElasticMessageStatus extends Disposable implements IWorkbenchContribution 
 			viewsService.openViewContainer(CONTAINER);
 		}
 		this._register(storageService.onWillSaveState(() => storageService.store(SHOWN, viewsService.isViewContainerVisible(CONTAINER), StorageScope.WORKSPACE, StorageTarget.MACHINE)));
-		const updateCounts = () => counts.set(navigationCounts(model, _goals, Date.now()), undefined);
+		const updateCounts = () => counts.set(navigationCounts(model, _goals, project.snapshot.at, project.snapshot), undefined);
 		this._register(_goals.onDidChange(updateCounts));
-		this._register(new IntervalTimer()).cancelAndSet(updateCounts, 15_000);
+		this._register(project.onDidChange(updateCounts));
 		this._register(workspace.onDidChangeWorkspaceFolders(() => { this.update(); updateCounts(); }));
-		this._register(model.onDidChange(() => { this.update(); updateCounts(); }));
+		this._register(model.onDidChange(() => this.update()));
 		updateCounts();
 		this.update();
 	}

@@ -3,12 +3,19 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+import type { IProjectSnapshot } from './projectState.js';
 import { IAgentGoals } from './agentGoals.js';
 import { IElasticMessageModel } from './elasticMessageModel.js';
 
 /** Shared by Monitor and its badge. A new request normally takes only seconds. */
-export function worthALook(model: IElasticMessageModel, goals: IAgentGoals, now: number) {
-	const { agents } = model.state;
+export function worthALook(model: IElasticMessageModel, goals: IAgentGoals, now: number, snapshot?: IProjectSnapshot) {
+	const { agents } = snapshot?.state ?? model.state;
+	const inspect = agents.filter(agent => {
+		const observation = snapshot?.observations.get(agent.name);
+		if (agent.state !== 'idle' || (observation !== 'long-running' && observation !== 'unknown' && observation !== 'unsupported')) { return false; }
+		const work = goals.workOf(agent.name);
+		return !!work?.objective && !work.reached && !model.state.requests.some(r => r.to === agent.name || r.from === agent.name);
+	});
 	const blocked = agents.filter(agent => agent.state === 'blocked');
 	const stopped = agents.filter(agent => goals.hasStopped(agent.name));
 	const delayed = model.open.flatMap(request => {
@@ -17,14 +24,14 @@ export function worthALook(model: IElasticMessageModel, goals: IAgentGoals, now:
 		return gone || request.state === 'open' && now - asked >= 10 * 60_000 ? [{ request, gone, asked }] : [];
 	});
 	const decisions = model.needsYou;
-	return { blocked, stopped, delayed, decisions, total: blocked.length + stopped.length + delayed.length + decisions.length };
+	return { blocked, stopped, delayed, decisions, inspect, total: inspect.length + blocked.length + stopped.length + delayed.length + decisions.length };
 }
 
-export function navigationCounts(model: IElasticMessageModel, goals: IAgentGoals, now: number) {
+export function navigationCounts(model: IElasticMessageModel, goals: IAgentGoals, now: number, snapshot?: IProjectSnapshot) {
 	if (!model.state.connected) {
 		return { tasks: 0, monitor: 0, decisions: 0 };
 	}
-	const attention = worthALook(model, goals, now);
+	const attention = worthALook(model, goals, now, snapshot);
 	return {
 		tasks: model.state.requests.filter(request => request.kind === 'task').length,
 		monitor: attention.total,

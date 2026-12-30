@@ -94,6 +94,11 @@ export interface IEmState {
 	readonly requests: readonly IEmRequest[];
 }
 
+export interface IProcessSample {
+	readonly pid: number;
+	readonly commands: readonly IEmCommand[];
+}
+
 /** A command that an agent has started and that still runs. Its arguments are not read. */
 export interface IEmCommand {
 	readonly pid: number;
@@ -121,7 +126,7 @@ export interface IElasticMessageService {
 	/** The newest messages, or those before a `seq`. */
 	getMessages(session: string, before?: number): Promise<IEmPage>;
 	/** What the agents of a session run now, by their names. */
-	getCommands(session: string): Promise<{ readonly [agent: string]: readonly IEmCommand[] }>;
+	getCommands(session: string): Promise<{ readonly [agent: string]: IProcessSample }>;
 	/** The committed design files for a local candidate. */
 	getCandidateDesign(folder: string, commit: string): Promise<Record<string, string>>;
 	agentWorktree(folder: string, session: string, name: string, create: boolean): Promise<string>;

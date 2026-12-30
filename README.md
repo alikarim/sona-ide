@@ -114,7 +114,9 @@ You can set a goal for the session, and for each agent a role, one objective, an
 
 Open **Project Context** at the top of the Activity Bar. Pick a project folder, fill in **Tech Stack** or **Policies**, then choose **Save Context**. Choose **New Block…**, enter a name such as Best Practices, then accept or edit the suggested placeholder `best_practices`. The **⋯** menu lets you rename the block without changing `{{best_practices}}`. Insert `{{stack}}` or `{{policies}}` into a role and select **Preview** to check the result for the selected folder. An agent keeps its own copy when you assign the role.
 
-Sona cannot see whether a goal is reached: that you say. If an agent has rested for 90 seconds with its objective open, and no open request involves it, the list says so. If you want, one that had begun to work is then reminded once, which costs a turn.
+Open **Project Context → Monitoring** to adjust the sampling intervals and idle warnings, see command visibility and review recent reminders. Sona monitors active sessions even when you close Monitor. It makes no model calls to assess activity.
+
+By default, Sona flags an open objective after 90 seconds of unexplained rest. A running command or an open EM request pauses the idle check. If you enable **Remind It Once**, Sona can wake an agent it has seen working. That costs a turn. You decide when the objective is reached.
 
 <img src="sona/pictures/goal.png" width="380" alt="Start Agent sets a Tester objective and defines success as all six refund tests passing.">
 
