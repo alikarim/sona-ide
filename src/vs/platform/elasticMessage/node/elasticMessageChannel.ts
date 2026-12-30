@@ -127,7 +127,13 @@ export class ElasticMessageChannel implements IServerChannel {
 		let allowed = false;
 		switch (command) {
 			case 'getOpen': case 'getHome': case 'getInferenceCatalog': allowed = args.length === 0; break;
-			case 'getState': case 'getCommands': allowed = args.length === 1 && owns(a); break;
+			case 'getCommands': {
+				if (args.length !== 1 || !owns(a)) { break; }
+				const roots = await this.roots(Number(match[1]));
+				if (owns(a)) { return this.service.call<T>(ctx, command, [a, roots]); }
+				break;
+			}
+			case 'getState': allowed = args.length === 1 && owns(a); break;
 			case 'prepareComposer': allowed = args.length === 2 && owns(a) && agent(b); break;
 			case 'sendDraft':
 				allowed = args.length === 4 && owns(a) && agent(b) && Number.isSafeInteger(c) && c > 1 &&

@@ -88,7 +88,7 @@ export class MonitorEditor extends LivePage {
 	protected getContent(now: number): IPageContent {
 		const { agents, requests } = this.project.snapshot.state;
 		return {
-			key: [agents, requests, agents.map(({ name }) => [this.goals.workOf(name), this.goals.hasStopped(name)]), this.range, this.project.snapshot.sampledAt, [...this.project.snapshot.observations], this.activity.spans.length, Math.floor(now / 15_000)],
+			key: [[...this.project.snapshot.terminals ?? []], agents, requests, agents.map(({ name }) => [this.goals.workOf(name), this.goals.hasStopped(name)]), this.range, this.project.snapshot.sampledAt, [...this.project.snapshot.observations], this.activity.spans.length, Math.floor(now / 15_000)],
 			draw: () => this.render(now),
 		};
 	}
@@ -96,7 +96,7 @@ export class MonitorEditor extends LivePage {
 	private render(now: number): HTMLElement[] {
 		const { state } = this.project.snapshot;
 		const agents = [...state.agents].sort((a, b) => Number(a.state === 'gone') - Number(b.state === 'gone') || a.name.localeCompare(b.name));
-		if (!agents.length) {
+		if (!agents.length && !this.project.snapshot.inventory?.rows.length) {
 			return [$('p.detail', undefined, state.connected ? localize('monitor.empty', "No agent works in this session yet. From the first one on, this page shows who works, rests or waits.") : state.problem ?? localize('connecting', "Connecting to the Elastic Message broker…"))];
 		}
 		const from = now - this.range;
@@ -108,6 +108,7 @@ export class MonitorEditor extends LivePage {
 		const waiting = count('blocked') + this.model.needsYou.length;
 		const resting = running.filter(({ state }) => state === 'idle').map(({ name }) => sinceWhen(this.activity.spans, name)?.at ?? now);
 		const attention = this.attention(now);
+		const leftovers = this.project.snapshot.inventory?.rows.filter(row => row.leftover).length ?? 0;
 		return [
 			$('.tiles', undefined,
 				this.tile(localize('tile.working', "Working Now"), String(count('working')), localize('tile.working.detail', "of {0} running", running.length)),
@@ -116,8 +117,10 @@ export class MonitorEditor extends LivePage {
 				this.tile(localize('tile.busy', "Time Working"), ran ? localize('percent', "{0} %", Math.round(total('working') / ran * 100)) : '–', localize('tile.busy.detail', "of the time agents ran")),
 				this.tile(localize('tile.lost', "Waited for You"), ran ? sumLabel(total('blocked')) : '–', localize('tile.lost.detail', "all agents together")),
 			),
-			this.section(localize('monitor.attention', "Worth a Look"), attention.length ? this.list(attention) : $('p.well', undefined, $(ThemeIcon.asCSSSelector(Codicon.pass)), localize('monitor.well', "Nothing stands out. No agent waits for you, and no request is stuck."))),
+			...(leftovers ? [$('p.detail', undefined, 'Leftover processes · ' + leftovers + ' still running after their agent exited. Check Processes below.')] : []),
+			this.section(localize('monitor.attention', "Worth a Look"), attention.length ? this.list(attention) : leftovers ? $('p.detail', undefined, 'Review surviving processes before starting another agent.') : $('p.well', undefined, $(ThemeIcon.asCSSSelector(Codicon.pass)), localize('monitor.well', "Nothing stands out. No agent waits for you, and no request is stuck."))),
 			this.section(localize('monitor.commands', "Commands Running Now"), this.running(agents.map(({ name }) => name))),
+			...this.processOverview(now),
 			this.section(localize('monitor.time', "Agents Over Time"), this.legend(), $('.strips', undefined, this.axis(from, now), ...rows.map(({ agent, segments }) => this.row(agent.name, agent.host, agent.state, segments, from, now)))),
 			$('p.detail', undefined, localize('monitor.what', "Recorded while this window is open; the rest stays empty. Sona sees whether an agent works, not whether its work is good.")),
 		];
@@ -175,6 +178,54 @@ export class MonitorEditor extends LivePage {
 			$('tbody', undefined, ...all.map(({ agent, program, seconds, cpu, memory }) => $('tr', undefined,
 				$('th', { scope: 'row' }, displayName(agent)),
 				...[program, durationLabel(seconds * 1000), localize('percent', "{0} %", Math.round(cpu)), memoryLabel(memory)].map((text, i) => $(`td${cell(i + 1)}`, undefined, text)))))));
+	}
+
+	private processOverview(now: number): HTMLElement[] {
+		const { inventory, terminals, sampledAt } = this.project.snapshot;
+		const rows = inventory?.rows ?? [];
+		if (!rows.length && !terminals?.size && !inventory?.limited) { return []; }
+		const content: HTMLElement[] = [];
+		const time = (at: number) => new Date(at).toLocaleTimeString();
+		for (const [name, t] of terminals ?? []) {
+			const parts = [displayName(name), t.pid ? 'PID ' + t.pid : 'Starting', t.inputAt && 'Input ' + time(t.inputAt),
+				t.outputAt && 'Output ' + time(t.outputAt), t.exitedAt && 'Exited ' + time(t.exitedAt) + (t.exitCode === undefined ? '' : ' (' + t.exitCode + ')')];
+			content.push($('p.detail.terminal-activity', undefined, parts.filter(Boolean).join(' · ')));
+		}
+		if (sampledAt !== undefined) {
+			content.push($('p.detail', undefined, 'Sampled ' + time(sampledAt) + ' · Per-process usage · Folder and group matches are estimates.' + (inventory?.limited ? ' Partial process or port data.' : '')));
+		} else { content.push($('p.detail', undefined, 'No current process sample.')); }
+		const names = new Set(rows.map(row => row.agent));
+		const body = $('tbody');
+		for (const name of names) {
+			const group = rows.filter(row => row.agent === name);
+			const children = new Map<number, typeof group>();
+			for (const row of group) {
+				const list = children.get(row.parent) ?? [];
+				list.push(row);
+				children.set(row.parent, list);
+			}
+			const seen = new Set<number>();
+			const render = (row: typeof group[number], depth: number) => {
+				if (seen.has(row.pid)) { return; }
+				seen.add(row.pid);
+				const ports = row.ports?.map(port => ':' + port).join(' ') ?? 'Unknown';
+				const quiet = row.quietSince !== undefined && now - row.quietSince >= 300000;
+				const status = [row.leftover ? 'Leftover' : row.source === 'history' ? 'Detached' : '', row.ports?.length ? 'Listening' : '', quiet ? 'Low CPU ≥5m' : ''].filter(Boolean);
+				const program = $('td', undefined, row.program + ' · ' + row.pid);
+				program.style.paddingLeft = Math.min(6, depth) * 14 + 'px';
+				body.append($('tr', undefined, $('th', { scope: 'row' }, name ? displayName(name) : 'Unassigned'), program,
+					...[status.join(' · ') || 'Running', ports || '–', durationLabel(row.seconds * 1000), Math.round(row.cpu) + '%', memoryLabel(row.memory), row.confidence + ' · ' + row.source].map(text => $('td', undefined, text))));
+				for (const child of children.get(row.pid) ?? []) { render(child, depth + 1); }
+			};
+			const ids = new Set(group.map(row => row.pid));
+			for (const row of group) { if (!ids.has(row.parent)) { render(row, 0); } }
+			for (const row of group) { render(row, 0); }
+		}
+		if (rows.length) {
+			const head = ['Agent', 'Program · PID', 'State', 'TCP', 'Uptime', 'CPU', 'Memory', 'Ownership'];
+			content.push($('.wide', undefined, $('table.inventory', undefined, $('thead', undefined, $('tr', undefined, ...head.map(label => $('th', { scope: 'col' }, label)))), body)));
+		}
+		return [this.section('Processes', ...content)];
 	}
 
 	private since(agent: string, now: number): string {

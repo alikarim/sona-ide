@@ -312,7 +312,10 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 					}
 				}
 				rest.observation = observation;
-				const eligible = open && (observation === 'clear' || observation === 'no-shell');
+				const terminal = this.project.snapshot.terminals?.get(name);
+				const recentInput = terminal && terminal.pid === pid && terminal.inputAt !== undefined ? terminal.inputAt : undefined;
+				if (recentInput !== undefined && rest.since !== undefined && recentInput > rest.since) { rest.since = recentInput; }
+				const eligible = open && !(terminal && terminal.pid === pid && terminal.exitedAt !== undefined) && (observation === 'clear' || observation === 'no-shell');
 				rest.since = eligible ? (gap ? now : rest.since ?? now) : undefined;
 				// Require a successful scan after the deadline before waking a terminal agent.
 				const checkedAt = observation === 'clear' ? sampledAt : now;

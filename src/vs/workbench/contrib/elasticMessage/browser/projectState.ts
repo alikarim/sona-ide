@@ -2,12 +2,13 @@
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { IElasticMessageService, IEmAgent, IEmCommand, IEmState, IProcessSample } from '../../../../platform/elasticMessage/common/elasticMessage.js';
+import { IElasticMessageService, IEmAgent, IEmCommand, IEmState, IProcessReport, IProcessSample } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IAgentSessions } from './agentSessions.js';
 import { IElasticMessageModel } from './elasticMessageModel.js';
 import type { IPlan } from './plan.js';
+import { TerminalActivity, TerminalMonitor } from './terminalMonitor.js';
 
 export const IProjectState = createDecorator<IProjectState>('sonaProjectState');
 export interface IMonitoringSettings {
@@ -30,6 +31,8 @@ export interface IProjectSnapshot {
 	readonly state: IEmState;
 	readonly plan?: IPlan;
 	readonly sampledAt?: number;
+	readonly terminals?: ReadonlyMap<string, TerminalActivity>;
+	readonly inventory?: IProcessReport;
 	readonly commands: ReadonlyMap<string, readonly IEmCommand[]>;
 	readonly observations: ReadonlyMap<string, Observation>;
 }
@@ -40,6 +43,7 @@ export interface IProjectState {
 	readonly snapshot: IProjectSnapshot;
 	readonly settings: IMonitoringSettings;
 	readonly model: IElasticMessageModel;
+	readonly terminals: TerminalMonitor;
 	configure(settings: IMonitoringSettings): void;
 	watchMonitor(): IDisposable;
 	refresh(): void;
@@ -61,6 +65,9 @@ export class ProjectState extends Disposable implements IProjectState {
 	private readonly changed = this._register(new Emitter<void>());
 	readonly onDidChange = this.changed.event;
 	private readonly timer = this._register(new RunOnceScheduler(() => this.refresh(), 15000));
+	readonly terminals = this._register(new TerminalMonitor(() => this.refresh()));
+	private report?: IProcessReport;
+	private follow = false;
 	private generation = 0;
 	private roots = '';
 	private viewers = 0;
@@ -103,6 +110,7 @@ export class ProjectState extends Disposable implements IProjectState {
 
 	private invalidate() {
 		this.generation++;
+		this.report = undefined;
 		this.samples = {};
 		this.sampledAt = undefined;
 		this.lastAttempt = -Infinity;
@@ -112,6 +120,10 @@ export class ProjectState extends Disposable implements IProjectState {
 		if (this._store.isDisposed) { return; }
 		const state = this.model.state;
 		const session = this.sessions.id;
+		if (this.current && this.current.session !== session) {
+			this.terminals.clear();
+			this.follow = false;
+		}
 		const at = Date.now();
 		const live = state.connected ? state.agents.filter(a => a.state !== 'gone') : [];
 		const roots = live.filter(a => terminal(a) && a.pid);
@@ -123,8 +135,9 @@ export class ProjectState extends Disposable implements IProjectState {
 		const record = this.sessions.record;
 		const idle = live.some(a => a.state === 'idle' && record?.agents.some(k => k.name === a.name && k.work?.objective && !k.work.reached));
 		const interval = (idle || this.viewers ? this.config.active : this.config.background) * 1000;
+		const tracking = state.connected && (roots.length > 0 || this.follow);
 		const due = this.lastAttempt + interval;
-		if (roots.length && !this.busy && at >= due) {
+		if (tracking && !this.busy && at >= due) {
 			this.busy = true;
 			this.lastAttempt = at;
 			this.scan(session, this.generation, at);
@@ -137,12 +150,12 @@ export class ProjectState extends Disposable implements IProjectState {
 			observations.set(agent.name, observed(agent, sample, this.config.long));
 			if (sample && agent.pid === sample.pid) { commands.set(agent.name, sample.commands); }
 		}
-		this.current = { session, state, plan: record?.plan, at, commands, observations, sampledAt: fresh ? this.sampledAt : undefined };
+		this.current = { terminals: this.terminals.snapshot(), inventory: fresh ? this.report : undefined, session, state, plan: record?.plan, at, commands, observations, sampledAt: fresh ? this.sampledAt : undefined };
 		this.timer.cancel();
-		if (state.connected && (live.length || state.requests.length)) {
+		if (tracking || (state.connected && (live.length || state.requests.length))) {
 			// A disconnected broker should recover through its own subscription.
 			const limit = Math.min(15000, idle ? this.config.active * 1000 : 15000);
-			const deadline = roots.length && !this.busy ? this.lastAttempt + interval : Infinity;
+			const deadline = tracking && !this.busy ? this.lastAttempt + interval : Infinity;
 			const boundary = limit - at % limit;
 			this.timer.schedule(Math.max(1, Math.min(boundary, deadline - at)));
 		}
@@ -150,14 +163,20 @@ export class ProjectState extends Disposable implements IProjectState {
 	}
 
 	private async scan(session: string, generation: number, at: number) {
-		let samples: Readonly<Record<string, IProcessSample>> | undefined;
-		try { samples = await this.service.getCommands(session); }
+		let report: IProcessReport | undefined;
+		try { report = await this.service.getCommands(session); }
 		catch { /* An unavailable process list is not evidence of inactivity. */ }
 		if (this._store.isDisposed) { return; }
 		this.busy = false;
+		if (report && session === this.sessions.id && report.rows.some(row => row.confidence !== 'inferred')) {
+			// The last agent can exit while the first OS scan is in flight.
+			this.follow = true;
+		}
 		if (generation === this.generation && session === this.sessions.id) {
-			this.samples = samples ?? {};
-			this.sampledAt = samples ? at : undefined;
+			this.report = report;
+			if (report && !report.rows.some(row => row.confidence !== 'inferred')) { this.follow = false; }
+			this.samples = report?.samples ?? {};
+			this.sampledAt = report ? at : undefined;
 			this.lastAttempt = Date.now();
 		}
 		this.refresh();

@@ -3,6 +3,7 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+import { IProjectState } from './projectState.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -143,6 +144,7 @@ export async function startAgent(accessor: ServicesAccessor, known: { readonly h
 	const notificationService = accessor.get(INotificationService);
 	const sessions = accessor.get(IAgentSessions);
 	const goals = accessor.get(IAgentGoals);
+	const project = accessor.get(IProjectState);
 	const engine = accessor.get(IElasticMessageService);
 	const trust = accessor.get(IWorkspaceTrustManagementService);
 	const log = accessor.get(ILogService);
@@ -190,7 +192,7 @@ export async function startAgent(accessor: ServicesAccessor, known: { readonly h
 	});
 	if (session !== sessions.id) { throw new Error('Session changed. Resume the agent from the original session.'); }
 	await goals.set(agent.name, answer.goal, answer.work);
-	await openTerminal(agent, sessions, engine, terminalService, editorGroupsService, log, model.allAgents.some(agent => terminalOf(agent, terminalService)), checkout, inference);
+	await openTerminal(project, agent, sessions, engine, terminalService, editorGroupsService, log, model.allAgents.some(agent => terminalOf(agent, terminalService)), checkout, inference);
 }
 
 /** The + dialog supplies the name only when submitted. Removed agents keep their checkout. */
@@ -220,7 +222,7 @@ async function inferenceFor(agent: IKnownAgent, engine: IElasticMessageService):
 	return engine.launchInference(agent.inference, agent.host === 'server');
 }
 
-async function openTerminal(agent: IKnownAgent, sessions: IAgentSessions, engine: IElasticMessageService, terminalService: ITerminalService, editorGroupsService: IEditorGroupsService, log: ILogService, others: boolean, checkout?: string, inference?: string[]): Promise<void> {
+async function openTerminal(project: IProjectState, agent: IKnownAgent, sessions: IAgentSessions, engine: IElasticMessageService, terminalService: ITerminalService, editorGroupsService: IEditorGroupsService, log: ILogService, others: boolean, checkout?: string, inference?: string[]): Promise<void> {
 	const { mainPart } = editorGroupsService;
 	const beside = others && mainPart.contentDimension.width / (mainPart.count + 1) >= LEAST_WIDTH;
 	const session = sessions.id;
@@ -244,6 +246,7 @@ async function openTerminal(agent: IKnownAgent, sessions: IAgentSessions, engine
 		},
 		location: { viewColumn: beside ? SIDE_GROUP : ACTIVE_GROUP },
 	});
+	if (!inference && session === sessions.id) { project.terminals.attach(agent.name, terminal); }
 	if (inference) { return openModelChat(terminal, editorGroupsService, agent, sessions); }
 	await terminalService.focusInstance(terminal);
 }
@@ -263,8 +266,19 @@ export class ContinueAgents extends Disposable implements IWorkbenchContribution
 		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService,
 		@ILogService private readonly logService: ILogService,
 		@ILifecycleService lifecycleService: ILifecycleService,
+		@IProjectState private readonly project: IProjectState,
 	) {
 		super();
+		const bind = () => {
+			for (const agent of project.snapshot.state.agents) {
+				if (agent.state === 'gone' || agent.host === 'model' || agent.host === 'server') { continue; }
+				const instance = terminalOf(agent, terminalService);
+				if (instance) { project.terminals.attach(agent.name, instance); }
+			}
+		};
+		this._register(project.model.onDidChange(bind));
+		this._register(terminalService.onDidChangeInstances(bind));
+		bind();
 		this._register(sessions.onDidChange(() => this.start()));
 		if (lifecycleService.startupKind !== StartupKind.ReloadedWindow) {
 			this.closeEmptyPlaces();
@@ -296,7 +310,7 @@ export class ContinueAgents extends Disposable implements IWorkbenchContribution
 					const inference = await inferenceFor(agent, this.engine);
 					if (this.sessions.id !== session) { return; }
 					await this.goals.prepare(agent.name);
-					await openTerminal(agent, this.sessions, this.engine, this.terminalService, this.editorGroupsService, this.logService, i > 0, checkout, inference);
+					await openTerminal(this.project, agent, this.sessions, this.engine, this.terminalService, this.editorGroupsService, this.logService, i > 0, checkout, inference);
 				} catch (error) {
 					this.notifications.error(error);
 				}

@@ -22,8 +22,8 @@ import { equals } from '../../../base/common/objects.js';
 import { join } from '../../../base/common/path.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
-import { IElasticMessageService, IEmAgent, IProcessSample, IEmMessage, IEmPage, IEmRequest, IEmState, SESSION_ID } from '../common/elasticMessage.js';
-import { listProcesses, processTree } from './agentCommands.js';
+import { IElasticMessageService, IEmAgent, IProcessReport, IEmMessage, IEmPage, IEmRequest, IEmState, SESSION_ID } from '../common/elasticMessage.js';
+import { ProcessInventory, scanProcesses } from './processInventory.js';
 
 const POLL = 1000;
 const TIMEOUT = 5000;
@@ -150,6 +150,7 @@ const NOTHING: IEmState = { connected: false, agents: [], requests: [] };
 
 /** Watches the broker of one folder while somebody listens. */
 export class BrokerWatch extends Disposable {
+	inventory = new ProcessInventory();
 
 	private readonly watching = { onDidAddFirstListener: () => this.poll.schedule(0), onDidRemoveLastListener: () => this.rest() };
 	private readonly _onDidChangeState = this._register(new Emitter<IEmState>(this.watching));
@@ -282,6 +283,7 @@ export class BrokerWatch extends Disposable {
 
 	/** Nobody watches. An open connection would keep the broker alive, and what was seen last will not be true later. */
 	private rest(): void {
+		this.inventory = new ProcessInventory();
 		this.generation++;
 		this.state = NOTHING;
 		this.poll.cancel();
@@ -343,20 +345,18 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		return this.watch(session).getMessages(before);
 	}
 
-	// Concurrent windows share the OS scan. Only return descendants of this session’s launchers.
-	private scanning?: Promise<ReturnType<typeof processTree>>;
+	// Share the OS scan, but keep ownership history scoped to each broker.
+	private scanning?: ReturnType<typeof scanProcesses>;
 
-	async getCommands(session: string): Promise<{ [agent: string]: IProcessSample }> {
-		const agents = (await this.watch(session).getState()).agents.filter(a => a.state !== 'gone' && a.pid && a.host !== 'model' && a.host !== 'server');
-		if (!agents.length) { return {}; }
-		const lookup = await (this.scanning ??= listProcesses().then(processTree).finally(() => this.scanning = undefined));
-		const samples: { [agent: string]: IProcessSample } = Object.create(null);
-		for (const agent of agents) {
-			const pid = agent.pid!;
-			const commands = lookup(pid);
-			if (commands) { samples[agent.name] = { pid, commands }; }
-		}
-		return samples;
+	async getCommands(session: string, folders: string[] = []): Promise<IProcessReport> {
+		const watch = this.watch(session);
+		const inventory = watch.inventory;
+		const state = await watch.getState();
+		if (!state.connected) { throw new Error('Broker disconnected'); }
+		const roots = state.agents.flatMap(a => a.state !== 'gone' && a.pid && a.host !== 'model' && a.host !== 'server'
+			? [{ name: a.name, pid: a.pid }] : []);
+		const scan = await (this.scanning ??= scanProcesses().finally(() => this.scanning = undefined));
+		return inventory.update(scan, roots, folders);
 	}
 
 	getCandidateDesign(folder: string, commit: string) {

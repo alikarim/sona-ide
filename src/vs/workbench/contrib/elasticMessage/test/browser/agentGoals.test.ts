@@ -51,13 +51,14 @@ suite('Agent goals', () => {
 		};
 		const changed = store.add(new Emitter<void>());
 		let state: IEmState = { connected: true, agents: [], requests: [] };
+		const terminals = new Map<string, { inputAt: number }>();
 		let visibility: Observation = 'clear';
 		const history: Reason[] = [];
 		const project = new class extends mock<IProjectState>() {
 			override readonly onDidChange = changed.event;
 			override readonly settings = defaults;
 			override get snapshot() {
-				return { session: 'aaaa', at: Date.now(), sampledAt: Date.now(), state, commands: new Map(), observations: new Map(state.agents.map(a => [a.name, visibility])) };
+				return { terminals, session: 'aaaa', at: Date.now(), sampledAt: Date.now(), state, commands: new Map(), observations: new Map(state.agents.map(a => [a.name, visibility])) };
 			}
 		};
 		store.add(new IntervalTimer()).cancelAndSet(() => changed.fire(), 5000);
@@ -70,7 +71,7 @@ suite('Agent goals', () => {
 			changed.fire();
 		};
 		const read = async (name: string) => await files.exists(joinPath(home, 'briefs', name)) ? (await files.readFile(joinPath(home, 'briefs', name))).value.toString() : undefined;
-		return { goals, is, read, files, history, observe: (value: Observation) => { visibility = value; changed.fire(); } };
+		return { goals, is, read, files, history, terminals, observe: (value: Observation) => { visibility = value; changed.fire(); } };
 	}
 
 	test('tells an agent its own part, from the top down', () => {
@@ -128,6 +129,20 @@ suite('Agent goals', () => {
 		await clock.tickAsync(45000);
 		assert.ok(!goals.hasStopped('a'));
 		assert.ok(!history.includes('queued'));
+	});
+
+	test('recent terminal interaction restarts the idle window', async () => {
+		const { goals, is, terminals } = session('a');
+		await goals.set('a', '', work);
+		is({ a: 'working' });
+		is({ a: 'idle' });
+		await clock.tickAsync(80000);
+		terminals.set('a', { inputAt: Date.now() });
+		await clock.tickAsync(80000);
+		assert.ok(!goals.hasStopped('a'));
+		await clock.tickAsync(10000);
+		assert.ok(goals.hasStopped('a'));
+		await clock.tickAsync(11000);
 	});
 
 	test('closed Monitor, long commands and missing process evidence do not trigger a reminder', async () => {

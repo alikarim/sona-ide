@@ -94,6 +94,28 @@ export interface IEmState {
 	readonly requests: readonly IEmRequest[];
 }
 
+export interface IProcessRow {
+	readonly pid: number;
+	readonly parent: number;
+	readonly program: string;
+	readonly agent?: string;
+	readonly source: 'tree' | 'history' | 'group' | 'folder';
+	readonly confidence: 'confirmed' | 'previously observed' | 'inferred';
+	readonly observedAt: number;
+	readonly seconds: number;
+	readonly cpu: number;
+	readonly memory: number;
+	readonly ports?: readonly number[];
+	readonly quietSince?: number;
+	readonly leftover: boolean;
+}
+
+export interface IProcessReport {
+	readonly samples: Readonly<Record<string, IProcessSample>>;
+	readonly rows: readonly IProcessRow[];
+	readonly limited?: boolean;
+}
+
 export interface IProcessSample {
 	readonly pid: number;
 	readonly commands: readonly IEmCommand[];
@@ -126,7 +148,7 @@ export interface IElasticMessageService {
 	/** The newest messages, or those before a `seq`. */
 	getMessages(session: string, before?: number): Promise<IEmPage>;
 	/** What the agents of a session run now, by their names. */
-	getCommands(session: string): Promise<{ readonly [agent: string]: IProcessSample }>;
+	getCommands(session: string): Promise<IProcessReport>;
 	/** The committed design files for a local candidate. */
 	getCandidateDesign(folder: string, commit: string): Promise<Record<string, string>>;
 	agentWorktree(folder: string, session: string, name: string, create: boolean): Promise<string>;

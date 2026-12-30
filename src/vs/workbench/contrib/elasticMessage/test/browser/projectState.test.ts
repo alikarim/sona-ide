@@ -4,7 +4,7 @@ import * as sinon from 'sinon';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IElasticMessageService, IEmAgent, IProcessSample } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
+import { IElasticMessageService, IEmAgent, IProcessRow, IProcessSample } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IAgentSessions } from '../../browser/agentSessions.js';
 import { IElasticMessageModel } from '../../browser/elasticMessageModel.js';
@@ -21,7 +21,7 @@ suite('Project monitoring', () => {
 	const command = { pid: 42, program: 'cargo', cpu: 0, memory: 20, seconds: 35 };
 	const sample = { pid: agent.pid, commands: [command] };
 	const results = { dev: sample };
-	function setupProject(scan: (session: string) => Promise<Record<string, IProcessSample>>, live: IEmAgent[] = [agent]) {
+	function setupProject(scan: (session: string) => Promise<Record<string, IProcessSample>>, live: IEmAgent[] = [agent], rows: IProcessRow[] = []) {
 		let id = 'aaaa';
 		const change = store.add(new Emitter<void>());
 		const switchSession = store.add(new Emitter<void>());
@@ -35,7 +35,7 @@ suite('Project monitoring', () => {
 			override readonly onDidChange = change.event;
 			override get state() { return { connected: true, agents: live, requests: [] }; }
 		};
-		const service = new class extends mock<IElasticMessageService>() { override readonly getCommands = scan; };
+		const service = new class extends mock<IElasticMessageService>() { override readonly getCommands = async (session: string) => ({ samples: await scan(session), rows: [...rows] }); };
 		const project = store.add(new ProjectState(model, sessions, service, store.add(new InMemoryStorageService())));
 		return { project, update: (agents: IEmAgent[]) => { live = agents; change.fire(); }, switchTo: (next: string) => { id = next; switchSession.fire(); } };
 	}
@@ -59,6 +59,21 @@ suite('Project monitoring', () => {
 		assert.strictEqual(scan.callCount, 4);
 		assert.strictEqual(project.snapshot.commands.size, 0);
 	});
+	test('follows known survivors after the last agent exits and stops when gone', async () => {
+		const rows: IProcessRow[] = [{ ...command, parent: 34, observedAt: 0, confidence: 'confirmed', source: 'tree', leftover: false }];
+		const scan = sinon.stub().resolves(results);
+		const { project, update } = setupProject(scan, [agent], rows);
+		await clock.tickAsync(1);
+		rows[0] = { ...rows[0], parent: 1, confidence: 'previously observed', source: 'history', leftover: true };
+		update([]);
+		await clock.tickAsync(1);
+		assert.ok(project.snapshot.inventory?.rows[0].leftover);
+		rows.length = 0;
+		await clock.tickAsync(60000);
+		assert.equal(scan.callCount, 3);
+		assert.equal(project.snapshot.inventory?.rows.length, 0);
+	});
+
 	test('a failed scan or a different PID cannot be treated as a clear process list', async () => {
 		const scan = sinon.stub().resolves(results);
 		const { project, update } = setupProject(scan);

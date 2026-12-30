@@ -104,7 +104,11 @@ Each agent with its role, its objective, and one of its open tasks if it has any
 
 Who works, who rests, and who has been waiting for you, now and over the last hour up to 7 days. **Worth a Look** names what is stuck. No model is asked. States are recorded while the window is open.
 
-While the page can be seen, **Commands Running Now** shows builds and tests that an agent started and that have run for 5 seconds or more, also after its turn has ended. One that has detached itself from its agent can be missed. This part was tried with Claude Code and Codex only.
+**Commands Running Now** shows builds and tests observed for at least five seconds. **Processes** shows terminal input and output times, exit status, process ancestry, CPU, memory and listening TCP ports. Recent terminal input postpones idle reminders. Terminal output can be a spinner and does not count as progress. Input detection filters Sona’s programmatic terminal sends, but other terminal events can look like typing.
+
+Sona samples process metadata while terminal agents run and follows known survivors while the session stays open. A child seen under an agent can still be identified after detaching by its PID, start time and program. A **Leftover** is a surviving process, not a recommendation to stop it. Low CPU can be normal for a server. Sona does not stop processes from Monitor.
+
+A process that detaches between samples may be missed. A shared process group suggests a possible owner. A listener whose working directory is inside the project is shown as unassigned if no stronger evidence exists. Neither inference changes reminders. The shared process checks same-user TCP listeners and their working directories locally with `lsof`. Monitor receives port numbers without addresses or directory paths. Process and terminal observations stay in memory. Sona does not collect terminal text or command arguments for this view.
 
 ![Monitor shows eight hours of activity. Reviewer is waiting for input while Architect waits for Reviewer.](sona/pictures/monitor.png)
 
