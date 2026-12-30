@@ -654,6 +654,7 @@ async function noProject() {
 	const visible = await bar.locator('.action-label').evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
 	ok('empty window hides project destinations', projectOnly.every(name => !visible.some(label => label?.startsWith(name))));
 	ok('open project and continue session stay available', await page.locator('.sona-welcome .card').count() === 1 && await page.locator('.sona-welcome').innerText().then(text => text.includes('Continue Session')));
+	ok('empty window hides the agent status button', await page.locator('[id="status.elasticMessage"]').count() === 0);
 	await picture('22-no-project');
 	await nav('Roles').click();
 	const editor = page.locator('.sona-roles:visible');
@@ -666,6 +667,8 @@ async function noProject() {
 	await open('.part.activitybar .action-label[aria-label^="Project Context"]', [shop]);
 	const labels = await page.locator('.part.activitybar .composite-bar .action-label').evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
 	ok('opening a project restores context first and agents second', labels[0]?.startsWith('Project Context') && labels[1]?.startsWith('Agents'));
+	await page.locator('[id="status.elasticMessage"]').waitFor();
+	ok('project restores the agent status button', true);
 	await picture('23-with-project');
 }
 

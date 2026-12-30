@@ -219,6 +219,7 @@ class ElasticMessageStatus extends Disposable implements IWorkbenchContribution 
 	constructor(
 		@IElasticMessageModel private readonly model: IElasticMessageModel,
 		@IActivityService private readonly activityService: IActivityService,
+		@IWorkspaceContextService private readonly workspace: IWorkspaceContextService,
 		@IStatusbarService private readonly statusbarService: IStatusbarService,
 		@IStorageService storageService: IStorageService,
 		@IViewsService viewsService: IViewsService,
@@ -229,19 +230,26 @@ class ElasticMessageStatus extends Disposable implements IWorkbenchContribution 
 		super();
 		// A window that opens for the first time begins with the agents. After that it is as the person left it.
 		// Upstream restores only its default view when a packaged program starts, so this one is remembered here.
-		if (storageService.isNew(StorageScope.WORKSPACE) || storageService.getBoolean(SHOWN, StorageScope.WORKSPACE, false)) {
+		if (workspace.getWorkspace().folders.length && (storageService.isNew(StorageScope.WORKSPACE) || storageService.getBoolean(SHOWN, StorageScope.WORKSPACE, false))) {
 			viewsService.openViewContainer(CONTAINER);
 		}
 		this._register(storageService.onWillSaveState(() => storageService.store(SHOWN, viewsService.isViewContainerVisible(CONTAINER), StorageScope.WORKSPACE, StorageTarget.MACHINE)));
 		const updateCounts = () => counts.set(navigationCounts(model, _goals, Date.now()), undefined);
 		this._register(_goals.onDidChange(updateCounts));
 		this._register(new IntervalTimer()).cancelAndSet(updateCounts, 15_000);
+		this._register(workspace.onDidChangeWorkspaceFolders(() => { this.update(); updateCounts(); }));
 		this._register(model.onDidChange(() => { this.update(); updateCounts(); }));
 		updateCounts();
 		this.update();
 	}
 
 	private update(): void {
+		if (!this.workspace.getWorkspace().folders.length) {
+			this.entry.clear();
+			this.badge.clear();
+			this.panelBadge.clear();
+			return;
+		}
 		const waiting = this.model.needsYou.length;
 		const running = this.model.state.agents.filter(agent => agent.state !== 'gone').length;
 		const text = !this.model.state.connected ? localize('status.offline', "No Broker")
