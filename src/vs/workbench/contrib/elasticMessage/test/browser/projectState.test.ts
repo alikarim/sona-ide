@@ -84,6 +84,63 @@ suite('Project monitoring', () => {
 	const idle = { ...agent, state: 'idle', host: 'model' };
 	const team = [idle, { ...idle, name: 'lead', pid: 45 }, { ...idle, name: 'blocked', pid: 46, state: 'blocked' }, { ...idle, name: 'limited', pid: 47 }];
 
+	const checkIn: Rule = { ...meeting, when: 'manual', meeting: { ...meeting.meeting!, attendees: ['dev', 'limited'], rounds: 2 } };
+
+	test('a missed first-round reply does not delay a targeted follow-up', async () => {
+		const { project, events, sendDraft, info } = await eventFixture(team);
+		sendDraft.onSecondCall().resolves('msg_2');
+		sendDraft.onThirdCall().resolves('msg_3');
+		const reply = (id: string) => ({ from: 'dev', kind: 'reply', reply_to: id, parts: [{ type: 'text', text: 'Ready' }] });
+		const messages = [reply('msg_1')];
+		await events.save(checkIn);
+		events.run(events.rules[0]);
+		await clock.tickAsync(0);
+		const m = events.meetings.active!;
+		Object.assign(project.model, { threads: [{ messages }] });
+		project.refresh();
+		assert.strictEqual(m.stage, 'Waiting');
+		await clock.tickAsync(120000);
+		assert.strictEqual(m.seats[1].received, 0);
+		assert.strictEqual(events.meetings.followUp(m, 'dev', 'Which dependency?'), undefined);
+		await clock.tickAsync(0);
+		assert.strictEqual(m.stage, 'Waiting');
+		messages.push(reply('msg_3'));
+		project.refresh();
+		assert.strictEqual(m.stage, 'Review');
+		assert.strictEqual(info.callCount, 2);
+	});
+
+	test('an unconfirmed follow-up retains the first check-in without another completion notice', async () => {
+		const { project, events, sendDraft, info } = await eventFixture(team);
+		await events.save({ ...checkIn, meeting: { ...checkIn.meeting!, attendees: ['dev'] } });
+		events.run(events.rules[0]);
+		await clock.tickAsync(0);
+		const m = events.meetings.active!;
+		Object.assign(project.model, { threads: [{ messages: [{ from: 'dev', kind: 'reply', reply_to: 'msg_1', parts: [] }] }] });
+		project.refresh();
+		sendDraft.rejects(new Error('Disconnected'));
+		events.meetings.followUp(m, 'dev', 'Which dependency?');
+		await clock.tickAsync(0);
+		assert.strictEqual(m.round, 2);
+		assert.strictEqual(m.stage, 'Review');
+		assert.strictEqual(m.seats[0].received, 1);
+		assert.strictEqual(info.callCount, 1);
+	});
+
+	test('a round with no confirmed invitations releases meeting holds without a check-in or retries', async () => {
+		const { project, events, sendDraft, info } = await eventFixture(team);
+		sendDraft.rejects(new Error('Disconnected'));
+		await events.save(checkIn);
+		events.run(events.rules[0]);
+		await clock.tickAsync(0);
+		assert.strictEqual(events.meetings.history[0].stage, 'Ended');
+		assert.strictEqual(events.meetings.active, undefined);
+		assert.strictEqual(project.meeting, undefined);
+		await clock.tickAsync(300000);
+		assert.strictEqual(info.callCount, 0);
+		assert.strictEqual(sendDraft.callCount, 2);
+	});
+
 	test('meetings respect absence, overlap, round limits, deadline and scoped closing', async () => {
 		const { project, events, sendDraft } = await eventFixture(team);
 		await events.save({ ...meeting, when: 'manual' });

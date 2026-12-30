@@ -103,7 +103,7 @@ export class Meetings extends Disposable {
 				}
 			}
 			if (changed) { this.changed.fire(); }
-			if (at >= m.deadline || m.seats.every(s => s.answers.length === s.questions.length)) {
+			if (at >= m.deadline || m.seats.every(s => s.questions.length < m.round || s.answers.length >= m.round)) {
 				m.stage = 'Review';
 				m.deadline = at + 180000;
 				this.notifications.info('Meeting check-in complete. Review minutes in Meetings within three minutes.');
@@ -182,8 +182,20 @@ export class Meetings extends Disposable {
 			}
 		} catch { m.note = 'Storage unavailable. No questions sent.'; }
 		if (!this.current(m)) { return; }
-		m.stage = 'Waiting';
-		m.deadline = Date.now() + 120000;
+		if (!seats.some(s => s.questions.length === m.round)) {
+			if (m.round === 1) {
+				m.note ??= 'No invitations confirmed. Check Conversations before rescheduling.';
+				this.finish(m);
+				return;
+			}
+			// Keep the first round available for minutes without announcing a new check-in.
+			m.note = 'Follow-up unconfirmed. Check Conversations before closing.';
+			m.stage = 'Review';
+			m.deadline = Date.now() + 180000;
+		} else {
+			m.stage = 'Waiting';
+			m.deadline = Date.now() + 120000;
+		}
 		this.save();
 		this.project.refresh();
 	}
@@ -227,13 +239,15 @@ export class Meetings extends Disposable {
 			}
 		} catch { m.note = 'Storage unavailable. Closing messages skipped.'; }
 		finally {
-			if (this.current(m)) {
-				m.stage = 'Ended';
-				for (const seat of m.seats) { seat.answers = []; }
-				this.live = this.project.meeting = undefined;
-				this.save();
-				this.project.refresh();
-			}
+			if (this.current(m)) { this.finish(m); }
 		}
+	}
+
+	private finish(m: Meeting) {
+		m.stage = 'Ended';
+		for (const seat of m.seats) { seat.answers = []; }
+		this.live = this.project.meeting = undefined;
+		this.save();
+		this.project.refresh();
 	}
 }
