@@ -98,6 +98,7 @@ export interface IAgentSessions {
 	remember(agent: IKnownAgent, prepare?: () => Promise<void>): Promise<void>;
 	noteRunning(names: readonly string[]): void;
 	setRemoved(names: readonly string[]): void;
+	ensureRecord(): Promise<void>;
 	setGoal(goal: string): Promise<void>;
 	savePlan(plan: IPlan, base: IPlan): Promise<void>;
 	publishReminder(agent: string, work: IAgentWork, current: () => boolean, publish: () => Promise<void>): Promise<boolean>;
@@ -150,6 +151,7 @@ export async function writeSessionFile(files: IFileService, home: URI, path: rea
 	await files.writeFile(joinPath(home, ...path), VSBuffer.fromString(text), { atomic: { postfix: '.' + generateUuid() + '.tmp' } });
 }
 
+export const eventStorageKey = (id: string) => 'sona.events.v1.' + id;
 const SESSION = 'elasticMessage.session';
 const RECORD = 'sona.json';
 
@@ -263,6 +265,11 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		});
 		saved.catch(error => this.logService.error('[elasticMessage]', error));
 		return saved;
+	}
+
+	async ensureRecord(): Promise<void> {
+		if (!this.folders().length) { throw new Error('Open a project before saving rules.'); }
+		await this.change(() => ({}));
 	}
 
 	async savePlan(plan: IPlan, base: IPlan): Promise<void> {
@@ -426,6 +433,7 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 			await this.fileService.del(window, { recursive: true });
 		}
 		await this.fileService.del(joinPath(this.sessions, id), { recursive: true });
+		this.storageService.remove(eventStorageKey(id), StorageScope.PROFILE);
 	}
 }
 

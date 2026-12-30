@@ -1,4 +1,11 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
+import { URI } from '../../../../../base/common/uri.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
+import { IAgentGoals } from '../../browser/agentGoals.js';
+import { ProjectEvents } from '../../browser/projectEvents.js';
+import { Rule } from '../../browser/eventRules.js';
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -27,6 +34,8 @@ suite('Project monitoring', () => {
 		const switchSession = store.add(new Emitter<void>());
 		const sessions = new class extends mock<IAgentSessions>() {
 			override get id() { return id; }
+			override readonly ready = Promise.resolve();
+			override readonly home = URI.file('/session');
 			override readonly onDidChangePlan = Event.None;
 			override readonly onDidChange = switchSession.event;
 			override readonly record = { folders: [], used: 0, running: [], removed: [], agents: [{ name: 'dev', host: 'claude', folder: '/', tasksFrom: [], work: { objective: 'Build', role: '', doneWhen: '', remind: true } }] };
@@ -43,8 +52,44 @@ suite('Project monitoring', () => {
 			override readonly stopTelemetry = stop;
 		};
 		const project = store.add(new ProjectState(model, sessions, service, store.add(new InMemoryStorageService())));
-		return { project, telemetry, stop, update: (agents: IEmAgent[]) => { live = agents; change.fire(); }, switchTo: (next: string) => { id = next; switchSession.fire(); } };
+		return { project, sessions, telemetry, stop, update: (agents: IEmAgent[]) => { live = agents; change.fire(); }, switchTo: (next: string) => { id = next; switchSession.fire(); } };
 	}
+
+	test('rules run on the shared clock with no agents or page, persist across switching and skip missed slots', async () => {
+		const { project, sessions, switchTo, update } = setupProject(async () => ({}), []);
+		const goals = new class extends mock<IAgentGoals>() {
+			override workOf() { return undefined; }
+			override hasStopped() { return false; }
+		};
+		const info = sinon.spy();
+		const events = store.add(new ProjectEvents(project, sessions, goals, store.add(new InMemoryStorageService()),
+			{ info, warn: sinon.spy() } as unknown as INotificationService,
+			{ stat: sinon.stub().resolves({}), writeFile: sinon.stub().resolves() } as unknown as IFileService,
+			{ isWorkspaceTrusted: () => true } as IWorkspaceTrustManagementService));
+		await clock.tickAsync(0);
+		const r: Rule = { id: '1', name: 'Check', when: 'interval', next: 1250, minutes: 1, enabled: true, action: 'notify', text: '{{event}}', logOnly: false, cooldown: 1, max: 2 };
+		await events.save(r);
+		await clock.tickAsync(1249);
+		assert.strictEqual(info.callCount, 0);
+		await clock.tickAsync(1);
+		assert.strictEqual(info.callCount, 1);
+		switchTo('bbbb');
+		assert.strictEqual(events.rules.length, 0);
+		await clock.tickAsync(180500);
+		switchTo('aaaa');
+		assert.strictEqual(events.log[0].result, 'Missed while inactive');
+		assert.strictEqual(info.callCount, 1);
+		await clock.tickAsync(59500);
+		assert.strictEqual(info.callCount, 2);
+		await clock.tickAsync(60000);
+		assert.strictEqual(events.log[0].result, 'Skipped · Run limit reached');
+		await events.save({ ...r, id: '2', when: 'agent.exited', agent: 'dev', text: '{{agent}}' });
+		update([agent]);
+		update([{ ...agent, state: 'gone' }]);
+		project.refresh();
+		assert.strictEqual(info.callCount, 3);
+		assert.ok(info.lastCall.args[0].includes('dev'));
+	});
 
 	test('telemetry shares the existing scheduler, coalesces bursts and stops when disabled', async () => {
 		const { project, telemetry, stop } = setupProject(sinon.stub().resolves(results));

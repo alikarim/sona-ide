@@ -45,6 +45,8 @@ import { AgentsContainer } from './agentsContainer.js';
 import { ConversationView, DecisionsView } from './conversationViews.js';
 import { ElasticMessageModel, IElasticMessageModel } from './elasticMessageModel.js';
 import { AgentsView, ConversationsView, NeedsYouView, OpenView } from './elasticMessageViews.js';
+import { EventsAction, EventsEditor, EventsInput } from './eventsEditor.js';
+import { IProjectEvents, ProjectEvents } from './projectEvents.js';
 import { MonitorAction, MonitorEditor, MonitorInput } from './monitorEditor.js';
 import { CandidateEditor, CandidateInput, ModelsAction, ModelsEditor, ModelsInput, PreviewAction, PreviewEditor, PreviewInput } from './designEditor.js';
 import { ModelChatEditor, ModelChatInput } from './modelChat.js';
@@ -94,9 +96,11 @@ registerAction2(PreviewAction);
 registerAction2(PlanAction);
 registerAction2(TasksAction);
 registerAction2(MonitorAction);
+registerAction2(EventsAction);
 registerSingleton(IAgentSessions, AgentSessions, InstantiationType.Delayed);
 registerSingleton(IAgentRoles, AgentRoles, InstantiationType.Delayed);
 registerSingleton(IElasticMessageModel, ElasticMessageModel, InstantiationType.Delayed);
+registerSingleton(IProjectEvents, ProjectEvents, InstantiationType.Eager);
 registerSingleton(IProjectState, ProjectState, InstantiationType.Delayed);
 registerSingleton(IHealthHistory, HealthHistory, InstantiationType.Delayed);
 registerSingleton(IAgentGoals, AgentGoals, InstantiationType.Eager);
@@ -113,6 +117,7 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(RolesEditor, RolesEditor.ID, localize('roles', "Roles")), [new SyncDescriptor(RolesInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(TasksEditor, TasksEditor.ID, localize('tasks', "Tasks")), [new SyncDescriptor(TasksInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(MonitorEditor, MonitorEditor.ID, localize('monitor', "Monitor")), [new SyncDescriptor(MonitorInput)]);
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(EventsEditor, EventsEditor.ID, localize('events', "Events")), [new SyncDescriptor(EventsInput)]);
 
 const containers = Registry.as<IViewContainersRegistry>(Extensions.ViewContainersRegistry);
 const views = Registry.as<IViewsRegistry>(Extensions.ViewsRegistry);
@@ -200,6 +205,8 @@ CompositeBar.shortcuts = services => {
 				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.plan'))),
 			new NavigationAction('elasticMessage.tasks', localize('nav.tasks', "Tasks"), Codicon.checklist, 'tasks',
 				n => localize('nav.tasks.count', "Unfinished tasks: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.tasks'))),
+			new NavigationAction('elasticMessage.events', localize('nav.events', "Events"), Codicon.calendar, undefined,
+				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.events'))),
 			new NavigationAction('elasticMessage.monitor', localize('nav.monitor', "Monitor"), Codicon.pulse, 'monitor',
 				n => localize('nav.monitor.count', "Worth a look: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.monitor'))),
 			new NavigationAction('elasticMessage.inference', localize('nav.inference', "Models"), Codicon.chip, undefined,
@@ -229,6 +236,7 @@ class ElasticMessageStatus extends Disposable implements IWorkbenchContribution 
 		// Made here, so that they watch from the beginning, and not from when a page first asks for them.
 		@IProjectState project: IProjectState,
 		@IAgentGoals _goals: IAgentGoals,
+		@IProjectEvents _events: ProjectEvents,
 		@IAgentActivity _activity: IAgentActivity,
 	) {
 		super();

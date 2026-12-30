@@ -100,6 +100,16 @@ Each agent with its role, its objective, and one of its open tasks if it has any
 
 ![Tasks shows a discount review in progress, a missing tax fixture and six passing refund cases.](sona/pictures/tasks.png)
 
+### Events and schedules
+
+Open **Events → New Rule** in a project. Choose an event, a local date and time, or a repeating interval in minutes. Select an agent or a Plan task to follow its owner. Choose **Notify me** or **Instruct agent**. **Log Only** starts checked. Use **Run Now** to preview the decision in the event log before enabling live runs.
+
+A message can include `{{agent}}`, `{{task}}`, `{{objective}}`, `{{event}}` and `{{idle_duration}}` (seconds observed in the current window). Missing values skip the action. For example, choose **Idle with an open objective** and notify yourself with `{{agent}} has been idle for {{idle_duration}} on {{objective}}`.
+
+Rules belong to the current session and run while it is open, even with Events closed. Continue Session skips missed times. Repeating schedules keep their original cadence. Run Now respects cooldowns and live run limits and leaves the next scheduled time in place. Each session keeps up to 50 rules and the last 300 log entries. Rule text is stored locally in the Sona profile. The session's `events.jsonl` contains event metadata, rule names and outcomes. Keep secrets out of both.
+
+Instructions can cost a turn. Sona uses the assigned agent's brief and checks its objective, process activity, terminal input, EM requests and provider warnings before publishing. A queued instruction can expire before pickup. Uncertain work and offline deliveries allow notifications only. The optional Sona Reach identifier is advisory. Rules cannot relaunch agents, retry EM tasks or change the Plan.
+
 ### Monitor: what is going on
 
 Who works, who rests, and who has been waiting for you, now and over the last hour up to 7 days. **Worth a Look** names what is stuck. No model is asked. States are recorded while the window is open.

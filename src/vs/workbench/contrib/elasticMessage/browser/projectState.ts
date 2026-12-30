@@ -53,6 +53,7 @@ export interface IProjectState {
 	readonly model: IElasticMessageModel;
 	readonly terminals: TerminalMonitor;
 	configure(settings: IMonitoringSettings): void;
+	setEventDeadline(at: number): void;
 	watchMonitor(): IDisposable;
 	refresh(): void;
 }
@@ -122,6 +123,19 @@ export class ProjectState extends Disposable implements IProjectState {
 		return toDisposable(() => { this.viewers--; this.refresh(); });
 	}
 
+	private eventDeadline = Infinity;
+	setEventDeadline(at: number): void {
+		this.eventDeadline = at;
+		this.schedule(Date.now());
+	}
+
+	private nextSample = Infinity;
+	private schedule(now: number) {
+		this.timer.cancel();
+		const next = Math.min(this.nextSample, this.eventDeadline);
+		if (Number.isFinite(next)) { this.timer.schedule(Math.max(1, Math.min(2147483647, next - now))); }
+	}
+
 	private invalidate() {
 		this.generation++;
 		this.report = undefined;
@@ -174,7 +188,7 @@ export class ProjectState extends Disposable implements IProjectState {
 			if (row.warning && live.some(a => a.name === row.agent && a.host === row.host)) { warnings.set(row.agent, row.warning); }
 		}
 		this.current = { warnings, telemetry: this.telemetry, subagents: [], terminals: this.terminals.snapshot(), inventory: fresh ? this.report : undefined, session, state, plan: record?.plan, at, commands, observations, sampledAt: fresh ? this.sampledAt : undefined };
-		this.timer.cancel();
+		this.nextSample = Infinity;
 		if (tracking || (state.connected && (live.length || state.requests.length || this.telemetry?.listening))) {
 			// A disconnected broker should recover through its own subscription.
 			const limit = Math.min(15000, idle ? this.config.active * 1000 : 15000);
@@ -184,8 +198,9 @@ export class ProjectState extends Disposable implements IProjectState {
 			for (const { resetsAt } of warnings.values()) {
 				if (resetsAt && resetsAt > at) { next = Math.min(next, resetsAt - at); }
 			}
-			this.timer.schedule(Math.max(1, next));
+			this.nextSample = at + next;
 		}
+		this.schedule(at);
 		this.changed.fire();
 	}
 

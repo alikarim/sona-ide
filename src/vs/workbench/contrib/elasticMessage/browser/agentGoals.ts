@@ -37,7 +37,7 @@ export interface IAgentGoals {
 	set(agent: string, goal: string, work: IAgentWork): Promise<void>;
 	setReached(agent: string, reached: boolean): Promise<void>;
 	/** Wakes an agent that rests, with one short text. It costs a turn. */
-	remind(agent: string, feedback?: string): Promise<void>;
+	remind(agent: string, feedback?: string, automatic?: () => boolean): Promise<void>;
 	/** Rewrite the current assignment without cancelling pending feedback. */
 	refreshBrief(agent: string): Promise<void>;
 	/** Before the agent starts, so that it knows what for. */
@@ -182,6 +182,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 	async remind(agent: string, feedback?: string, automatic?: () => boolean): Promise<void> {
 		const work = this.workOf(agent);
 		if (!work?.objective || work.reached || this.outdated(agent, work)) {
+			if (automatic && feedback) { throw new Error('No matching open assignment.'); }
 			return;
 		}
 		const home = this.sessions.home;
@@ -198,7 +199,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 			// Only an ordinary wake can be replaced. The engine deletes the file on pickup.
 			const previous = this.pending.get(key);
 			const destination = joinPath(home, 'briefs', agent + '.now');
-			if ((!previous || previous.feedback) && await this.fileService.exists(destination)) {
+			if ((automatic || !previous || previous.feedback) && await this.fileService.exists(destination)) {
 				throw new Error('The previous message is still waiting. Your draft is here. Send it again after the agent takes the first message.');
 			}
 			// Stage outside the session queue. Only the final rename is visible to EM.
@@ -210,7 +211,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 				published = await this.sessions.publishReminder(agent, work, current, async () => {
 					await refuseLinks(this.fileService, home, 'briefs', agent + '.now');
 					if (automatic && !automatic()) { throw new Error('The agent is no longer idle.'); }
-					await this.fileService.move(staged, destination, !!previous && !previous.feedback);
+					await this.fileService.move(staged, destination, !automatic && !!previous && !previous.feedback);
 				});
 				if (!published) { return stale(); }
 			} finally {
