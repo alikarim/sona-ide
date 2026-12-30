@@ -91,31 +91,28 @@ export class MeetingsEditor extends EditorPane {
 			const info = append(row, $('div.details'));
 			append(info, $('strong', undefined, r.name));
 			append(info, $('p', undefined, r.text));
-			append(info, $('p', undefined, [r.meeting!.attendees.join(', '), r.when === 'interval' ? 'Every ' + r.minutes + ' min' : r.when,
-				r.enabled && r.next && new Date(r.next).toLocaleString(), r.logOnly ? 'Preview only · No invitations' : 'Live', !r.enabled && 'Paused', r.count + '/' + r.max].filter(Boolean).join(' · ')));
-			if (r.logOnly) {
-				button(row, 'Set up live meeting', () => this.edit(r, true), true);
-				button(row, 'Preview', () => this.events.run(r)).disabled = !r.enabled || !!this.events.meetings.active;
-			} else {
+			append(info, $('p', undefined, [r.meeting!.attendees.join(', '), r.when === 'interval' ? 'Every ' + r.minutes + ' min' : r.when === 'once' ? 'Once' : 'On demand',
+				r.enabled && r.next && new Date(r.next).toLocaleString(), r.logOnly ? 'Draft · No invitations scheduled' : !r.enabled && 'Paused'].filter(Boolean).join(' · ')));
+			if (!r.logOnly) {
 				button(row, 'Start Now', () => this.events.run(r), true).disabled = !r.enabled || !!this.events.meetings.active;
+				button(row, r.enabled ? 'Pause' : 'Resume', () => {
+					if (!r.enabled && r.next && r.next <= Date.now()) { this.edit(r); }
+					else { void this.events.save({ ...r, enabled: !r.enabled }); }
+				});
 			}
-			button(row, r.enabled ? 'Pause' : 'Resume', () => {
-				if (!r.enabled && r.next && r.next <= Date.now()) { this.edit(r); }
-				else { void this.events.save({ ...r, enabled: !r.enabled }); }
-			});
-			button(row, 'Edit', () => this.edit(r));
+			button(row, r.logOnly ? 'Review draft' : 'Edit', () => this.edit(r), r.logOnly);
 			button(row, 'Delete', async () => {
 				if ((await this.dialogs.confirm({ message: 'Delete this schedule?', primaryButton: 'Delete' })).confirmed) { this.events.remove(r); }
 			});
 		}
 		const latest = this.events.log.find(e => rules.some(r => r.name === e.rule));
-		if (latest) { append(this.list, $('p', { role: 'status' }, 'Last run · ' + new Date(latest.at).toLocaleString() + ' · ' + latest.rule + ' · ' + latest.result)); }
+		if (latest) { append(this.list, $('p', { role: 'status' }, 'Last run · ' + new Date(latest.at).toLocaleString() + ' · ' + latest.rule + ' · ' + (latest.result === 'Log Only · Would start meeting' ? 'No invitations sent' : latest.result))); }
 	}
 
-	private edit(old?: Schedule, live = false) {
+	private edit(old?: Schedule) {
 		clearNode(this.form);
 		const session = this.session;
-		append(this.form, $('h3', undefined, live ? 'Set up live meeting' : old ? 'Edit meeting' : 'New meeting'));
+		append(this.form, $('h3', undefined, old ? 'Edit meeting' : 'New meeting'));
 		const fields = append(this.form, $('.fields'));
 		const label = (name: string) => append(fields, $('label', undefined, name));
 		const input = (name: string, value: string, type = 'text') => {
@@ -136,9 +133,9 @@ export class MeetingsEditor extends EditorPane {
 		const sender = select('Send as', names.map(n => [n, n]), old?.meeting?.sender ?? names[0]);
 		const facilitator = select('Facilitator', [['human', 'Human'], ['orchestrator', 'Orchestrator']], old?.meeting?.facilitator ?? 'human');
 		const rounds = select('Rounds', [['1', 'One check-in'], ['2', 'Check-in + optional follow-up']], String(old?.meeting?.rounds ?? 1));
-		const expired = live && old?.when === 'once' && old.next !== undefined && old.next <= Date.now();
-		if (expired) { append(this.form, $('p', undefined, 'The one-time preview has passed. Choose Manual to start after saving, or set a new time.')); }
-		const when = select('Schedule', [['manual', 'Manual'], ['once', 'Once'], ['interval', 'Recurring']], expired ? 'manual' : old?.when ?? 'manual');
+		const expired = old?.when === 'once' && old.next !== undefined && old.next <= Date.now();
+		if (expired) { append(this.form, $('p', undefined, 'The original time has passed. Start now or choose a new time.')); }
+		const when = select('Schedule', [['manual', 'Now'], ['once', 'Once'], ['interval', 'Recurring']], expired ? 'manual' : old?.when ?? 'manual');
 		const next = input('First run', localTime(old?.next ?? Date.now() + 600000), 'datetime-local');
 		const interval = input('Every (minutes)', String(old?.minutes ?? 60), 'number');
 		when.onchange = () => { next.disabled = when.value === 'manual'; interval.disabled = when.value !== 'interval'; };
@@ -146,18 +143,6 @@ export class MeetingsEditor extends EditorPane {
 		const cooldown = input('Cooldown (minutes)', String(old?.cooldown ?? 10), 'number');
 		const max = input('Run limit', String(old?.max ?? 10), 'number');
 		const reset = old?.count ? input('Reset run count', '', 'checkbox') : undefined;
-		const dry = input('Preview only', '', 'checkbox');
-		dry.checked = live ? false : old?.logOnly ?? true;
-		const hint = append(fields, $('p', { role: 'status', id: 'sona-meeting-mode-help' }));
-		dry.setAttribute('aria-describedby', hint.id);
-		const explain = () => {
-			hint.textContent = dry.checked ? 'No invitations will be sent. Clear Preview only to invite agents.'
-				: when.value === 'manual' ? 'Save and confirm, then choose Start Now to invite agents.'
-					: 'Once confirmed, this schedule will invite available agents automatically. Start Now also sends invitations.';
-		};
-		dry.onchange = explain;
-		when.addEventListener('change', explain);
-		explain();
 		const group = append(this.form, $('fieldset.event-row'));
 		append(group, $('legend', undefined, 'Attendees'));
 		const checks = names.map(n => {
@@ -168,23 +153,34 @@ export class MeetingsEditor extends EditorPane {
 		sender.onchange = () => checks.forEach((b, i) => { b.disabled = names[i] === sender.value; if (b.disabled) { b.checked = false; } });
 		sender.dispatchEvent(new Event('change'));
 		button(group, 'Select all', () => checks.forEach(b => b.checked = !b.disabled));
-		append(this.form, $('p', undefined, 'Live meetings send read-only questions through the sender. Orchestrator drafts use the configured review model, including external endpoints, and share its budget.'));
+		append(this.form, $('p', undefined, 'Invitations ask attendees to report progress without editing files. Orchestrator drafts use the configured review model, including external endpoints, and share its budget.'));
 		const error = append(this.form, $('.error'));
 		const row = append(this.form, $('.event-row'));
-		button(row, 'Save Meeting', async () => {
+		const submit = button(row, 'Start Now', async () => {
 			const r: Rule = { id: old?.id ?? generateUuid(), action: 'start_meeting', name: name.value.trim(), text: agenda.value.trim(),
 				when: when.value as Rule['when'], next: next.disabled ? undefined : new Date(next.value).getTime(), minutes: interval.valueAsNumber,
-				cooldown: cooldown.valueAsNumber, max: max.valueAsNumber, enabled: true, logOnly: dry.checked,
+				cooldown: cooldown.valueAsNumber, max: max.valueAsNumber, enabled: true, logOnly: false,
 				meeting: { sender: sender.value, attendees: names.filter((_, i) => checks[i].checked), rounds: rounds.value === '2' ? 2 : 1,
 					facilitator: facilitator.value === 'human' ? 'human' : 'orchestrator' } };
 			const issue = validate(r);
 			if (issue || r.next && r.next <= Date.now()) { error.textContent = issue ?? 'Choose a future start time.'; return; }
-			if (!r.logOnly && !(await this.dialogs.confirm({ message: 'Enable live meetings as ' + sender.value + '?',
-				detail: [r.meeting!.attendees.join(', '), r.text, r.meeting!.facilitator === 'orchestrator' ? 'Sends agenda and replies to the configured review model.' : 'Human minutes'].join('\n'), primaryButton: 'Enable meetings' })).confirmed) { return; }
+			const now = r.when === 'manual';
+			if (!(await this.dialogs.confirm({ message: now ? 'Send invitations now?' : 'Schedule this meeting?',
+				detail: ['From ' + sender.value + ' to ' + r.meeting!.attendees.join(', '), r.text,
+					now ? '' : 'First invitations at ' + new Date(r.next!).toLocaleString() + (r.when === 'interval' ? ', then every ' + r.minutes + ' minutes' : ''),
+					r.meeting!.facilitator === 'orchestrator' ? 'Sends agenda and replies to the configured review model.' : 'Human minutes'].filter(Boolean).join('\n'),
+				primaryButton: now ? 'Send Invitations' : 'Schedule Meeting' })).confirmed) { return; }
 			if (session !== this.session || old && !this.events.rules.includes(old)) { return; }
-			try { await this.events.save(r, reset?.checked); clearNode(this.form); }
-			catch (e) { error.textContent = String(e); }
+			try {
+				const saved = await this.events.save(r, reset?.checked);
+				if (session !== this.session) { return; }
+				clearNode(this.form);
+				if (now) { this.events.run(saved); }
+			} catch (e) { error.textContent = String(e); }
 		}, true);
+		const update = () => { submit.textContent = when.value === 'manual' ? 'Start Now' : 'Schedule Meeting'; };
+		when.addEventListener('change', update);
+		update();
 		button(row, 'Cancel', () => clearNode(this.form));
 		name.focus();
 	}

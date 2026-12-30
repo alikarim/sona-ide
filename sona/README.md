@@ -215,9 +215,11 @@ The recent history lists the latest 50 changes from the session’s `monitoring.
 
 ### Meetings
 
-Choose **Meetings → New Meeting**. Give the meeting a name and agenda. Choose a running agent to send questions through Elastic Message and select up to 16 other attendees. **Select all** captures the current list. Choose **Manual**, **Once** or **Recurring**. In **Preview only** mode, **Preview** records a run without inviting anyone. **Start Now** is available for live meetings and respects the cooldown and run limit. Check the Events log for previews and skipped runs. Times are local. A closed session skips missed runs.
+Choose **Meetings → New Meeting**. Give the meeting a name and agenda. Choose a running agent to send questions through Elastic Message and select up to 16 other attendees. **Select all** captures the current list. Choose **Now** and confirm **Send Invitations** to start immediately. For **Once** or **Recurring**, choose **Schedule Meeting** and confirm the time. Invitations go out automatically while the session is open. Missed meetings are skipped. Schedules use local time and respect the cooldown and run limit. Check Events for skipped runs.
 
-Choose **Set up live meeting** or clear **Preview only** in the editor. Save and confirm, then choose **Start Now** for an immediate check-in. An expired one-time preview opens in Manual mode so you can choose a new time. The sender and attendees must be idle with clear process observations or no shell, no recent terminal input, no provider warning and no unrelated open request. Check the attendance list for absences. Each round allows two minutes for replies. Questions ask agents to report status without editing files or running commands. Agents retain their existing tools and permissions.
+Earlier meetings saved with Log Only appear as drafts. Choose **Review draft** to check the attendees and decide when to invite them.
+
+The sender and attendees must be idle with clear process observations or no shell, no recent terminal input, no provider warning and no unrelated open request. Check the attendance list for absences. Each round allows two minutes for replies. Questions ask agents to report status without editing files or running commands. Agents retain their existing tools and permissions.
 
 With two rounds enabled, you can send one follow-up to a respondent about a conflict or dependency. Do this before editing minutes. **Orchestrator** sends the agenda, follow-up and abbreviated replies to the configured review model, which may be an external endpoint. Each draft shares the Orchestrator budget and uses its tool-free gateway. If drafting is unavailable, write minutes yourself.
 

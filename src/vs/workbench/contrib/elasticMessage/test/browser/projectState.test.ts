@@ -13,8 +13,8 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IElasticMessageService, IEmAgent, IProcessRow, IProcessSample } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
-import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
-import { IAgentSessions } from '../../browser/agentSessions.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { eventStorageKey, IAgentSessions } from '../../browser/agentSessions.js';
 import { IElasticMessageModel } from '../../browser/elasticMessageModel.js';
 import { readChanges } from '../../browser/healthHistory.js';
 import { defaults, observed, ProjectState, validSettings } from '../../browser/projectState.js';
@@ -58,7 +58,7 @@ suite('Project monitoring', () => {
 	}
 
 	const rule: Rule = { id: '1', name: 'Check', when: 'interval', next: 1250, minutes: 1, enabled: true, action: 'notify', text: '{{event}}', logOnly: false, cooldown: 1, max: 2 };
-	async function eventFixture(live: IEmAgent[] = []) {
+	async function eventFixture(live: IEmAgent[] = [], stored?: Rule) {
 		const { project, sessions, switchTo, update } = setupProject(async () => ({}), live);
 		const changed = store.add(new Emitter<void>());
 		const stopped = sinon.stub().returns(false);
@@ -71,7 +71,11 @@ suite('Project monitoring', () => {
 		};
 		const info = sinon.spy();
 		const sendDraft = sinon.stub().resolves('msg_1');
-		const events = store.add(new ProjectEvents(project, sessions, goals, store.add(new InMemoryStorageService()),
+		const storage = store.add(new InMemoryStorageService());
+		if (stored) {
+			storage.store(eventStorageKey(sessions.id), JSON.stringify({ rules: [{ ...stored, count: 0 }], log: [] }), StorageScope.PROFILE, StorageTarget.MACHINE);
+		}
+		const events = store.add(new ProjectEvents(project, sessions, goals, storage,
 			{ info, warn: sinon.spy() } as unknown as INotificationService,
 			{ stat: sinon.stub().resolves({}), writeFile: sinon.stub().resolves() } as unknown as IFileService,
 			{ isWorkspaceTrusted: () => true } as IWorkspaceTrustManagementService, { check: () => Infinity } as unknown as Orchestrator, { sendDraft } as unknown as IElasticMessageService));
@@ -166,12 +170,13 @@ suite('Project monitoring', () => {
 		assert.strictEqual(events.meetings.active, undefined);
 	});
 
-	test('meeting clock honors dry runs, disables one-shots and stops at session switch', async () => {
-		const { events, sendDraft, switchTo } = await eventFixture(team);
-		await events.save({ ...meeting, next: 1250, logOnly: true });
+	test('meeting clock keeps legacy drafts inactive, disables one-shots and stops at session switch', async () => {
+		const { events, sendDraft, switchTo } = await eventFixture(team, { ...meeting, next: 1250, logOnly: true });
 		await clock.tickAsync(1250);
 		assert.strictEqual(sendDraft.callCount, 0);
-		assert.strictEqual(events.log[0].result, 'Preview only · No invitations sent');
+		assert.strictEqual(events.rules[0].enabled, false);
+		events.run(events.rules[0]);
+		assert.strictEqual(sendDraft.callCount, 0);
 		await events.save({ ...meeting, when: 'once', next: 3000, meeting: { ...meeting.meeting!, attendees: ['dev'] } });
 		await clock.tickAsync(1750);
 		assert.strictEqual(sendDraft.callCount, 1);
