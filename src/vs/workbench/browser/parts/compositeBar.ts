@@ -235,8 +235,9 @@ class CompositeBarDndCallbacks implements ICompositeDragAndDropObserverCallbacks
 export class CompositeBar extends Widget implements ICompositeBar {
 
 	// Sona: commands alongside the vertical view switcher, without creating artificial sidebar containers.
-	static shortcuts: ((services: IInstantiationService) => { after: string; actions: CompositeBarAction[] }) | undefined;
+	static shortcuts: ((services: IInstantiationService) => { first: CompositeBarAction; after: string; actions: CompositeBarAction[] }) | undefined;
 	private readonly shortcuts = new Map<string, CompositeBarAction>();
+	private first: string | undefined;
 	private after: string | undefined;
 
 	private readonly _onDidChange = this._register(new Emitter<void>());
@@ -298,9 +299,10 @@ export class CompositeBar extends Widget implements ICompositeBar {
 
 	create(parent: HTMLElement): HTMLElement {
 		if (this.options.orientation === ActionsOrientation.VERTICAL && this.options.compositeSize && CompositeBar.shortcuts) {
-			const { after, actions } = CompositeBar.shortcuts(this.instantiationService);
+			const { first, after, actions } = CompositeBar.shortcuts(this.instantiationService);
+			this.first = first.id;
 			this.after = after;
-			for (const action of actions) {
+			for (const action of [first, ...actions]) {
 				this.shortcuts.set(action.id, this._register(action));
 				this.compositeSizeInBar.set(action.id, this.options.compositeSize);
 			}
@@ -551,8 +553,9 @@ export class CompositeBar extends Widget implements ICompositeBar {
 
 	private navigationItems(): string[] {
 		const ids = this.model.visibleItems.filter(item => item.pinned || this.model.activeItem?.id === item.id).map(item => item.id);
-		if (this.after) {
-			ids.splice(ids.indexOf(this.after) + 1, 0, ...this.shortcuts.keys());
+		if (this.first && this.after) {
+			ids.splice(ids.indexOf(this.after) + 1, 0, ...Array.from(this.shortcuts.keys()).filter(id => id !== this.first));
+			ids.unshift(this.first);
 		}
 		return ids;
 	}

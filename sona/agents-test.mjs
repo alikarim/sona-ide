@@ -613,9 +613,9 @@ async function navigation() {
 	const badge = name => button(name).locator('.badge-content').textContent();
 	await button('Tasks').waitFor();
 	const labels = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.slice(0, 11).map(item => item.getAttribute('aria-label')));
-	ok('Agents, Roles, Project Context, Specs, Data Models, Preview, Plan, Tasks, Monitor, Models and Needs You lead the activity bar', ['Agents', 'Roles', 'Project Context', 'Specs', 'Data Models', 'Preview', 'Plan', 'Tasks', 'Monitor', 'Models', 'Needs You'].every((name, index) => labels[index]?.startsWith(name)));
+	ok('Project Context, Agents, Roles, Specs, Data Models, Preview, Plan, Tasks, Monitor, Models and Needs You lead the activity bar', ['Project Context', 'Agents', 'Roles', 'Specs', 'Data Models', 'Preview', 'Plan', 'Tasks', 'Monitor', 'Models', 'Needs You'].every((name, index) => labels[index]?.startsWith(name)));
 	const icons = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.slice(0, 11).map(item => item.className.split(' ')));
-	ok('each destination has its own native icon', ['agent', 'organization', 'library', 'book', 'database', 'preview', 'type-hierarchy', 'checklist', 'pulse', 'chip', 'bell'].every((icon, index) => icons[index].includes('codicon-' + icon)));
+	ok('each destination has its own native icon', ['library', 'agent', 'organization', 'book', 'database', 'preview', 'type-hierarchy', 'checklist', 'pulse', 'chip', 'bell'].every((icon, index) => icons[index].includes('codicon-' + icon)));
 	await button('Tasks').click();
 	await page.locator('.tab.active:has-text("Tasks")').waitFor();
 	await button('Agents').focus();

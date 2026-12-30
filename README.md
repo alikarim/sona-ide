@@ -112,7 +112,7 @@ While the page can be seen, **Commands Running Now** shows builds and tests that
 
 You can set a goal for the session, and for each agent a role, one objective, and how to tell that it is reached. The agent is told its own part at the start, and a change when it works next. Antigravity can lose a change when it shortens its conversation. Use **Roles** in the Activity Bar to customize the 15 standard roles or create your own. **Edit Roles** beside the role picker opens the selected template.
 
-Open **Project Context** next to **Roles** in the Activity Bar. Pick a project folder, fill in **Tech Stack** or **Policies**, then choose **Save Context**. Use **New Block** for custom instructions. Insert `{{stack}}` or `{{policies}}` into a role and select **Preview** to check the result for the selected folder. An agent keeps its own copy when you assign the role.
+Open **Project Context** at the top of the Activity Bar. Pick a project folder, fill in **Tech Stack** or **Policies**, then choose **Save Context**. Use **New Block** for custom instructions. Insert `{{stack}}` or `{{policies}}` into a role and select **Preview** to check the result for the selected folder. An agent keeps its own copy when you assign the role.
 
 Sona cannot see whether a goal is reached: that you say. If an agent has rested for 90 seconds with its objective open, and no open request involves it, the list says so. If you want, one that had begun to work is then reminded once, which costs a turn.
 
