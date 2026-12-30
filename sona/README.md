@@ -4,6 +4,8 @@ A desktop application for working with several coding agents at once. It is buil
 
 **Status:** early developer preview. It starts agents when the person asks for it, shows them with their requests, conversations, tasks and states, and decides nothing by itself. macOS on Apple silicon only.
 
+See the [Chat and meeting design](CHAT.md) for the proposed sidebar, approval flow and group conversations.
+
 ## Build
 
 You need a Mac with Apple silicon, Git, Rust, Python and the Xcode command line tools, about 10 GB of room, and [Elastic Message](https://github.com/alikarim/elasticmessage) beside this folder, at the version that `sona/ENGINE` names:
