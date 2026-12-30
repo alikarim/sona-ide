@@ -93,6 +93,7 @@ export class RolesEditor extends EditorPane {
 		this._register(addDisposableListener(this.picker, 'change', () => this.loadContext(this.picker.value)));
 		const context = this._register(new Button(header, { ...defaultButtonStyles, secondary: true }));
 		context.label = 'Project Context';
+		context.element.classList.add('project-only');
 		this._register(context.onDidClick(() => this.commands.executeCommand('elasticMessage.projectContext', this.folder)));
 		const add = this._register(new Button(header, defaultButtonStyles));
 		add.label = localize('role.add', "New Role");
@@ -125,6 +126,7 @@ export class RolesEditor extends EditorPane {
 		}
 		if (folders.some(f => f.uri.toString() === folder)) { this.picker.value = folder; }
 		this.picker.hidden = !folders.length;
+		this.page.classList.toggle('no-project', !folders.length);
 		return this.loadContext(this.picker.value);
 	}
 
@@ -363,6 +365,7 @@ export class RolesEditor extends EditorPane {
 		const buttons = append(this.form, $('.buttons'));
 		const start = this.inForm.add(new Button(buttons, defaultButtonStyles));
 		start.label = 'Start Agent…';
+		start.element.classList.add('project-only');
 		this.inForm.add(start.onDidClick(async () => {
 			await this.save();
 			if (this.draft || this.chosen !== role.id) { return; }

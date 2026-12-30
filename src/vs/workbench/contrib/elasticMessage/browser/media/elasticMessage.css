@@ -413,7 +413,7 @@
 }
 
 .elastic-message-page.sona-roles > * { max-width: none; }
-.sona-roles [hidden], .sona-roles .problem:empty { display: none !important; }
+.sona-roles.no-project .project-only, .sona-roles [hidden], .sona-roles .problem:empty { display: none !important; }
 
 .sona-roles .roles-header, .sona-roles .role-toolbar, .sona-roles .role-tokens {
 	display: flex;

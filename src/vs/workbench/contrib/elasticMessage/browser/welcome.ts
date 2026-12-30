@@ -15,7 +15,7 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
-import { IWorkspaceContextService, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { WatermarkActionViewItem } from '../../../browser/parts/editor/editorGroupWatermark.js';
 import { HOSTS } from './agentNames.js';
 import { START_AGENT } from './agentTerminals.js';
@@ -38,6 +38,7 @@ export class Welcome extends Disposable {
 		super();
 		const root = append(container, $('.sona-welcome'));
 		this._register(keybindingService.onDidUpdateKeybindings(() => this.render(root)));
+		this._register(workspaceContextService.onDidChangeWorkspaceFolders(() => this.render(root)));
 		this.render(root);
 	}
 
@@ -48,7 +49,7 @@ export class Welcome extends Disposable {
 		append(root, $('p', undefined, localize('tagline', "Your agents. One workspace.")));
 
 		const cards = append(root, $('.cards'));
-		if (this.workspaceContextService.getWorkbenchState() === WorkbenchState.EMPTY) {
+		if (!this.workspaceContextService.getWorkspace().folders.length) {
 			this.card(cards, localize('openProject', "Open Project"), localize('openProject.why', "Agents work in its folder"), 'folder-opened', () => this.commandService.executeCommand(OPEN_PROJECT));
 		} else {
 			for (const host of HOSTS) {
@@ -59,7 +60,7 @@ export class Welcome extends Disposable {
 		const shortcuts = [
 			{ id: OPEN_PROJECT, label: localize('open', "Open Project"), icon: Codicon.folderOpened },
 			{ id: CONTINUE_SESSION, label: localize('continueSession', "Continue Session"), icon: Codicon.history },
-			...this.workspaceContextService.getWorkbenchState() === WorkbenchState.EMPTY ? [] : [{ id: NEW_SESSION, label: localize('newSession', "New Session"), icon: Codicon.emptyWindow }],
+			...!this.workspaceContextService.getWorkspace().folders.length ? [] : [{ id: NEW_SESSION, label: localize('newSession', "New Session"), icon: Codicon.emptyWindow }],
 			{ id: 'workbench.action.showCommands', label: localize('commands', "Show Commands"), icon: Codicon.listSelection },
 			{ id: 'workbench.action.terminal.toggleTerminal', label: localize('terminal', "Open Terminal"), icon: Codicon.terminal },
 		];

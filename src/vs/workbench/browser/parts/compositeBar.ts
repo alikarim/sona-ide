@@ -15,7 +15,7 @@ import { IContextMenuService } from '../../../platform/contextview/browser/conte
 import { Widget } from '../../../base/browser/ui/widget.js';
 import { isUndefinedOrNull } from '../../../base/common/types.js';
 import { IColorTheme } from '../../../platform/theme/common/themeService.js';
-import { Emitter } from '../../../base/common/event.js';
+import { Emitter, Event } from '../../../base/common/event.js';
 import { ViewContainerLocation, IViewDescriptorService } from '../../common/views.js';
 import { IPaneComposite } from '../../common/panecomposite.js';
 import { IComposite } from '../../common/composite.js';
@@ -235,8 +235,9 @@ class CompositeBarDndCallbacks implements ICompositeDragAndDropObserverCallbacks
 export class CompositeBar extends Widget implements ICompositeBar {
 
 	// Sona: commands alongside the vertical view switcher, without creating artificial sidebar containers.
-	static shortcuts: ((services: IInstantiationService) => { first: CompositeBarAction; after: string; actions: CompositeBarAction[] }) | undefined;
+	static shortcuts: ((services: IInstantiationService) => { first: CompositeBarAction; after: string; actions: CompositeBarAction[]; visible: (id: string) => boolean; onDidChange: Event<unknown> }) | undefined;
 	private readonly shortcuts = new Map<string, CompositeBarAction>();
+	private shortcutVisible?: (id: string) => boolean;
 	private first: string | undefined;
 	private after: string | undefined;
 
@@ -299,7 +300,9 @@ export class CompositeBar extends Widget implements ICompositeBar {
 
 	create(parent: HTMLElement): HTMLElement {
 		if (this.options.orientation === ActionsOrientation.VERTICAL && this.options.compositeSize && CompositeBar.shortcuts) {
-			const { first, after, actions } = CompositeBar.shortcuts(this.instantiationService);
+			const { first, after, actions, visible, onDidChange } = CompositeBar.shortcuts(this.instantiationService);
+			this.shortcutVisible = visible;
+			this._register(onDidChange(() => this.updateCompositeSwitcher()));
 			this.first = first.id;
 			this.after = after;
 			for (const action of [first, ...actions]) {
@@ -554,8 +557,8 @@ export class CompositeBar extends Widget implements ICompositeBar {
 	private navigationItems(): string[] {
 		const ids = this.model.visibleItems.filter(item => item.pinned || this.model.activeItem?.id === item.id).map(item => item.id);
 		if (this.first && this.after) {
-			ids.splice(ids.indexOf(this.after) + 1, 0, ...Array.from(this.shortcuts.keys()).filter(id => id !== this.first));
-			ids.unshift(this.first);
+			ids.splice(ids.indexOf(this.after) + 1, 0, ...Array.from(this.shortcuts.keys()).filter(id => id !== this.first && this.shortcutVisible?.(id)));
+			if (this.shortcutVisible?.(this.first)) { ids.unshift(this.first); }
 		}
 		return ids;
 	}

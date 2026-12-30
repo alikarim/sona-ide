@@ -1,5 +1,5 @@
 // Part of Sona. Starts, reloads, quits and reopens Sona with scripted agents; no model is used.
-// Its sixteen parts do not depend on each other and run at the same time.
+// Its seventeen parts do not depend on each other and run at the same time.
 // usage: node sona/agents-test.mjs APP [PICTURES]    APP is Sona.app, or `dev` for the sources after `pnpm run transpile-client`
 // macOS asks for the login password when a new build wants the keychain, and Sona waits for the answer. So a stand-in is used; KEYCHAIN=real uses the real one.
 import { execFileSync, spawn } from 'child_process';
@@ -10,7 +10,7 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const parts = await Promise.all((process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16').split(',').map(part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); })));
+	const parts = await Promise.all((process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17').split(',').map(part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); })));
 	process.exit(parts.every(code => code === 0) ? 0 : 1);
 }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), { chromium } = createRequire(join(root, 'package.json'))('playwright-core');
@@ -644,6 +644,31 @@ async function fullPages() {
 	ok('resize restores two terminals without a leftover page', await page.locator('.part.editor .elastic-message-page:visible').count() === 0);
 }
 
+async function noProject() {
+	await open('.sona-welcome', []);
+	const bar = page.locator('.part.activitybar .composite-bar');
+	const nav = label => bar.locator('.action-label[aria-label^="' + label + '"]').first();
+	await nav('Roles').waitFor();
+	await nav('Models').waitFor();
+	const projectOnly = ['Project Context', 'Agents', 'Specs', 'Data Models', 'Preview', 'Plan', 'Tasks', 'Monitor', 'Needs You'];
+	const visible = await bar.locator('.action-label').evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
+	ok('empty window hides project destinations', projectOnly.every(name => !visible.some(label => label?.startsWith(name))));
+	ok('open project and continue session stay available', await page.locator('.sona-welcome .card').count() === 1 && await page.locator('.sona-welcome').innerText().then(text => text.includes('Continue Session')));
+	await picture('22-no-project');
+	await nav('Roles').click();
+	const editor = page.locator('.sona-roles:visible');
+	await editor.locator('.item').first().waitFor();
+	ok('global roles are editable without launch or context actions', await editor.getByText('New Role', { exact: true }).isVisible() && !await editor.getByText('Project Context', { exact: true }).isVisible() && !await editor.getByText('Start Agent…', { exact: true }).isVisible());
+	await nav('Models').click();
+	await page.locator('.tab.active:has-text("Models")').waitFor();
+	ok('model settings open without a project', true);
+	quit(); await ended();
+	await open('.part.activitybar .action-label[aria-label^="Project Context"]', [shop]);
+	const labels = await page.locator('.part.activitybar .composite-bar .action-label').evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
+	ok('opening a project restores context first and agents second', labels[0]?.startsWith('Project Context') && labels[1]?.startsWith('Agents'));
+	await picture('23-with-project');
+}
+
 async function navigation() {
 	await open();
 	const button = name => page.locator(`.part.activitybar .action-item:has(.action-label[aria-label^="${name}"])`).first();
@@ -879,6 +904,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode) { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }
