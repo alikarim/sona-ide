@@ -249,11 +249,13 @@ async function orchestrator() {
 			await panel.getByLabel('Rounds').selectOption('2');
 			await panel.getByLabel('Facilitator').selectOption('orchestrator');
 			await click(panel, 'Save Meeting');
-			await click(panel, 'Start Now');
-			await panel.getByText(/Would start meeting/).waitFor({ timeout: 5000 });
+			await panel.getByRole('button', { name: 'Preview', exact: true }).waitFor();
+			ok('Log Only cannot start live invitations', !await panel.getByRole('button', { name: 'Start Now' }).count());
+			await click(panel, 'Preview');
+			await panel.getByText(/No invitations sent/).waitFor({ timeout: 5000 });
 			ok('dry meeting has no effects', !calls.length && !status().requests.length);
-			await click(panel, 'Edit');
-			await panel.getByLabel('Log Only').uncheck();
+			await click(panel, 'Set up live meeting');
+			ok('live setup needs confirmation', !await panel.getByLabel('Log Only').isChecked() && !status().requests.length);
 			await click(panel, 'Save Meeting');
 			await confirm('Enable meetings');
 			await panel.getByRole('button', { name: 'Save Meeting' }).waitFor({ state: 'hidden' });

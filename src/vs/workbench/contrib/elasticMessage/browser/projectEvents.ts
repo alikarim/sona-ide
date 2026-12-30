@@ -200,7 +200,7 @@ export class ProjectEvents extends Disposable {
 			: r.when === 'agent.idle' && work?.remind ? 'Goal reminder enabled'
 			: guard(s, name, work, r.task);
 		if (reason) { return log('Skipped · ' + reason); }
-		if (r.logOnly) { return log('Log Only · ' + (meeting ? 'Would start meeting' : review ? 'Would review' : instruct ? 'Would instruct' : 'Would notify')); }
+		if (r.logOnly) { return log('Log Only · ' + (meeting ? 'Preview only · No invitations sent' : review ? 'Would review' : instruct ? 'Would instruct' : 'Would notify')); }
 		if (meeting) {
 			if (!this.trust.isWorkspaceTrusted() || this.pending.size) { return log('Skipped · untrusted workspace or instruction pending'); }
 			const reason = this.meetings.start(r, at, () => {

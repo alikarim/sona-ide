@@ -142,7 +142,7 @@ export class Meetings extends Disposable {
 		this.rows.length = Math.min(this.rows.length, 30);
 		if (m.seats.every(s => s.absent)) {
 			m.stage = 'Ended';
-			m.note = reason ? 'Sender unavailable' : 'No available attendees';
+			m.note = reason ? 'Sender unavailable · ' + reason : 'No available attendees';
 			this.save();
 			return m.note;
 		}

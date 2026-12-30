@@ -92,8 +92,13 @@ export class MeetingsEditor extends EditorPane {
 			append(info, $('strong', undefined, r.name));
 			append(info, $('p', undefined, r.text));
 			append(info, $('p', undefined, [r.meeting!.attendees.join(', '), r.when === 'interval' ? 'Every ' + r.minutes + ' min' : r.when,
-				r.enabled && r.next && new Date(r.next).toLocaleString(), r.logOnly && 'Log Only', !r.enabled && 'Paused', r.count + '/' + r.max].filter(Boolean).join(' · ')));
-			button(row, 'Start Now', () => this.events.run(r), true).disabled = !r.enabled || !!this.events.meetings.active;
+				r.enabled && r.next && new Date(r.next).toLocaleString(), r.logOnly ? 'Log Only · No invitations' : 'Live', !r.enabled && 'Paused', r.count + '/' + r.max].filter(Boolean).join(' · ')));
+			if (r.logOnly) {
+				button(row, 'Set up live meeting', () => this.edit(r, true), true);
+				button(row, 'Preview', () => this.events.run(r)).disabled = !r.enabled || !!this.events.meetings.active;
+			} else {
+				button(row, 'Start Now', () => this.events.run(r), true).disabled = !r.enabled || !!this.events.meetings.active;
+			}
 			button(row, r.enabled ? 'Pause' : 'Resume', () => {
 				if (!r.enabled && r.next && r.next <= Date.now()) { this.edit(r); }
 				else { void this.events.save({ ...r, enabled: !r.enabled }); }
@@ -104,13 +109,13 @@ export class MeetingsEditor extends EditorPane {
 			});
 		}
 		const latest = this.events.log.find(e => rules.some(r => r.name === e.rule));
-		if (latest) { append(this.list, $('p', undefined, latest.rule + ' · ' + latest.result)); }
+		if (latest) { append(this.list, $('p', { role: 'status' }, 'Last run · ' + new Date(latest.at).toLocaleString() + ' · ' + latest.rule + ' · ' + latest.result)); }
 	}
 
-	private edit(old?: Schedule) {
+	private edit(old?: Schedule, live = false) {
 		clearNode(this.form);
 		const session = this.session;
-		append(this.form, $('h3', undefined, old ? 'Edit meeting' : 'New meeting'));
+		append(this.form, $('h3', undefined, live ? 'Set up live meeting' : old ? 'Edit meeting' : 'New meeting'));
 		const fields = append(this.form, $('.fields'));
 		const label = (name: string) => append(fields, $('label', undefined, name));
 		const input = (name: string, value: string, type = 'text') => {
@@ -131,7 +136,9 @@ export class MeetingsEditor extends EditorPane {
 		const sender = select('Send as', names.map(n => [n, n]), old?.meeting?.sender ?? names[0]);
 		const facilitator = select('Facilitator', [['human', 'Human'], ['orchestrator', 'Orchestrator']], old?.meeting?.facilitator ?? 'human');
 		const rounds = select('Rounds', [['1', 'One check-in'], ['2', 'Check-in + optional follow-up']], String(old?.meeting?.rounds ?? 1));
-		const when = select('Schedule', [['manual', 'Manual'], ['once', 'Once'], ['interval', 'Recurring']], old?.when ?? 'manual');
+		const expired = live && old?.when === 'once' && old.next !== undefined && old.next <= Date.now();
+		if (expired) { append(this.form, $('p', undefined, 'The one-time preview has passed. Choose Manual to start after saving, or set a new time.')); }
+		const when = select('Schedule', [['manual', 'Manual'], ['once', 'Once'], ['interval', 'Recurring']], expired ? 'manual' : old?.when ?? 'manual');
 		const next = input('First run', localTime(old?.next ?? Date.now() + 600000), 'datetime-local');
 		const interval = input('Every (minutes)', String(old?.minutes ?? 60), 'number');
 		when.onchange = () => { next.disabled = when.value === 'manual'; interval.disabled = when.value !== 'interval'; };
@@ -140,7 +147,16 @@ export class MeetingsEditor extends EditorPane {
 		const max = input('Run limit', String(old?.max ?? 10), 'number');
 		const reset = old?.count ? input('Reset run count', '', 'checkbox') : undefined;
 		const dry = input('Log Only', '', 'checkbox');
-		dry.checked = old?.logOnly ?? true;
+		dry.checked = live ? false : old?.logOnly ?? true;
+		const hint = append(this.form, $('p', { role: 'status' }));
+		const explain = () => {
+			hint.textContent = dry.checked ? 'Log Only previews the meeting. No invitations will be sent. Clear Log Only to invite agents.'
+				: when.value === 'manual' ? 'Save and confirm, then choose Start Now to invite agents.'
+					: 'Once confirmed, this schedule will invite available agents automatically. Start Now also sends invitations.';
+		};
+		dry.onchange = explain;
+		when.addEventListener('change', explain);
+		explain();
 		const group = append(this.form, $('fieldset.event-row'));
 		append(group, $('legend', undefined, 'Attendees'));
 		const checks = names.map(n => {
