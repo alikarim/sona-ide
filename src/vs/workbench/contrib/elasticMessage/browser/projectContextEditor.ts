@@ -27,7 +27,7 @@ import { IEditorGroup } from '../../../services/editor/common/editorGroupsServic
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAgentRoles } from './agentRoles.js';
 import { PageInput } from './pages.js';
-import { builtinBlocks, parseContext, serializeBlocks, suggestBlockKey, validBlockLabel, validBlockName } from './roleContext.js';
+import { builtinBlocks, MAX_BLOCK_DESCRIPTION, parseContext, serializeBlocks, suggestBlockKey, validBlockLabel, validBlockName } from './roleContext.js';
 
 export class ProjectContextAction extends Action2 {
 	constructor() {
@@ -57,6 +57,7 @@ export class ProjectContextInput extends PageInput {
 	key = 'project';
 	blocks = new Map<string, string>();
 	labels = new Map<string, string>();
+	descriptions = new Map<string, string>();
 	label(key: string) { return this.labels.get(key) ?? builtinBlocks.get(key)?.label ?? key; }
 	error = '';
 	busy = false;
@@ -70,7 +71,7 @@ export class ProjectContextInput extends PageInput {
 
 	edit(): void {
 		try {
-			const text = serializeBlocks(this.blocks, this.labels);
+			const text = serializeBlocks(this.blocks, this.labels, this.descriptions);
 			this.error = text.length > 32000 ? 'Keep the combined project context within 32,000 characters.' : '';
 			this.mark(text !== this.original);
 		} catch (error) {
@@ -89,13 +90,14 @@ export class ProjectContextInput extends PageInput {
 			const path = next?.uri.toString() ?? '';
 			const text = path ? await this.roles.context(path) : '';
 			if (revision !== this.revision) { return; }
-			const { blocks, labels } = parseContext(text);
+			const { blocks, labels, descriptions } = parseContext(text);
 			for (const [key, value] of blocks) { blocks.set(key, value.trimEnd()); }
 			this.folder = path;
 			this.baseline = text;
 			this.blocks = blocks;
 			this.labels = labels;
-			this.original = serializeBlocks(blocks, labels);
+			this.descriptions = descriptions;
+			this.original = serializeBlocks(blocks, labels, descriptions);
 			if (!blocks.has(this.key)) { this.key = 'project'; }
 			this.error = '';
 			this.mark(false);
@@ -113,7 +115,7 @@ export class ProjectContextInput extends PageInput {
 		this.changed.fire();
 		try {
 			if (!this.folders.some(f => f.uri.toString() === this.folder)) { throw new Error('This project folder is no longer open. Copy your edits before discarding them.'); }
-			const text = serializeBlocks(this.blocks, this.labels);
+			const text = serializeBlocks(this.blocks, this.labels, this.descriptions);
 			await this.roles.saveContext(this.folder, text, this.baseline);
 			this.original = this.baseline = text;
 			this.error = '';
@@ -208,6 +210,9 @@ export class ProjectContextEditor extends EditorPane {
 			if (!result.confirmed || !current()) { return; }
 			input.blocks = new Map(Array.from(blocks, ([id, text]) => [id === key ? next : id, text]));
 			input.labels.delete(key);
+			const description = input.descriptions.get(key);
+			if (description) { input.descriptions.set(next, description); }
+			input.descriptions.delete(key);
 		} else if (!key) {
 			blocks.set(next, '');
 		}
@@ -225,6 +230,7 @@ export class ProjectContextEditor extends EditorPane {
 		if (!result.confirmed || this.input !== input || input.busy || input.blocks !== blocks) { return; }
 		blocks.delete(key);
 		input.labels.delete(key);
+		input.descriptions.delete(key);
 		if (input.key === key) { input.key = 'project'; }
 		input.edit();
 		this.draw(input);
@@ -271,7 +277,7 @@ export class ProjectContextEditor extends EditorPane {
 		const title = input.label(key);
 		for (const [name] of input.blocks) {
 			const row = append(list, $('.block-row'));
-			const item = append(row, $<HTMLButtonElement>('button.item', { type: 'button', 'aria-current': String(name === key) },
+			const item = append(row, $<HTMLButtonElement>('button.item', { type: 'button', title: input.descriptions.get(name) || builtinBlocks.get(name)?.hint || '', 'aria-current': String(name === key) },
 				$('span.name', undefined, input.label(name)), $('code', undefined, '{{' + name + '}}')));
 			this.controls.add(addDisposableListener(item, 'click', () => {
 				input.key = name;
@@ -300,7 +306,16 @@ export class ProjectContextEditor extends EditorPane {
 		const bar = append(form, $('.role-toolbar'));
 		append(bar, $('strong', undefined, title));
 		button(bar, 'Copy {{' + key + '}}', () => this.clipboard.writeText('{{' + key + '}}'));
-		append(form, $('p.detail', undefined, section?.hint ?? 'Write the instructions to insert wherever a role references this block.'));
+		const field = append(form, $('label.block-description'));
+		append(field, $('strong', undefined, 'Placeholder description'));
+		append(field, $('span.detail', undefined, 'Optional · Shown in Roles and excluded from agent instructions.'));
+		const description = append(field, $<HTMLInputElement>('input', {
+			'aria-label': 'Placeholder description', maxlength: MAX_BLOCK_DESCRIPTION, placeholder: 'When should a role use this placeholder?'
+		}));
+		description.value = input.descriptions.get(key) ?? '';
+		description.readOnly = input.busy;
+		append(form, $('strong', undefined, 'Instructions'));
+		append(form, $('p.detail', undefined, section?.hint ?? 'These instructions replace {{' + key + '}} in a role.'));
 		const area = append(form, $<HTMLTextAreaElement>('textarea.sona-text', { 'aria-label': title + ' instructions', rows: 18 }));
 		area.value = input.blocks.get(key) ?? '';
 		area.readOnly = input.busy;
@@ -316,6 +331,14 @@ export class ProjectContextEditor extends EditorPane {
 			save.enabled = discard.enabled = !input.busy && input.isDirty();
 			picker.disabled = input.busy || input.isDirty();
 		};
+		this.controls.add(addDisposableListener(description, 'input', () => {
+			const value = description.value.trim();
+			if (value) { input.descriptions.set(key, value); } else { input.descriptions.delete(key); }
+			const selected = list.querySelector<HTMLElement>('[aria-current=true]');
+			if (selected) { selected.title = value || section?.hint || ''; }
+			input.edit();
+			update();
+		}));
 		this.controls.add(addDisposableListener(area, 'input', () => {
 			input.blocks.set(key, area.value);
 			input.edit();

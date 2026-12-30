@@ -219,7 +219,11 @@ async function roles() {
 	await until('suggested key', async () => await key.inputValue() === 'best_practices');
 	await key.press('Enter');
 	await block('{{best_practices}}').waitFor();
+	const description = context.getByLabel('Placeholder description', { exact: true });
+	const hint = 'Use for release reviews before publishing a tag.';
+	await description.fill(hint);
 	await edit.fill('Check the tag.');
+	await picture('24-placeholder-description');
 	const actions = name => context.getByRole('button', { name: 'More actions for ' + name, exact: true });
 	const menuItem = name => page.locator('.monaco-menu .action-label').filter({ hasText: name }).first();
 	await actions('Best Practices').click();
@@ -236,6 +240,7 @@ async function roles() {
 	await key.fill('release'); await key.press('Enter');
 	await page.locator('.monaco-dialog-box .monaco-button:has-text("Change Placeholder")').click();
 	await block('{{release}}').waitFor();
+	ok('description follows display name and placeholder changes', await description.inputValue() === hint);
 	ok('changing a placeholder keeps its instructions', await edit.inputValue() === 'Check the tag.');
 	await actions('Policies').click();
 	await menuItem('Copy Placeholder').waitFor();
@@ -262,7 +267,10 @@ async function roles() {
 	await until('context persisted', () => readFileSync(join(home, 'role-context.json'), 'utf8').includes('Check the tag.'));
 	await context.getByText('Roles', { exact: true }).click();
 	await shown('.role-tokens button:text-is("{{release}}")').waitFor();
+	ok('Roles shows the placeholder description', await shown('.role-tokens button:text-is("{{release}}")').getAttribute('title') === hint);
 	await navContext.click(); await actions('Release Practices').waitFor();
+	await block('{{release}}').click();
+	ok('saved description reopens with the block', await description.inputValue() === hint);
 	ok('saved display name and key reload together', (await block('Release Practices').innerText()).includes('{{release}}'));
 	await context.getByText('Roles', { exact: true }).click();
 	await shown('.role-tokens button:text-is("{{release}}")').waitFor();

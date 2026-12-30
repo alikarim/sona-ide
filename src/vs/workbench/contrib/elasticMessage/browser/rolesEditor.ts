@@ -31,7 +31,7 @@ import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.
 import { IAgentRoles, IListedRole, IRole, LONGEST_ROLE, roleProblem } from './agentRoles.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
-import { expandRole, projectBlocks } from './roleContext.js';
+import { builtinBlocks, expandRole, parseContext, projectBlocks } from './roleContext.js';
 import { LONGEST_BRIEF } from './agentGoals.js';
 import { PageInput } from './pages.js';
 
@@ -338,9 +338,11 @@ export class RolesEditor extends EditorPane {
 			tokenListeners.clear();
 			clearNode(tokens);
 			append(tokens, $('span', undefined, 'Insert'));
-			for (const [key, value] of projectBlocks(this.contextText)) {
+			const { blocks, descriptions } = parseContext(this.contextText);
+			for (const [key, value] of blocks) {
 				const token = '{{' + key + '}}';
-				const chip = append(tokens, $<HTMLButtonElement>('button', { type: 'button', title: value.trim() || 'Empty block. Edit Project Context to fill it.' }, token));
+				const description = descriptions.get(key) || builtinBlocks.get(key)?.hint || value.trim() || 'Empty block. Edit Project Context to fill it.';
+				const chip = append(tokens, $<HTMLButtonElement>('button', { type: 'button', title: description, 'aria-description': description }, token));
 				tokenListeners.add(addDisposableListener(chip, 'click', () => {
 					instructions.setRangeText(token, instructions.selectionStart, instructions.selectionEnd, 'end');
 					instructions.focus();

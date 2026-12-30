@@ -73,6 +73,22 @@ suite('Agent roles', () => {
 		assert.throws(() => serializeBlocks(blocks, labels), /Invalid/);
 	});
 
+	test('placeholder descriptions survive saved context and stay out of expanded instructions', () => {
+		const { blocks, labels, descriptions } = parseContext('## docs | Guide : A | B\nReview it.');
+		descriptions.set('docs', 'Read "this" | before {{stack}} : v2');
+		descriptions.set('stack', 'Empty built-in with a description');
+		const text = serializeBlocks(blocks, labels, descriptions);
+		const saved = parseContext(text);
+		assert.deepStrictEqual(saved.labels, labels);
+		assert.deepStrictEqual(saved.descriptions, descriptions);
+		assert.strictEqual(expandRole('{{docs}}{{stack}}', saved.blocks), 'Review it.');
+		assert.strictEqual(serializeBlocks(saved.blocks, saved.labels), '## docs | Guide : A | B\nReview it.');
+		for (const invalid of ['x'.repeat(241), 'one\n## two']) {
+			descriptions.set('docs', invalid);
+			assert.throws(() => serializeBlocks(blocks, labels, descriptions), /description/);
+		}
+	});
+
 	test('projects share templates but never context, and stale writes fail', async () => {
 		const { roles, open } = windows();
 		const second = open();

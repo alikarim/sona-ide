@@ -19,14 +19,28 @@ export function suggestBlockKey(label: string): string {
 	return (/^\d/.test(slug) ? 'block_' + slug : slug).slice(0, 40).replace(/_+$/, '');
 }
 
-export function serializeBlocks(blocks: ReadonlyMap<string, string>, labels?: ReadonlyMap<string, string>): string {
+export const MAX_BLOCK_DESCRIPTION = 240;
+
+function validateDescription(value: unknown): asserts value is string {
+	if (typeof value !== 'string' || !value.trim() || value.length > MAX_BLOCK_DESCRIPTION || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)) {
+		throw new Error('Use a single line of up to 240 characters for the placeholder description.');
+	}
+}
+
+export function serializeBlocks(blocks: ReadonlyMap<string, string>, labels?: ReadonlyMap<string, string>, descriptions?: ReadonlyMap<string, string>): string {
 	const sections: string[] = [];
 	for (const [key, value] of blocks) {
 		if (!validBlockName(key)) { throw new Error('Invalid block name.'); }
 		if (/^##(?:\s|$)/m.test(value)) { throw new Error('In {{' + key + '}}, use ### for subheadings. ## starts a separate block.'); }
 		const label = labels?.get(key);
 		if (label !== undefined && !validBlockLabel(label)) { throw new Error('Invalid instruction block name.'); }
-		if (value.trim() || label || !builtinBlocks.has(key)) { sections.push('## ' + key + (label ? ' | ' + label.trim() : '') + '\n' + value.trimEnd()); }
+		const description = descriptions?.get(key)?.trim();
+		if (description) { validateDescription(description); }
+		// Keep metadata in the heading so it cannot enter the expanded instructions.
+		if (value.trim() || label || description || !builtinBlocks.has(key)) {
+			const suffix = description ? ' : ' + JSON.stringify({ label, description }) : label ? ' | ' + label.trim() : '';
+			sections.push('## ' + key + suffix + '\n' + value.trimEnd());
+		}
 	}
 	return sections.join('\n\n');
 }
@@ -37,18 +51,28 @@ export function projectBlocks(text: string): Map<string, string> {
 
 export function parseContext(text: string) {
 	const labels = new Map<string, string>();
+	const descriptions = new Map<string, string>();
 	const blocks = new Map([...builtinBlocks.keys()].map(key => [key, '']));
 	const seen = new Set<string>();
 	let key = '';
 	for (const line of text.split(/\r?\n/)) {
 		if (/^##(?:\s|$)/.test(line)) {
 			const heading = line.slice(2).trim();
-			const separator = heading.indexOf(' | ');
+			const separator = heading.search(/ [|:] /);
 			key = separator < 0 ? heading : heading.slice(0, separator);
 			if (separator >= 0) {
-				const label = heading.slice(separator + 3).trim();
-				if (!validBlockLabel(label)) { throw new Error('Invalid instruction block name.'); }
-				labels.set(key, label);
+				const suffix = heading.slice(separator + 3).trim();
+				let label: unknown = suffix;
+				if (heading[separator + 1] === ':') {
+					const metadata = JSON.parse(suffix);
+					validateDescription(metadata?.description);
+					descriptions.set(key, metadata.description);
+					label = metadata.label;
+				}
+				if (label !== undefined) {
+					if (typeof label !== 'string' || !validBlockLabel(label)) { throw new Error('Invalid instruction block name.'); }
+					labels.set(key, label);
+				}
 			}
 			if (!validBlockName(key)) { throw new Error('Use a short lowercase block name such as ## security.'); }
 			if (seen.has(key)) { throw new Error('Duplicate block: ' + key); }
@@ -60,7 +84,7 @@ export function parseContext(text: string) {
 			throw new Error('Start with a block heading such as ## project.');
 		}
 	}
-	return { blocks, labels };
+	return { blocks, labels, descriptions };
 }
 
 /** A single pass keeps literal templates in the project text intact. */

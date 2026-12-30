@@ -424,7 +424,7 @@
 
 .sona-roles .roles-header h2 { margin-right: auto; font-size: 18px; }
 .sona-roles .monaco-button { width: auto; white-space: nowrap; }
-.sona-roles .roles-header select, .sona-roles .roles-rail input {
+.sona-roles .roles-header select, .sona-roles .roles-rail input, .sona-project-context .block-description input {
 	box-sizing: border-box;
 	border: 1px solid var(--vscode-input-border, transparent);
 	border-radius: 4px;
@@ -1172,7 +1172,10 @@
 .sona-project-context .item { gap: 4px; padding: 10px; }
 .sona-project-context .item code { font-family: var(--monaco-monospace-font); color: var(--vscode-textLink-foreground); }
 .sona-project-context .role-toolbar { font-size: 15px; }
-.sona-project-context .role > .detail { margin: 0 0 12px; }
+.sona-project-context .block-description { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; margin: 6px 0 16px; }
+.sona-project-context .block-description input { width: 100%; }
+.sona-project-context .block-description input:focus { outline: 1px solid var(--vscode-focusBorder); }
+.sona-project-context .role > .detail { margin: 4px 0 8px; }
 .sona-project-context .buttons { align-items: center; }
 .sona-project-context .buttons .detail { margin-right: auto; }
 @container (max-width: 650px) {
