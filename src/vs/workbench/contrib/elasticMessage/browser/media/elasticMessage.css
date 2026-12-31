@@ -1270,3 +1270,18 @@
 .sona-project-context .observation { display: flex; gap: 12px; align-items: baseline; border-bottom: 1px solid var(--vscode-panel-border); padding: 9px 0; overflow-wrap: anywhere; }
 .sona-project-context .observation time { flex: none; }
 .sona-project-context .observation span:last-child { margin-left: auto; text-align: right; }
+
+.sona-live .monitor-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.sona-live .monitor-tabs button, .sona-live .stop-leftover {
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: 4px;
+	padding: 4px 8px;
+	cursor: pointer;
+	color: var(--vscode-foreground);
+	background: var(--vscode-button-secondaryBackground);
+}
+.sona-live .monitor-tabs button[aria-pressed=true] {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+.sona-live .stop-leftover { margin-inline-start: 8px; }

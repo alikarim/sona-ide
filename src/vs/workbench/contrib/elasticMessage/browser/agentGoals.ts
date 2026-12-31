@@ -52,6 +52,11 @@ export { LONGEST_BRIEF };
 
 const REMINDER = 'You are resting, and your objective is still open. If something is left to do, go on with it. If the objective is reached, or you need something from me, say so in one or two sentences and stop.';
 
+export function withReview(brief: string, candidate?: string): string {
+	const context = candidate ? 'Sona review already open for ' + candidate + '. Do not resubmit or merge. Report blockers to the owner.\n' : '';
+	return context.length + brief.length <= LONGEST_BRIEF ? context + brief : brief;
+}
+
 /** From the top down: the session, the role, the objective. It is part of every turn, so it is short. */
 export function briefOf(goal: string, work: IAgentWork | undefined): string {
 	const { role, instructions, objective, doneWhen, reached } = work ?? {};
@@ -255,8 +260,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 		const task = work?.planTask ? this.sessions.record?.plan?.tasks.find(t => t.id === work.planTask) : undefined;
 		const round = task?.mr?.round;
 		const brief = briefOf(this.goal, work);
-		const context = round && !work?.reached ? 'Sona review already open for ' + round.candidate + '. Do not resubmit or merge. Report blockers to the owner.\n' : '';
-		const text = stale ? 'Stop this assignment. The plan or review changed. Wait for a new assignment. Do not send a vote.\n' : context.length + brief.length <= LONGEST_BRIEF ? context + brief : brief;
+		const text = stale ? 'Stop this assignment. The plan or review changed. Wait for a new assignment. Do not send a vote.\n' : withReview(brief, !work?.reached ? round?.candidate : undefined);
 		return this.writes.queue(key, async () => {
 			const pending = this.pending.get(key);
 			if (withdraw || stale || (pending && pending.goal !== this.goal)) {

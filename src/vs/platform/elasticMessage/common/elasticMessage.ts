@@ -113,6 +113,8 @@ export interface IProcessRow {
 	readonly ports?: readonly number[];
 	readonly quietSince?: number;
 	readonly leftover: boolean;
+	/** Present only for a previously confirmed child observed after its launcher exited. */
+	readonly stopId?: string;
 }
 
 export interface IProcessReport {
@@ -163,10 +165,12 @@ export interface IElasticMessageService {
 	/** The newest messages, or those before a `seq`. */
 	getMessages(session: string, before?: number): Promise<IEmPage>;
 	/** What the agents of a session run now, by their names. */
+	stopLeftover(session: string, pid: number, stopId: string): Promise<void>;
 	getCommands(session: string): Promise<IProcessReport>;
 	/** The committed design files for a local candidate. */
 	getCandidateDesign(folder: string, commit: string): Promise<Record<string, string>>;
 	getCandidateDiff(folder: string, source: string, target: string, commit: string): Promise<readonly ICandidateFile[]>;
+	inspectWorktree(folder: string, session: string, name: string, removeHead?: string): Promise<{ path: string; head: string; reason: string }>;
 	agentWorktree(folder: string, session: string, name: string, create: boolean): Promise<string>;
 	getMergeBuild(folder: string, source: string, target: string): Promise<{ candidate: string; merged: boolean }>;
 	/** The folder with a folder for each session. */

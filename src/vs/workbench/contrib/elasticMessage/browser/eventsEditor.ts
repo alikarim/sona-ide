@@ -5,6 +5,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize2 } from '../../../../nls.js';
 import { Action2 } from '../../../../platform/actions/common/actions.js';
+import { questionInterval, questionLimit } from './orchestrator.js';
 import { validReview } from './orchestration.js';
 import { IElasticMessageService } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -151,13 +152,22 @@ export class EventsEditor extends EditorPane {
 		const parent = this.reviews;
 		clearNode(parent);
 		const service = this.events.orchestrator;
-		const { config, history, tokens, dollars } = service.ledger;
+		const { config, history, tokens, dollars, asks } = service.ledger;
 		if (!config.enabled && !history.length) { return; }
 		const row = append(parent, $('.event-row.entry'));
 		const mode = !config.enabled ? 'Paused' : service.busy ? 'Review in progress' : config.investigate ? 'Ask & Investigate' : 'Observe';
 		append(row, $('strong.details', undefined, 'Orchestrator · ' + mode));
 		append(row, $('span', undefined, tokens.toLocaleString() + ' / ' + config.tokens.toLocaleString() + ' tokens · ' + (history.some(h => h.estimated) ? '≈ ' : '') + 'USD ' + dollars.toFixed(4) + ' / ' + config.dollars));
 		if (config.enabled) { button(row, 'Pause reviews', () => service.configure({ ...config, enabled: false })); }
+		if (config.investigate || asks.length) {
+			append(parent, $('p', undefined, 'Questions per agent this session · up to ' + questionLimit + ' · at least ' + questionInterval / 60000 + ' minutes apart'));
+			for (const name of new Set(asks.map(a => a.target))) {
+				const sent = asks.filter(a => a.target === name);
+				const next = Math.max(...sent.map(a => a.issued)) + questionInterval;
+				const detail = sent.length >= questionLimit ? 'session limit reached' : 'next allowed at ' + new Date(next).toLocaleTimeString();
+				append(parent, $('p', undefined, name + ' · ' + sent.length + '/' + questionLimit + ' questions · ' + detail));
+			}
+		}
 		const p = service.pending;
 		if (p) {
 			append(parent, $('h3', undefined, 'Proposed action · ' + p.decision.agent));

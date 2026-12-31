@@ -87,6 +87,18 @@ suite('Agent sessions', () => {
 		assert.ok(markdown(document, 0, 1, false).includes('title: ' + JSON.stringify(document.title)));
 	});
 
+	test('moving and retiring requirements keeps old links and rejects reused IDs', () => {
+		const second = { ...requirement, number: 1, rule: 'Second' };
+		const first = { ...requirement, number: 0 };
+		const reordered = { ...document, requirements: [second, first] };
+		const removed = { ...document, requirements: [second] };
+		const history = [document, reordered, removed];
+		checkPlan({ ...specified, specs: [{ history }] });
+		assert.throws(() => checkPlan({ ...specified, specs: [{ history, draft: reordered }] }), /retired/);
+		assert.throws(() => checkPlan({ ...specified, specs: [{ history, draft: { ...document, requirements: [second, second] } }] }), /duplicated/);
+		checkPlan({ ...specified, specs: [{ history, draft: { ...document, requirements: [second, { ...first, number: 2 }] } }] });
+	});
+
 	test('a draft preserves votes and adopting it invalidates linked work only', async () => {
 		const { window } = computer();
 		const { sessions, close } = await window(testWorkspace(shop));

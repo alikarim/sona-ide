@@ -127,6 +127,7 @@ export class ElasticMessageChannel implements IServerChannel {
 		let allowed = false;
 		switch (command) {
 			case 'getOpen': case 'getHome': case 'getInferenceCatalog': allowed = args.length === 0; break;
+			case 'stopLeftover': allowed = args.length === 3 && owns(a) && Number.isSafeInteger(b) && b > 1 && typeof c === 'string' && /^[a-f0-9-]{36}$/.test(c); break;
 			case 'getCommands': {
 				if (args.length !== 1 || !owns(a)) { break; }
 				const roots = await this.roots(Number(match[1]));
@@ -144,6 +145,7 @@ export class ElasticMessageChannel implements IServerChannel {
 					typeof d.text === 'string' && d.text.trim().length > 0 && d.text.length <= 4000;
 				break;
 			case 'getMessages': allowed = args.length <= 2 && owns(a) && (b === undefined || Number.isSafeInteger(b) && b > 0); break;
+			case 'inspectWorktree': allowed = (args.length === 3 || (args.length === 4 && typeof d === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(d))) && agent(c) && owns(b) && await folder() && owns(b); break;
 			case 'agentWorktree': allowed = args.length === 4 && typeof d === 'boolean' && typeof c === 'string' && owns(b) && await folder() && owns(b); break;
 			case 'getCandidateDiff': allowed = args.length === 4 && typeof b === 'string' && typeof c === 'string' && typeof d === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(d) && await folder(); break;
 			case 'getCandidateDesign': allowed = args.length === 2 && typeof b === 'string' && await folder(); break;

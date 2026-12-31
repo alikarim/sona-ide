@@ -6,7 +6,7 @@ import { tmpdir } from 'os';
 import { join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ProcessInventory } from '../../node/processInventory.js';
-import { agentWorktree, listenerWorktrees } from '../../node/agentWorktree.js';
+import { agentWorktree, inspectWorktree, listenerWorktrees } from '../../node/agentWorktree.js';
 import { candidateDiff } from '../../node/candidateDiff.js';
 import { gitEnvironment, gitOptions } from '../../node/gitSafety.js';
 
@@ -25,6 +25,30 @@ suite('Local merge review', () => {
 		commit();
 	});
 	teardown(() => rmSync(root, { recursive: true, force: true }));
+
+	test('remove only a retired, clean and merged worktree, retaining the branch', async () => {
+		const session = '1234abcd';
+		const path = await agentWorktree(repo, session, 'alice', true);
+		const inspect = () => inspectWorktree(repo, session, 'alice');
+		const { head } = await inspect();
+		const remove = (allowed: boolean, tip = head) => inspectWorktree(repo, session, 'alice', tip, async () => allowed);
+		await assert.rejects(remove(false));
+		await assert.rejects(remove(true, 'a'.repeat(40)));
+		writeFileSync(join(path, 'local'), 'changes');
+		await assert.rejects(remove(true));
+		git('-C', path, 'add', 'local');
+		git('-C', path, 'commit', '-qm', 'ahead');
+		const ahead = await inspect();
+		assert.match(ahead.reason, /Commits/);
+		await assert.rejects(remove(true, ahead.head));
+		git('merge', '--ff-only', ahead.head);
+		git('-C', path, 'worktree', 'lock', path);
+		await assert.rejects(remove(true, ahead.head));
+		git('worktree', 'unlock', path);
+		await remove(true, ahead.head);
+		assert.strictEqual(git('rev-parse', 'sona/' + session + '/alice'), ahead.head);
+		await assert.rejects(inspect());
+	});
 
 	function build() {
 		commit();

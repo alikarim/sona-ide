@@ -42,6 +42,8 @@ interface Proposal {
 	record: ISessionRecord;
 	pid: number;
 }
+export const questionLimit = 2;
+export const questionInterval = 10 * 60 * 1000;
 const fresh = (): Ledger => ({ config: { ...initialReview }, tokens: 0, dollars: 0, history: [], asks: [] });
 export const IOrchestrator = createDecorator<Orchestrator>('sonaOrchestrator');
 
@@ -228,7 +230,7 @@ export class Orchestrator extends Disposable {
 	private freshTarget(p: Proposal['decision'], record: ISessionRecord, pid: number) {
 		const now = this.sessions.record;
 		const asks = this.data.asks.filter(h => h.target === p.agent);
-		if (p.action === 'ask' && (asks.length >= 2 || asks.some(h => Date.now() - h.issued < 600000))) { return false; }
+		if (p.action === 'ask' && (asks.length >= questionLimit || asks.some(h => Date.now() - h.issued < questionInterval))) { return false; }
 		return !!now && now.plan === record.plan && now.goal === record.goal && this.trust.isWorkspaceTrusted()
 			&& !this._store.isDisposed && this.session === this.sessions.id && this.data.config.enabled && this.data.config.investigate
 			&& now.agents.find(a => a.name === p.agent)?.work === record.agents.find(a => a.name === p.agent)?.work

@@ -13,7 +13,7 @@ import { ConfirmResult, IDialogService } from '../../../../platform/dialogs/comm
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { ICandidateFile, IElasticMessageService } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -22,11 +22,11 @@ import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext, IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput, IEditorCloseHandler } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
-import { IAgentGoals } from './agentGoals.js';
+import { briefOf, IAgentGoals, LONGEST_BRIEF, withReview } from './agentGoals.js';
 import { IAgentSessions } from './agentSessions.js';
 import { PageInput } from './pages.js';
 import { IProjectState } from './projectState.js';
-import { currentReview, ILineNote, IReviewTarget, lineRange, reviewFeedback } from './reviewNotes.js';
+import { currentReview, formatReview, ILineNote, IReviewTarget, lineRange, reviewFeedback } from './reviewNotes.js';
 
 type Anchor = Omit<ILineNote, 'text'>;
 function label(note: Anchor): string {
@@ -37,10 +37,18 @@ export class ReviewInput extends PageInput {
 	override readonly closeHandler: IEditorCloseHandler;
 	private readonly discarded = this._register(new Emitter<void>());
 	readonly onDidDiscard = this.discarded.event;
+	private readonly draftKey: string;
+	editing?: number;
 	private dirty = false;
 	override isDirty(): boolean { return this.dirty; }
 	updateDirty(): void {
 		const dirty = this.notes.length > 0 || this.text.length > 0;
+		if (dirty) {
+			const { notes, text, draft, file, editing } = this;
+			this.storage.store(this.draftKey, JSON.stringify({ notes, text, draft, file, editing }), StorageScope.PROFILE, StorageTarget.MACHINE);
+		} else if (this.dirty) {
+			this.storage.remove(this.draftKey, StorageScope.PROFILE);
+		}
 		if (dirty !== this.dirty) {
 			this.dirty = dirty;
 			this._onDidChangeDirty.fire();
@@ -53,8 +61,27 @@ export class ReviewInput extends PageInput {
 	text = '';
 	sending = false;
 	message = '';
-	constructor(readonly review: IReviewTarget, readonly files: readonly ICandidateFile[], confirmDiscard: () => Promise<boolean>) {
+	constructor(readonly review: IReviewTarget, readonly files: readonly ICandidateFile[], confirmDiscard: () => Promise<boolean>, private readonly storage: IStorageService) {
 		super();
+		this.draftKey = 'sona.review.' + JSON.stringify([review.session, review.folder, review.task, review.owner, review.round, review.commit, review.source, review.target]);
+		const saved = storage.getObject<Pick<ReviewInput, 'notes' | 'text' | 'file' | 'draft' | 'editing'>>(this.draftKey, StorageScope.PROFILE);
+		if (saved) {
+			try {
+				if (!files[saved.file] || !Array.isArray(saved.notes) || typeof saved.text !== 'string' ||
+					(saved.editing !== undefined && (!saved.draft || !saved.notes[saved.editing]))) { throw new Error(); }
+				if (saved.notes.length) { formatReview(review, files, saved.notes); }
+				if (saved.draft) { formatReview(review, files, [{ ...saved.draft, text: 'x' }]); }
+				this.notes.push(...saved.notes);
+				this.file = saved.file;
+				this.text = saved.text;
+				this.draft = saved.draft;
+				this.editing = saved.editing;
+				this.dirty = true;
+				this.message = 'Recovered unsent comments. Review them before sending.';
+			} catch {
+				this.message = 'Saved comments could not be matched to this diff.';
+			}
+		}
 		this.closeHandler = {
 			showConfirm: () => this.isDirty(),
 			confirm: async editors => {
@@ -70,6 +97,7 @@ export class ReviewInput extends PageInput {
 		if (this.sending || !this.isDirty()) { return; }
 		this.notes.length = 0;
 		this.draft = undefined;
+		this.editing = undefined;
 		this.text = this.message = '';
 		this.updateDirty();
 		this.discarded.fire();
@@ -137,6 +165,11 @@ export class ReviewEditor extends EditorPane {
 		this.zones.clear();
 		this.diff.setModel(null);
 		this.blobs.clear();
+	}
+
+	private budget(input: ReviewInput): number {
+		const work = this.goals.workOf(input.review.owner);
+		return LONGEST_BRIEF - withReview(briefOf(this.goals.goal, work), input.review.commit).length;
 	}
 
 	private render(input: ReviewInput): void {
@@ -226,7 +259,14 @@ export class ReviewEditor extends EditorPane {
 					(item.side === 'base' ? this.diff.getOriginalEditor() : this.diff.getModifiedEditor()).revealLineInCenter(item.start);
 				}).disabled = !!input.draft || input.sending;
 				append(row, $('span', undefined, item.text));
-				button(row, 'Remove', () => { input.notes.splice(i, 1); draw(); });
+				button(row, 'Edit', () => {
+					input.editing = i;
+					input.draft = { file: item.file, side: item.side, start: item.start, end: item.end };
+					input.text = item.text;
+					show(item.file);
+					comment?.focus();
+				}).disabled = !!input.draft || input.sending;
+				button(row, 'Remove', () => { input.notes.splice(i, 1); draw(); }).disabled = !!input.draft || input.sending;
 			}
 			for (const [side, element] of buttons) {
 				element.disabled = !!input.draft || input.sending || !(side === 'candidate' ? files[input.file].after : files[input.file].before);
@@ -234,20 +274,39 @@ export class ReviewEditor extends EditorPane {
 			comment = undefined;
 			const anchor = input.draft;
 			if (anchor) {
-				const text = append(editor, $('textarea', { 'aria-label': 'Review comment', maxlength: 1500, placeholder: label(anchor) + ' · What needs to change?' })) as HTMLTextAreaElement;
+				const text = append(editor, $('textarea', { 'aria-label': 'Review comment', placeholder: label(anchor) + ' · What needs to change?' })) as HTMLTextAreaElement;
 				comment = text;
 				text.value = input.text;
-				dynamic.add(addDisposableListener(text, 'input', () => { input.text = text.value; input.updateDirty(); }));
-				button(actions, 'Add comment', () => {
-					const note = { ...anchor, text: input.text.trim() };
-					try { reviewFeedback(review, files, [...input.notes, note]); }
+				const pending = () => {
+					const notes = input.notes.slice();
+					notes[input.editing ?? notes.length] = { ...anchor, text: input.text.trim() };
+					return notes;
+				};
+				const finish = () => {
+					input.draft = undefined; input.editing = undefined; input.text = ''; notice.textContent = ''; draw();
+				};
+				const save = button(actions, input.editing === undefined ? 'Add comment' : 'Save comment', () => {
+					const notes = pending();
+					try { reviewFeedback(review, files, notes, this.budget(input)); }
 					catch (error) { notice.textContent = error.message; return; }
-					input.notes.push(note);
-					input.draft = undefined; input.text = ''; notice.textContent = ''; draw();
+					input.notes.splice(0, input.notes.length, ...notes);
+					finish();
 				});
-				button(actions, 'Cancel', () => { input.draft = undefined; input.text = ''; notice.textContent = ''; draw(); });
+				button(actions, 'Cancel', finish);
+				const counter = append(actions, $('span', { 'aria-live': 'polite' }));
+				const count = () => {
+					const notes = pending();
+					const empty = !input.text.trim();
+					if (empty) { notes[input.editing ?? notes.length - 1] = { ...anchor, text: 'x' }; }
+					const remaining = this.budget(input) - formatReview(review, files, notes).length + Number(empty);
+					counter.textContent = remaining + ' characters left';
+					save.disabled = empty || remaining < 0;
+				};
+				dynamic.add(addDisposableListener(text, 'input', () => { input.text = text.value; input.updateDirty(); count(); }));
+				count();
 			} else {
-				append(actions, $('span', undefined, input.notes.length + (input.notes.length === 1 ? ' comment' : ' comments') + ' · Drafts stay in this tab'));
+				const remaining = this.budget(input) - (input.notes.length ? formatReview(review, files, input.notes).length : 0);
+				append(actions, $('span', undefined, input.notes.length + (input.notes.length === 1 ? ' comment' : ' comments') + ' · ' + remaining + ' characters left'));
 				const send = button(actions, 'Send feedback & resume', () => {
 					if (input.sending) { return; }
 					input.message = '';
@@ -258,7 +317,7 @@ export class ReviewEditor extends EditorPane {
 						if (this.input === input && !input.isDisposed()) { this.render(input); }
 					});
 				});
-				send.disabled = !input.notes.length || input.sending;
+				send.disabled = !input.notes.length || input.sending || remaining < 0;
 			}
 		};
 		this.controls.add(input.onDidDiscard(() => { notice.textContent = ''; draw(); }));
@@ -268,7 +327,7 @@ export class ReviewEditor extends EditorPane {
 
 	private async submit(input: ReviewInput): Promise<void> {
 		const r = input.review;
-		const text = reviewFeedback(r, input.files, input.notes);
+		const text = reviewFeedback(r, input.files, input.notes, this.budget(input));
 		const pid = this.project.snapshot.state.agents.find(a => a.name === r.owner)?.pid;
 		const check = () => {
 			const record = this.sessions.record;
@@ -278,6 +337,7 @@ export class ReviewEditor extends EditorPane {
 				!currentReview(r, record?.plan, this.goals.goal, this.goals.workOf(r.owner))) {
 				throw new Error('The assignment or review changed. Reopen the current round in Plan.');
 			}
+			if (text.length > this.budget(input)) { throw new Error('The available brief size changed. Review the comments again.'); }
 			const snapshot = this.project.snapshot;
 			if (snapshot.session !== r.session || !snapshot.state.connected || this.project.meeting?.has(r.owner) || snapshot.warnings?.has(r.owner) ||
 				!pid || !snapshot.state.agents.some(a => a.name === r.owner && a.pid === pid && a.state === 'idle') || snapshot.state.requests.some(q => q.from === r.owner || q.to === r.owner)) {

@@ -6,7 +6,8 @@
 import { Composer } from './composer.js';
 import { candidateDiff } from './candidateDiff.js';
 import { candidateDesign } from './candidateDesign.js';
-import { agentWorktree, listenerWorktrees } from './agentWorktree.js';
+import { URI } from '../../../base/common/uri.js';
+import { agentWorktree, inspectWorktree, listenerWorktrees } from './agentWorktree.js';
 import { measureReview } from './telemetryMetrics.js';
 import { InferencePool } from './inference.js';
 import type { IModelSettings } from '../common/inference.js';
@@ -25,6 +26,7 @@ import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
 import { IElasticMessageService, IEmAgent, IEmDraft, IProcessReport, IEmMessage, IEmPage, IEmRequest, IEmState, SESSION_ID } from '../common/elasticMessage.js';
 import { TelemetryCollector } from './telemetryCollector.js';
+import { listProcesses, parse as parseProcesses } from './agentCommands.js';
 import { ListenerDirectories, ProcessInventory, scanProcesses } from './processInventory.js';
 
 const POLL = 1000;
@@ -442,6 +444,16 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 	private readonly directories = new ListenerDirectories();
 	private scanning?: ReturnType<typeof scanProcesses>;
 
+	async stopLeftover(session: string, pid: number, stopId: string): Promise<void> {
+		const watch = this.watch(session);
+		const row = (await this.getCommands(session)).rows.find(p => p.pid === pid);
+		if (!row?.leftover || row.source !== 'history' || row.confidence !== 'previously observed' || !stopId || row.stopId !== stopId ||
+			pid <= 1 || pid === process.pid || pid === process.ppid) { throw new Error('This process is no longer a verified leftover.'); }
+		const current = parseProcesses(await listProcesses()).get(pid);
+		if (!watch.inventory.canStop(pid, stopId, current)) { throw new Error('The process changed. Check Monitor again.'); }
+		process.kill(pid, 'SIGTERM');
+	}
+
 	async getCommands(session: string, folders: string[] = []): Promise<IProcessReport> {
 		const watch = this.watch(session);
 		const inventory = watch.inventory;
@@ -460,6 +472,18 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 
 	getCandidateDesign(folder: string, commit: string) {
 		return candidateDesign(folder, commit);
+	}
+
+	inspectWorktree(folder: string, session: string, name: string, removeHead?: string) {
+		return inspectWorktree(folder, session, name, removeHead, async () => {
+			const record = JSON.parse(await promises.readFile(join(this.home, session, 'sona.json'), 'utf8'));
+			if (!record.removed?.includes(name) || !record.agents?.some((a: { name: string; isolated?: boolean; folder: string }) =>
+				a.name === name && a.isolated === true && a.folder === URI.file(folder).toString())) { return false; }
+			const state = await this.getState(session);
+			if (state.connected) { return state.agents.some(a => a.name === name && a.state === 'gone'); }
+			// A stopped broker has removed its socket. A connection error alone is insufficient.
+			return promises.lstat(join(this.home, session, 'broker.sock')).then(() => false, error => error.code === 'ENOENT');
+		});
 	}
 
 	agentWorktree(folder: string, session: string, name: string, create: boolean) {

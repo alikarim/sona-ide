@@ -34,12 +34,13 @@ import { EditorExtensions } from '../../../common/editor.js';
 import { Extensions, IViewContainersRegistry, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
 import { IActivityService, NumberBadge } from '../../../services/activity/common/activity.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { AgentActivity, IAgentActivity } from './agentActivity.js';
 import { AgentGoals, IAgentGoals } from './agentGoals.js';
 import { AgentRoles, IAgentRoles } from './agentRoles.js';
 import { AgentSessions, IAgentSessions } from './agentSessions.js';
-import { AskBeforeAgentsStop, ContinueAgents, OneTerminalWhenNarrow, StartAgentAction } from './agentTerminals.js';
+import { AskBeforeAgentsStop, ContinueAgents, OneTerminalWhenNarrow, StartAgentAction, WorktreesAction } from './agentTerminals.js';
 import { SendMessageAction } from './sendMessage.js';
 import { AgentsContainer } from './agentsContainer.js';
 import { ConversationView, DecisionsView } from './conversationViews.js';
@@ -87,6 +88,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 }]);
 
 registerAction2(StartAgentAction);
+registerAction2(WorktreesAction);
 registerAction2(SendMessageAction);
 registerAction2(NewSessionAction);
 registerAction2(ContinueSessionAction);
@@ -193,35 +195,38 @@ class NavigationAction extends CompositeBarAction {
 
 CompositeBar.shortcuts = services => {
 	const workspace = services.invokeFunction(a => a.get(IWorkspaceContextService));
+	const commands = services.invokeFunction(a => a.get(ICommandService));
+	const input = services.invokeFunction(a => a.get(IQuickInputService));
+	const open = (id: string) => commands.executeCommand('elasticMessage.' + id);
+	const group = (id: string, title: string, icon: ThemeIcon, pages: [string, string][]) =>
+		new NavigationAction('elasticMessage.' + id, title, icon, id === 'plan' ? 'tasks' : undefined,
+			n => localize('nav.tasks.count', "Unfinished delegations: {0}", n), async () => {
+				const item = await input.pick(pages.map(([command, label]) => ({ command, label })), { title, placeHolder: localize('choosePage', "Choose a page") });
+				if (item) { await open(item.command); }
+			});
+	const roles = localize('nav.roles', "Roles");
+	const models = localize('nav.inference', "Models");
 	return {
 		onDidChange: workspace.onDidChangeWorkspaceFolders,
-		visible: id => id === 'elasticMessage.roles' || id === 'elasticMessage.inference' || workspace.getWorkspace().folders.length > 0,
-		first: new NavigationAction('elasticMessage.projectContext', localize('nav.projectContext', "Project Context"), Codicon.library, undefined,
-			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.projectContext'))),
+		visible: id => (id === 'elasticMessage.roles' || id === 'elasticMessage.inference') === (workspace.getWorkspace().folders.length === 0),
+		first: new NavigationAction('elasticMessage.roles', roles, Codicon.organization, undefined, () => '', () => open('roles')),
 		after: CONTAINER,
 		actions: [
-			new NavigationAction('elasticMessage.roles', localize('nav.roles', "Roles"), Codicon.organization, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.roles'))),
-			new NavigationAction('elasticMessage.specs', localize('nav.specs', "Specs"), Codicon.book, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.specs'))),
-			new NavigationAction('elasticMessage.models', localize('nav.models', "Data Models"), Codicon.database, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.models'))),
-			new NavigationAction('elasticMessage.preview', localize('nav.preview', "Preview"), Codicon.preview, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.preview'))),
-			new NavigationAction('elasticMessage.plan', localize('nav.plan', "Plan"), Codicon.typeHierarchy, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.plan'))),
-			new NavigationAction('elasticMessage.tasks', localize('nav.tasks', "Tasks"), Codicon.checklist, 'tasks',
-				n => localize('nav.tasks.count', "Unfinished tasks: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.tasks'))),
-			new NavigationAction('elasticMessage.meetings', localize('nav.meetings', "Meetings"), Codicon.commentDiscussion, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.meetings'))),
-			new NavigationAction('elasticMessage.events', localize('nav.events', "Events"), Codicon.calendar, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.events'))),
+			new NavigationAction('elasticMessage.inference', models, Codicon.chip, undefined, () => '', () => open('inference')),
+			group('projectContext', localize('nav.project', "Project"), Codicon.library, [
+				['projectContext', localize('nav.context', "Project Context")], ['roles', roles], ['inference', models]
+			]),
+			group('specs', localize('nav.design', "Design"), Codicon.book, [
+				['specs', localize('nav.specs', "Specs")], ['models', localize('nav.models', "Data Models")], ['preview', localize('nav.preview', "Preview")]
+			]),
+			group('plan', localize('nav.plan', "Plan"), Codicon.typeHierarchy, [
+				['plan', localize('nav.planning', "Plan and merge requests")], ['tasks', localize('nav.tasks', "Agent delegations")]
+			]),
+			group('events', localize('nav.automation', "Automation"), Codicon.calendar, [
+				['events', localize('nav.events', "Events and Orchestrator")], ['meetings', localize('nav.meetings', "Meetings")]
+			]),
 			new NavigationAction('elasticMessage.monitor', localize('nav.monitor', "Monitor"), Codicon.pulse, 'monitor',
-				n => localize('nav.monitor.count', "Worth a look: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.monitor'))),
-			new NavigationAction('elasticMessage.inference', localize('nav.inference', "Models"), Codicon.chip, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.inference'))),
-			new NavigationAction(DecisionsView.ID, localize('nav.decisions', "Needs You"), Codicon.bell, 'decisions',
-				n => localize('nav.decisions.count', "Pending decisions: {0}", n), () => services.invokeFunction(a => a.get(IViewsService).openView(DecisionsView.ID, true))),
+				n => localize('nav.monitor.count', "Worth a look: {0}", n), () => open('monitor')),
 		],
 	};
 };

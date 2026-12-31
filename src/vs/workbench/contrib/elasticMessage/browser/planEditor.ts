@@ -5,6 +5,11 @@
 
 import './media/elasticMessage.css';
 import { $, addDisposableListener, append, clearNode, Dimension } from '../../../../base/browser/dom.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { dirname, join } from '../../../../base/common/path.js';
+import { URI } from '../../../../base/common/uri.js';
+import { ITerminalService } from '../../terminal/browser/terminal.js';
+import { engineProgram } from './agentNames.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -64,7 +69,7 @@ export class PlanEditor extends EditorPane {
 		group: IEditorGroup,
 		@ITelemetryService telemetry: ITelemetryService,
 		@IThemeService theme: IThemeService,
-		@IStorageService storage: IStorageService,
+		@IStorageService private readonly reviewStorage: IStorageService,
 		@IEditorService private readonly editors: IEditorService,
 		@IDialogService private readonly dialogs: IDialogService,
 		@IAgentSessions private readonly sessions: IAgentSessions,
@@ -72,9 +77,10 @@ export class PlanEditor extends EditorPane {
 		@IElasticMessageService private readonly service: IElasticMessageService,
 		@IWorkspaceContextService private readonly workspace: IWorkspaceContextService,
 		@IWorkspaceTrustManagementService private readonly trust: IWorkspaceTrustManagementService,
+		@ITerminalService private readonly terminals: ITerminalService,
 		@IProjectState private readonly projectState: IProjectState,
 	) {
-		super(PlanEditor.ID, group, telemetry, theme, storage);
+		super(PlanEditor.ID, group, telemetry, theme, reviewStorage);
 		this._register(sessions.onDidChangePlan(() => this.refresh()));
 		this._register(projectState.model.onDidChange(() => this.refresh()));
 		this._register(goals.onDidChange(() => this.refresh()));
@@ -395,6 +401,70 @@ export class PlanEditor extends EditorPane {
 			!!t.mr?.reviewers.every(name => this.reviewers(t.owner).includes(name)) && this.ballots(t).approved;
 	}
 
+	private readonly checks = new Map<string, CancellationTokenSource>();
+
+	private mergeCheck(card: HTMLElement, t: IPlanTask): void {
+		const { source, target } = t.mr!;
+		const session = this.sessions.id;
+		const id = JSON.stringify([session, t.id, source, target]);
+		const active = this.checks.get(id);
+		if (active) {
+			this.button(card, active.token.isCancellationRequested ? 'Cancelling check…' : 'Cancel merge check', () => active.cancel()).disabled = active.token.isCancellationRequested;
+			return;
+		}
+		this.button(card, 'Run merge check', () => {
+			const folder = this.project(t);
+			const current = () => {
+				if (!this.trust.isWorkspaceTrusted() || session !== this.sessions.id || !this.plan.tasks.includes(t) || this.project(t) !== folder ||
+					!this.workspace.getWorkspace().folders.some(f => f.uri.scheme === 'file' && f.uri.fsPath === folder)) {
+					throw new Error('Reopen the current merge request in a trusted project.');
+				}
+			};
+			current();
+			this.editing = true;
+			this.reset();
+			append(this.content, $('h3', undefined, 'Check ' + source + ' → ' + target));
+			append(this.content, $('p', undefined, 'Runs your command in a temporary checkout with your permissions. Starting retires the previous build. Logs open in a terminal. Use Ctrl+C there or cancel from Plan.'));
+			const command = append(this.content, $<HTMLInputElement>('input', { 'aria-label': 'Test command', placeholder: 'Test command, e.g. npm test' }));
+			const protectedPaths = append(this.content, $<HTMLTextAreaElement>('textarea', { rows: 3, 'aria-label': 'Protected paths', placeholder: 'Optional protected paths, one per line' }));
+			this.button(this.content, 'Start check', async () => {
+				const test = command.value.trim();
+				const paths = protectedPaths.value.split('\n').map(s => s.trim()).filter(Boolean);
+				if (!test || paths.some(s => s.startsWith('/') || s.startsWith('--') || s.split('/').includes('..'))) { throw new Error('Enter a test command and use project-relative protected paths.'); }
+				const args = [source, target, ...paths.flatMap(path => ['--protect', path]), '/bin/sh', '-c', test];
+				if ([folder, ...args].some(value => value.includes('$' + '{') || /[\x00-\x1f\x7f]/.test(value))) { throw new Error('Control characters and terminal variable substitutions are unsupported.'); }
+				current();
+				const answer = await this.dialogs.confirm({ type: 'warning', message: 'Run code from this candidate?', detail: [folder, source + ' → ' + target, test, ...paths.map(s => 'Protect ' + s)].join('\n'), primaryButton: 'Run check' });
+				if (!answer.confirmed) { return; }
+				current();
+				const terminal = await this.terminals.createTerminal({ config: {
+					name: 'Merge check T' + t.id, executable: join(dirname(engineProgram()), 'merge-check'), args,
+					cwd: URI.file(folder), isTransient: true, waitOnExit: true,
+				} });
+				const cancel = new CancellationTokenSource();
+				this.checks.set(id, cancel);
+				cancel.token.onCancellationRequested(() => { void terminal.sendText('\x03', false); });
+				let done = false;
+				const finish = (success: boolean) => {
+					if (done) { return; }
+					done = true;
+					this.checks.delete(id);
+					const cancelled = cancel.token.isCancellationRequested;
+					cancel.dispose();
+					if (session !== this.sessions.id || this._store.isDisposed) { return; }
+					this.notice.textContent = cancelled ? 'Check cancelled. Inspect the terminal for cleanup.' : success ? 'Check passed. Open the review or check the new build.' : 'Check failed. See the terminal for details.';
+					this.refresh();
+				};
+				terminal.store.add(terminal.onExit(code => finish(code === 0)));
+				terminal.store.add(terminal.onDisposed(() => finish(false)));
+				if (terminal.exitCode !== undefined) { finish(terminal.exitCode === 0); }
+				this.editing = false;
+				await this.terminals.focusInstance(terminal);
+			}, true);
+			this.button(this.content, 'Cancel', () => { this.editing = false; });
+		});
+	}
+
 	private review(card: HTMLElement, t: IPlanTask, assigned: boolean): void {
 		const mr = t.mr!;
 		append(card, $('p', undefined, mr.source + ' → ' + mr.target + ' · ' + mr.reviewers.join(', ')));
@@ -412,7 +482,7 @@ export class PlanEditor extends EditorPane {
 					detail: localize('discardReviewDetail', "Closing the selected reviews will discard unsent comments and unfinished text."),
 					primaryButton: localize('discardReviewButton', "Discard comments")
 				})).confirmed;
-				await this.editors.openEditor(new ReviewInput(review, files, confirmDiscard), { pinned: true, revealIfOpened: true });
+				await this.editors.openEditor(new ReviewInput(review, files, confirmDiscard, this.reviewStorage), { pinned: true, revealIfOpened: true });
 			});
 			this.button(card, 'Preview candidate', async () => {
 				const session = this.sessions.id;
@@ -427,7 +497,7 @@ export class PlanEditor extends EditorPane {
 			return;
 		}
 		if (!assigned || !matchesTask(t, this.goals.workOf(t.owner), this.plan)) { return; }
-		append(card, $('p.detail', undefined, 'Run sona/check-merge.mjs manually with the source, target and trusted check command. Then open a review.'));
+		this.mergeCheck(card, t);
 		this.button(card, mr.round ? 'Check build' : 'Open review', async () => {
 			const plan = this.plan;
 			const session = this.sessions.id;

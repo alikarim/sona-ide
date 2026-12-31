@@ -21,6 +21,7 @@ import { IElasticMessageService, IEmAgent, IProcessSample } from '../../../../pl
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -337,6 +338,47 @@ export class ContinueAgents extends Disposable implements IWorkbenchContribution
 		} catch (error) {
 			this.logService.error('[elasticMessage]', error);
 		}
+	}
+}
+
+export class WorktreesAction extends Action2 {
+	constructor() {
+		super({
+			id: 'elasticMessage.worktrees', title: localize2('worktrees', "Manage Worktrees…"),
+			category: localize2('agents', "Agents"), icon: Codicon.repoForked, f1: true,
+			menu: { id: MenuId.ViewContainerTitle, group: 'navigation', when: ContextKeyExpr.equals('viewContainer', AGENTS_CONTAINER) },
+		});
+	}
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const sessions = accessor.get(IAgentSessions);
+		const trust = accessor.get(IWorkspaceTrustManagementService);
+		const engine = accessor.get(IElasticMessageService);
+		const picker = accessor.get(IQuickInputService);
+		const dialogs = accessor.get(IDialogService);
+		const session = sessions.id;
+		const agents = sessions.record?.agents.filter(a => a.isolated) ?? [];
+		if (!trust.isWorkspaceTrusted()) { throw new Error('Worktree management requires a trusted workspace.'); }
+		if (!agents.length) { await dialogs.info('No isolated agents in this session.'); return; }
+		const items = await Promise.all(agents.map(async agent => {
+			const label = displayName(agent.name);
+			const folder = URI.parse(agent.folder).fsPath;
+			try {
+				const tree = await engine.inspectWorktree(folder, session, agent.name);
+				const reason = !sessions.record?.removed.includes(agent.name) ? 'Remove the agent first.' : tree.reason;
+				return { label, description: reason || 'Clean and merged · remove checkout…', detail: tree.path, action: reason ? undefined : { tree, folder, name: agent.name } };
+			} catch (error) {
+				return { label, description: 'Unavailable', detail: error.message, action: undefined };
+			}
+		}));
+		const choice = await picker.pick(items, { title: 'Session worktrees', placeHolder: 'Select a clean, merged checkout to remove it' });
+		if (!choice?.action) { return; }
+		const { tree, folder, name } = choice.action;
+		const branch = 'sona/' + session + '/' + name;
+		if (!(await dialogs.confirm({ type: 'warning', message: 'Remove the worktree for ' + name + '?',
+			detail: tree.path + '\nThe branch ' + branch + ' stays. Restore it at this path before resuming this agent.', primaryButton: 'Remove worktree' })).confirmed) { return; }
+		if (!trust.isWorkspaceTrusted() || sessions.id !== session || !sessions.record?.removed.includes(name)) { throw new Error('Session or agent changed.'); }
+		await engine.inspectWorktree(folder, session, name, tree.head);
+		await dialogs.info('Removed checkout. Kept branch ' + branch + '.');
 	}
 }
 

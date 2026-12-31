@@ -79,3 +79,30 @@ export async function listenerWorktrees(session: string, folders: readonly strin
 	}
 	return trees;
 }
+
+/** Removal keeps the branch. Git also gets a final opportunity to refuse dirty or locked trees. */
+export async function inspectWorktree(folder: string, session: string, name: string, removeHead?: string, canRemove?: () => Promise<boolean>) {
+	if (!SESSION_ID.test(session) || !agentName.test(name)) { throw new Error('Invalid worktree identity.'); }
+	const root = await realpath(folder);
+	const key = JSON.stringify([root, session, name]);
+	if (active.has(key)) { throw new Error('Worktree operation already running.'); }
+	active.add(key);
+	try {
+		const path = await checkout(root, session, name, false);
+		checkFilters(await localGit(path, 'config', '--null', '--name-only', '--list'));
+		const head = (await localGit(path, 'rev-parse', 'HEAD')).trim();
+		const dirty = await localGit(path, 'status', '--porcelain=v1', '--untracked-files=all', '--ignored', '--ignore-submodules=none');
+		const ahead = (await localGit(root, 'rev-list', '--count', 'HEAD..' + head)).trim();
+		const reason = dirty ? 'Local, untracked or ignored files remain.' : ahead !== '0' ? 'Commits are missing from the project HEAD.' : '';
+		if (removeHead !== undefined) {
+			if (reason || removeHead !== head || !await canRemove?.()) { throw new Error(reason || 'Worktree or agent changed. Check again.'); }
+			if (await checkout(root, session, name, false) !== path || (await localGit(path, 'rev-parse', 'HEAD')).trim() !== head) {
+				throw new Error('Checkout changed during removal.');
+			}
+			await localGit(root, 'worktree', 'remove', '--', path);
+		}
+		return { path, head, reason };
+	} finally {
+		active.delete(key);
+	}
+}

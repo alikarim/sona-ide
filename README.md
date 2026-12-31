@@ -28,21 +28,21 @@ One coding agent is easy to follow. With four, you become the messenger: you cop
 
 ## What it does
 
-Open a project or continue a session to see all 13 Sona buttons in the Activity Bar. Open **Events** to schedule work, **Meetings** to bring agents together and **Monitor** to check progress. You can reach **Orchestrator** from **Events** or **Project Context**.
+Open a project to see six Sona destinations in the Activity Bar. **Agents** includes **Needs You**. **Project** groups Project Context, Roles and Models. **Design** opens Specs, Data Models or Preview. **Plan** separates your plan and merge requests from agent delegations. **Automation** groups Events, Orchestrator and Meetings. **Monitor** shows activity, processes, usage and the timeline. Without a project, Roles and Models remain available.
 
 ### Local models and servers
 
-Open **Models** in the Activity Bar or run **Agents: Manage Models**. Sona scans `~/.sona/models` and one optional absolute folder. Put a standalone GGUF there for `llama-server`, or a directory with MLX weights, config and tokenizer for `mlx_lm.server`. Install Node 24 and the matching runtime on Sona's PATH. The app also checks Homebrew and `~/.local/bin` for runtimes.
+Open **Project → Models** or run **Agents: Manage Models**. Sona scans `~/.sona/models` and one optional absolute folder. Put a standalone GGUF there for `llama-server`, or a directory with MLX weights, config and tokenizer for `mlx_lm.server`. Install Node 24 and the matching runtime on Sona's PATH. The app also checks Homebrew and `~/.local/bin` for runtimes.
 
 ![A local Qwen model answers a question about refund tests in the Sona chat editor.](sona/pictures/chat.png)
 
 *This reply came from Qwen2.5-Coder 0.5B running locally with llama.cpp.*
 
-To install models from Hugging Face, link the CLI from the repository root with Node 24 on your PATH. Skip the link if you already have a command called `sona`.
+To install models from Hugging Face, link the packaged launcher. Adapt the path to your copy of Sona.app and include `~/.local/bin` in PATH. Check any existing `sona` command first. The same launcher opens projects with `sona .` and handles `sona list` and `sona pull`. Use `sona ./list` or `sona ./pull` to open folders with those names.
 
 ```sh
 mkdir -p ~/.local/bin
-ln -s "$PWD/sona/cli.mjs" ~/.local/bin/sona
+ln -s /Applications/Sona.app/Contents/Resources/app/bin/sona ~/.local/bin/sona
 sona pull Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q4_K_M --dry-run
 sona pull Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q4_K_M
 sona list
@@ -94,7 +94,7 @@ Opening a Sona page gives it the full editor area. Select an agent to return to 
 
 **Assign** puts one objective in the owner's brief for its next turn. **Assign & start** also asks the idle agent to begin. **Send feedback & resume** sends the owner the specific failed check or new evidence. You choose when to assign it and when to mark it complete. The plan stays with the session.
 
-Use **Plan sprint** to set a sprint goal and shared Definition of Done. **Sprint** includes dependencies. For code changes, choose local branches and one or more agents with the **Merge Request Reviewer** role. **Plan → Merge Requests** tracks their votes on a tested commit. Choose **Review changes** to inspect the tested diff, comment on lines and send one confirmed batch to the assigned owner. Everyone selected must agree. You run the checks, merge locally and verify completion. See the [local review walkthrough](sona/README.md#local-merge-requests).
+Use **Plan sprint** to set a sprint goal and shared Definition of Done. **Sprint** includes dependencies. For code changes, choose local branches and one or more agents with the **Merge Request Reviewer** role. **Plan → Merge Requests** tracks their votes on a tested commit. Use **Run merge check** in a trusted project. Choose **Review changes** to inspect the tested diff, comment on lines and send one confirmed batch to the assigned owner. Everyone selected must agree. You run the checks, merge locally and verify completion. See the [local review walkthrough](sona/README.md#local-merge-requests).
 
 ### Tasks: who is responsible for what
 
@@ -139,7 +139,7 @@ Who works, who rests, and who has been waiting for you, now and over the last ho
 
 **Commands Running Now** shows builds and tests observed for at least five seconds. **Processes** shows terminal input and output times, exit status, process ancestry, CPU, memory and listening TCP ports. A detached listener in a verified agent worktree can appear as a folder match. This is an inference. Recent terminal input postpones idle reminders. Terminal output can be a spinner and does not count as progress. Input detection filters Sona’s programmatic terminal sends, but other terminal events can look like typing.
 
-Sona samples process metadata while terminal agents run and follows known survivors while the session stays open. A child seen under an agent can still be identified after detaching by its PID, start time and program. A **Leftover** is a surviving process, not a recommendation to stop it. Low CPU can be normal for a server. Sona does not stop processes from Monitor.
+Sona samples process metadata while terminal agents run and follows known survivors while the session stays open. A child seen under an agent can still be identified after detaching by its PID, start time and program. A **Leftover** is a surviving process, not a recommendation to stop it. Low CPU can be normal for a server. In **Monitor → Processes**, you can confirm **Stop process** for a leftover previously observed under an agent. Folder and process-group matches alone do not enable it.
 
 A process that detaches between samples may be missed. A shared process group suggests a possible owner. A listener whose working directory is inside the project is shown as unassigned if no stronger evidence exists. Neither inference changes reminders. The shared process checks same-user TCP listeners and their working directories locally with `lsof`. The shared process reuses a listener’s directory lookup for up to 30 seconds while its process identity stays the same. Monitor receives port numbers without addresses or directory paths. Process and terminal observations stay in memory. Sona does not collect terminal text or command arguments for this view.
 
@@ -159,9 +159,9 @@ To check compatibility on macOS after `pnpm run transpile-client`, run `node --t
 
 ### Goals and roles: what each agent is there for
 
-You can set a goal for the session, and for each agent a role, one objective, and how to tell that it is reached. The agent is told its own part at the start, and a change when it works next. Antigravity can lose a change when it shortens its conversation. Use **Roles** in the Activity Bar to customize the 15 standard roles or create your own. **Edit Roles** beside the role picker opens the selected template.
+You can set a goal for the session, and for each agent a role, one objective, and how to tell that it is reached. The agent is told its own part at the start, and a change when it works next. Antigravity can lose a change when it shortens its conversation. Use **Project → Roles** to customize the 15 standard roles or create your own. **Edit Roles** beside the role picker opens the selected template.
 
-Open **Project Context** at the top of the Activity Bar. Pick a project folder, fill in **Tech Stack** or **Policies**, then choose **Save Context**. Choose **New Block…**, enter a name such as Best Practices, then accept or edit the suggested placeholder `best_practices`. The **⋯** menu lets you rename the block without changing `{{best_practices}}`. Insert `{{stack}}` or `{{policies}}` into a role and select **Preview** to check the result for the selected folder. An agent keeps its own copy when you assign the role.
+Open **Project → Project Context**. Pick a project folder, fill in **Tech Stack** or **Policies**, then choose **Save Context**. Choose **New Block…**, enter a name such as Best Practices, then accept or edit the suggested placeholder `best_practices`. The **⋯** menu lets you rename the block without changing `{{best_practices}}`. Insert `{{stack}}` or `{{policies}}` into a role and select **Preview** to check the result for the selected folder. An agent keeps its own copy when you assign the role.
 
 Open **Project Context → Monitoring** to adjust the sampling intervals and idle warnings, see command visibility and review recent reminders. Sona monitors active sessions even when you close Monitor. It makes no model calls to assess activity.
 
@@ -171,7 +171,7 @@ By default, Sona flags an open objective after 90 seconds of unexplained rest. A
 
 ### Needs You: your decisions in one place
 
-Requests that were interrupted, could not be delivered or were not answered in time, with what is known: who asked, why it stopped, and what the agent found, if it has looked. You copy the command that gives the request back or closes it, and run it in a terminal of your own.
+Requests that were interrupted, could not be delivered or were not answered in time, with what is known: who asked, why it stopped, and what the agent found, if it has looked. Choose **Open in Operator Terminal** for Retry or Close. Check the command and press Enter to confirm, or type a word and press Enter to cancel. You can also copy the command to a terminal of your own.
 
 The Agents list and Monitor also mark an agent that waits for a permission in its terminal. Antigravity does not report this, so there it can be missed.
 

@@ -68,6 +68,7 @@ app=$made/Sona.app
 cp "$em/target/release/em" "$app/Contents/Resources/app/bin/em"
 npm ci --prefix sona/chat --ignore-scripts --no-audit --no-fund
 node sona/chat/build.mjs "$app/Contents/Resources/app/bin"
+node sona/build-tools.mjs "$app/Contents/Resources/app/bin"
 cp sona/model-agent.mjs "$app/Contents/Resources/app/bin/model-agent.mjs"
 python3 "$em/scripts/notices.py" > "$app/Contents/Resources/app/ThirdPartyNotices-ElasticMessage.txt"
 cp "$em/LICENSE" "$app/Contents/Resources/app/LICENSE-ElasticMessage.txt"; cp "$em/NOTICE" "$app/Contents/Resources/app/NOTICE-ElasticMessage.txt"
