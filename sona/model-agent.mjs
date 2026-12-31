@@ -68,7 +68,12 @@ let config = readConfig(process.argv[3]);
 const clean = s => stripVTControlCharacters(String(s)).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
 const print = s => console.log(clean(s));
 function invoke([program, ...args], input) {
-	return execFileSync(program, args, { input: JSON.stringify(input ?? {}), timeout: 10000, maxBuffer: 4194304, encoding: 'utf8', stdio: 'pipe' }).trim();
+	// State hooks can exit without reading stdin. Writing even an empty object
+	// to that pipe can raise EPIPE after a successful state change.
+	return execFileSync(program, args, {
+		input: JSON.stringify(input), stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+		timeout: 10000, maxBuffer: 4194304, encoding: 'utf8'
+	}).trim();
 }
 const event = (kind, input) => invoke([...hook, kind], input);
 function rpc(method, params = {}) {

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -33,6 +33,23 @@ test('direct questions resolve live providers without guessing a recipient', () 
 
 const em = resolve(process.env.EM ?? join(import.meta.dirname, '../bin/em'));
 const pty = 'import pty,sys,os;sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))';
+
+test('state hooks receive no input while tool requests carry JSON', async t => {
+	const root = await mkdtemp('/tmp/model-state-');
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const config = join(root, 'config');
+	await writeFile(config, JSON.stringify({ id: 'a'.repeat(24), baseUrl: 'http://127.0.0.1:1/v1' }));
+	// Read even the bytes that a real state hook would leave unread before it exits.
+	const hook = ['/bin/sh', '-c', 'case "$1" in idle|working) echo "$1:$(cat)" >> states;; esac', 'hook'];
+	const tools = ['/bin/sh', '-c', `cat >> requests; echo '{"result":{"tools":[],"content":[]}}'`];
+	const launch = { hook, tools, history: join(root, 'history') };
+	const input = [{ type: 'ask', to: 'beta', text: 'Ready?' }, { type: 'exit' }].map(m => JSON.stringify(m) + '\n').join('');
+	execFileSync(process.execPath, [join(import.meta.dirname, 'model-agent.mjs'), '--config', config], {
+		cwd: root, timeout: 10000, input, env: { SONA_CHAT: '1', EM_MODEL_LAUNCH: JSON.stringify(launch) }
+	});
+	assert.equal(await readFile(join(root, 'states'), 'utf8'), 'idle:\nworking:\nidle:\n');
+	assert.match(await readFile(join(root, 'requests'), 'utf8'), /"method":"tools\/call"/);
+});
 
 for (const chat of [false, true]) {
 	test((chat ? 'Chat' : 'Terminal') + ' agents exchange an EM question and resume without Pi', t => exercise(t, chat));
