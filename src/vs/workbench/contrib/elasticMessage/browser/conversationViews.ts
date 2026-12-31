@@ -210,6 +210,7 @@ export class DecisionsView extends PanelView {
 	private readonly store = this._register(new DisposableStore());
 	private shownRequests = '';
 	private readonly cards = new Map<string, HTMLElement>();
+	private readonly rawRequests = new Set<string>();
 
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
@@ -222,7 +223,9 @@ export class DecisionsView extends PanelView {
 	}
 
 	private update(): void {
-		const now = JSON.stringify(this.model.needsYou);
+		const requests = this.model.needsYou;
+		const session = this.sessions.id;
+		const now = JSON.stringify([session, requests]);
 		if (now === this.shownRequests) {
 			return;
 		}
@@ -230,15 +233,21 @@ export class DecisionsView extends PanelView {
 		this.store.clear();
 		this.cards.clear();
 		clearNode(this.root);
-		if (!this.model.needsYou.length) {
+		if (!requests.length) {
 			append(this.root, $('p.detail', undefined, localize('needsYou.empty', "Nothing needs you.")));
 		}
-		for (const request of this.model.needsYou) {
-			this.cards.set(request.id, this.card(request));
+		const active = new Set<string>();
+		for (const request of requests) {
+			const key = session + '/' + request.id;
+			active.add(key);
+			this.cards.set(request.id, this.card(request, key));
+		}
+		for (const key of this.rawRequests) {
+			if (!active.has(key)) { this.rawRequests.delete(key); }
 		}
 	}
 
-	private card(request: IEmRequest): HTMLElement {
+	private card(request: IEmRequest, key: string): HTMLElement {
 		const kind = kindLabel(request.kind);
 		const title = stopTitle(request);
 		const card = append(this.root, $('section.decision', { 'aria-label': `${title}: ${firstLine(request.parts)}` }));
@@ -262,8 +271,13 @@ export class DecisionsView extends PanelView {
 				if (note) { body?.replaceChildren(peerText([{ type: 'text', text: note }], raw)); }
 			}
 		};
-		render(false);
-		sourceButton(head, this.store, false, render);
+		const raw = this.rawRequests.has(key);
+		render(raw);
+		sourceButton(head, this.store, raw, showRaw => {
+			if (showRaw) { this.rawRequests.add(key); }
+			else { this.rawRequests.delete(key); }
+			render(showRaw);
+		});
 
 		// The engine that comes with Sona, which need not be in the person's PATH, and the store of this session
 		const engine = `${shellWord(engineProgram())} --home ${shellWord(this.sessions.home.fsPath)}`;

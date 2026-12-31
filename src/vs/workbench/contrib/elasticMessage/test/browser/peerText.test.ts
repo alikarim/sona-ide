@@ -36,6 +36,30 @@ suite('Peer message formatting', () => {
 		}
 	});
 
+	test('status lines and reference destinations stay visible inside a formatted report', () => {
+		const text = [
+			'## Checks', '', '[CI]: failing', '[CI]: blocked', '', '> [Tests]: skipped', '', '- [Lint]: pending',
+			'', 'See [report][CI]', '', '[report]: https://example.invalid/results', '',
+			'| Suite | Result |', '| --- | --- |', '| UI | ~~passed~~ |', '', '```', '[Build]: queued', '```'
+		].join('\n');
+		const parts = [{ type: 'text', text }];
+		const body = peerText(parts, false);
+		assert.ok(body.textContent.includes('[CI]: failing\n[CI]: blocked'));
+		assert.ok(body.textContent.includes('See [report][CI]'));
+		assert.ok(body.textContent.includes('[report]: https://example.invalid/results'));
+		const first = (tag: string) => body.getElementsByTagName(tag)[0]?.textContent;
+		assert.deepStrictEqual(['h2', 'blockquote', 'li', 'th', 'del', 'code', 'a'].map(first),
+			['Checks', '[Tests]: skipped', '[Lint]: pending', 'Suite', 'passed', '[Build]: queued', undefined]);
+		assert.strictEqual(peerText(parts, true).textContent, text);
+	});
+
+	test('a message consisting only of a definition-like status is readable', () => {
+		for (const text of ['[status]: blocked', '[CI]: failing\n[Tests]: skipped', '[go]: command:open', '[note]: "results"']) {
+			const body = peerText([{ type: 'text', text }], false);
+			assert.deepStrictEqual([body.textContent, body.childElementCount], [text, 0]);
+		}
+	});
+
 	test('structured parts stay literal even next to formatted text', () => {
 		const parts = [{ type: 'text', text: '**Files**' }, { type: 'file', path: '**name**.md' }, { type: 'url', url: 'file:///tmp/path' }];
 		const body = peerText(parts, false);

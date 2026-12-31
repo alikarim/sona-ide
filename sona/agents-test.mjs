@@ -37,7 +37,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms)), until = async (what, f,
 // Each session has a folder of its own; the last one that an agent started in, unless another is named.
 const sessions = () => readFileSync(join(H, 'homes'), 'utf8').trim().split('\n'), status = (session = sessions().at(-1)) => JSON.parse(execFileSync(EM, ['--home', session, 'status', '--all', '--json'], { encoding: 'utf8' })), agent = (n, session) => status(session).agents.find(a => a.name === n), starts = () => readFileSync(join(H, 'starts'), 'utf8').trim().split('\n');
 const act = (n, command) => appendFileSync(join(H, `${n}.do`), command + '\n'), hook = (n, e) => act(n, `echo '{}' | ${EM} --home "$S" hook claude ${e} > /dev/null`);
-const tool = (n, name, args) => act(n, `echo '${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })}' | ${EM} --home "$S" mcp > /dev/null`);
+const tool = (n, name, args) => act(n, `printf '%s\\n' '${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })}' | ${EM} --home "$S" mcp > /dev/null`);
 // As the Dock or Cmd+Q asks. A second SIGTERM would kill Electron without a question.
 const quit = () => execFileSync('osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${sona.pid}).terminate`]);
 let sona, launch, browser, page, checks = 0; const ok = (what, v) => { if (!v) { throw new Error(`wrong: ${what}`); } checks++; console.log(`ok  ${what}`); };
@@ -142,8 +142,11 @@ async function conversationsAndSizes() {
 	await page.click('.part.panel [aria-label^="Hide Panel"]'); await command('Focus on Conversations View'); await page.locator('.pane:has(.pane-header[aria-label^="Conversations"]) .monaco-list:focus').waitFor(); await sleep(300); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter'); await page.locator('.part.panel .elastic-message-page .message:visible').first().waitFor({ timeout: 8000 }); ok('the keyboard opens it too', true);
 	await row('Needs You', 'Review the parser.').click(); await page.locator('.part.panel .decision:visible').waitFor(); ok('a decision too', await page.locator('.part.editor .terminal-wrapper:visible').count() === 2); await picture('7-decision');
 	ok('retrying an interrupted task calls for a check before more work', (await page.locator('.part.panel .decision:visible').innerText()).includes('Ask Reviewer to check what changed and continue only if needed.'));
+	await toggle.click();
 	// Interrupted, the agent is asked to look; what it says belongs to the decision, and the command names it.
 	tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'unclear', text: 'Looked at the parser; nothing shows it. **Unclear**' }); await page.locator('.decision .found:has-text("Reviewer looked and cannot tell: Looked at the parser; nothing shows it.")').waitFor({ timeout: 15000 }); ok('what the agent found is shown', status().requests[0].findings_total === 1); await picture('7b-found');
+	ok('a new finding keeps Raw text selected for the interrupted task', await toggle.getAttribute('aria-pressed') === 'true' && (await panel.locator('.decision .text').innerText()).includes('**Check inputs**') && (await panel.locator('.decision .found').innerText()).includes('**Unclear**'));
+	await toggle.click();
 	ok('Needs You formats both message and finding', await panel.locator('.decision .text strong').count() === 1 && await panel.locator('.decision .found strong').count() === 1);
 	await toggle.click();
 	ok('raw decision retains peer text and operator controls', (await panel.locator('.found').innerText()).includes('**Unclear**') && !await panel.locator('.decision .text b').count());
@@ -1501,7 +1504,7 @@ async function directMessages() {
 	await button('Back to conversations').click();
 	await list.focus();
 	hook('architect', 'tool');
-	tool('architect', 'answer', { id: first.id, outcome: 'reply', text: 'test_empty_price <b>plain</b> **Checked** [link](command:open) ![image](https://example.invalid/test)' });
+	tool('architect', 'answer', { id: first.id, outcome: 'reply', text: 'test_empty_price <b>plain</b> **Checked** [link](command:open) ![image](https://example.invalid/test)\n\n[CI]: failing' });
 	await until('worker has answered', () => questions()[0]?.state === 'answered', 8);
 	await direct.locator('.dm-unread').waitFor({ timeout: 10000 });
 	ok('a visible but unfocused editor leaves the answer unread', await direct.locator('.dm-unread').innerText() === '1');
@@ -1510,6 +1513,7 @@ async function directMessages() {
 	ok('answer renders as plain text and settles the question', !await direct.locator('.dm-content b').count() && !await button('Cancel question').count());
 	const incoming = direct.locator('article[data-incoming] .dm-content');
 	ok('both Chat views format replies with no links or images', await incoming.locator('strong').count() === 1 && await expanded.locator('.dm-content strong').count() === 1 && !await page.locator('.dm-content :is(a,b,img,button)').count());
+	ok('both Chat views keep status lines beside formatted text', (await incoming.innerText()).includes('[CI]: failing') && (await expanded.locator('article[data-incoming] .dm-content').innerText()).includes('[CI]: failing'));
 	await button('Raw text').click();
 	ok('the sidebar can inspect exact source independently', (await incoming.innerText()).includes('**Checked** [link](command:open)') && !await incoming.locator('strong').count() && await expanded.locator('.dm-content strong').count() === 1);
 	await button('Raw text').click();

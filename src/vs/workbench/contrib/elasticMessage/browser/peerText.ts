@@ -1,9 +1,15 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
 import './media/peerText.css';
 import { $, append } from '../../../../base/browser/dom.js';
-import { lexer, Token, Tokens } from '../../../../base/common/marked/marked.js';
+import { lexer, Token, Tokenizer, Tokens } from '../../../../base/common/marked/marked.js';
 import { IEmPart } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { plainText } from './elasticMessageModel.js';
+
+// Reference definitions disappear into Marked's link lookup. Keep lines such
+// as "[CI]: failing" in the message, including inside lists and quotations.
+class PeerTokenizer extends Tokenizer {
+	override def(): undefined { return undefined; }
+}
 
 /** Peer input supplies text, never element names, markup, URLs or styles. Keep
  * links, images and HTML visible as source, including their destinations. */
@@ -75,7 +81,7 @@ export function peerText(parts: readonly IEmPart[], raw: boolean): HTMLElement {
 			for (const part of parts) {
 				if (part.type === 'text') {
 					const target = parts.length === 1 ? body : append(body, $('div'));
-					write(target, lexer(part.text ?? ''));
+					write(target, lexer(part.text ?? '', { gfm: true, tokenizer: new PeerTokenizer() }));
 				}
 				else { append(body, $('div', undefined, plainText([part]))); }
 			}
