@@ -237,16 +237,19 @@ async function openTerminal(project: IProjectState, agent: IKnownAgent, sessions
 	const { mainPart } = editorGroupsService;
 	const beside = others && mainPart.contentDimension.width / (mainPart.count + 1) >= LEAST_WIDTH;
 	const session = sessions.id;
-	const composer = await engine.prepareComposer(session, agent.name).catch(error => {
-		log.warn('[elasticMessage] Starting without Send Message', error);
-		return null;
-	});
+	const [supportsReach, composer] = await Promise.all([
+		engine.canRegisterReach(session).catch(() => false),
+		engine.prepareComposer(session, agent.name).catch(error => {
+			log.warn('[elasticMessage] Starting without Send Message', error);
+			return null;
+		}),
+	]);
 	if (session !== sessions.id) { throw new Error('Session changed while starting the agent.'); }
 	const launch = project.settings.telemetry && ['claude', 'codex', 'model', 'server'].includes(agent.host)
 		? await engine.prepareTelemetry(session, agent.name, agent.host, project.settings.retention).catch(() => undefined) : undefined;
 	const release = () => { if (launch) { engine.stopTelemetry(session, launch.launch).catch(() => {}); } };
 	if (session !== sessions.id || (launch && !project.settings.telemetry)) { release(); throw new Error('Monitoring or session changed during launch.'); }
-	const reach = project.snapshot.state.supportsReach ? { via: 'sona', target: session + '/' + agent.name } : undefined;
+	const reach = supportsReach ? { via: 'sona', target: session + '/' + agent.name } : undefined;
 	const args = startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout, inference, reach);
 	const telemetry = telemetryLaunch(agent.host, args, launch);
 	const terminal = await terminalService.createTerminal({

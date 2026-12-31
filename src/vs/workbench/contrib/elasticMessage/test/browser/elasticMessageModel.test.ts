@@ -76,6 +76,7 @@ suite('ElasticMessageModel', () => {
 			prepareTelemetry: async () => { throw new Error('Disabled'); },
 			stopTelemetry: async () => {},
 			getTelemetry: async () => ({ rows: [], listening: false }),
+			canRegisterReach: async () => false,
 			prepareComposer: async () => '',
 			sendDraft: async () => '',
 			reviewProject: async () => ({ text: '' }),
