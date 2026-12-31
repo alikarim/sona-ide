@@ -6,6 +6,8 @@
 import type { IPlan, IPlanTask } from './plan.js';
 
 export interface IRequirement {
+	/** Zero-based requirement ID. Older revisions use the original array position. */
+	readonly number?: number;
 	readonly rule: string;
 	readonly given: string;
 	readonly when: string;
@@ -19,7 +21,7 @@ export interface ISpec {
 	readonly requirements: readonly IRequirement[];
 }
 
-// Positions are stable IDs. Revising a document only appends to its approved history.
+// Document positions are stable IDs. Revising a document only appends to its approved history.
 export interface IDocument {
 	readonly history: readonly ISpec[];
 	readonly draft?: ISpec;
@@ -31,8 +33,8 @@ export const reqId = (index: number) => 'REQ-' + String(index + 1).padStart(3, '
 export function requirements(plan: IPlan) {
 	return (plan.specs ?? []).flatMap((doc, index) => doc.history.flatMap((spec, revision) =>
 		spec.requirements.map((item, number) => ({
-			key: `${specId(index)} v${revision + 1} ${reqId(number)}`,
-			index, number, item, spec, current: revision + 1 === doc.history.length
+			key: `${specId(index)} v${revision + 1} ${reqId(item.number ?? number)}`,
+			index, number: item.number ?? number, item, spec, current: revision + 1 === doc.history.length
 		}))));
 }
 
@@ -45,17 +47,26 @@ export function checkSpecs(plan: IPlan): void {
 	const text = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && !/[\r\n]/.test(v);
 	for (const doc of plan.specs ?? []) {
 		if (!Array.isArray(doc.history) || (!doc.history.length && !doc.draft)) { throw new Error('Missing specification.'); }
-		let count = 0;
+		const body = (v: unknown) => typeof v === 'string' && !!v.trim() && !v.includes('\0');
+		let high = -1;
+		let previous = new Set<number>();
 		for (const spec of [...doc.history, ...(doc.draft === undefined ? [] : [doc.draft])]) {
-			if (!text(spec.title) || !text(spec.objective) || !Array.isArray(spec.requirements) || !spec.requirements.length || spec.requirements.length < count) {
-				throw new Error('Enter a title and objective and retain the numbered requirements.');
+			if (!text(spec.title) || !text(spec.objective) || !Array.isArray(spec.requirements) || !spec.requirements.length) {
+				throw new Error('Enter a title and objective and at least one requirement.');
 			}
-			count = spec.requirements.length;
-			for (const r of spec.requirements) {
-				if (![r.rule, r.given, r.when, r.then].every(text) || typeof r.test !== 'string' || (r.test && !text(r.test))) {
+			const used = new Set<number>();
+			for (const [position, r] of spec.requirements.entries()) {
+				const n = r.number ?? position;
+				if (!Number.isSafeInteger(n) || n < 0 || used.has(n) || (n <= high && !previous.has(n))) {
+					throw new Error('Invalid, duplicated or retired requirement number.');
+				}
+				used.add(n);
+				if (![r.rule, r.given, r.when, r.then].every(body) || typeof r.test !== 'string' || (r.test && !text(r.test))) {
 					throw new Error('Fill in each requirement and its Given, When and Then steps.');
 				}
 			}
+			previous = used;
+			for (const n of used) { high = Math.max(n, high); }
 		}
 	}
 	const keys = new Set(requirements(plan).map(r => r.key));
@@ -82,8 +93,8 @@ export function markdown(spec: ISpec, index: number, version: number, draft: boo
 	const lines = ['---', 'id: ' + specId(index), 'title: ' + JSON.stringify(spec.title), 'version: ' + version,
 		'status: ' + (draft ? 'draft' : 'approved'), '---', '', '# ' + spec.title, '', '## Objective', '', spec.objective];
 	spec.requirements.forEach((r, i) => {
-		lines.push('', '## ' + reqId(i), '', r.rule, '', '```gherkin', 'Scenario: ' + reqId(i) + ' ' + spec.title,
-			'  Given ' + r.given, '  When ' + r.when, '  Then ' + r.then, '```');
+		lines.push('', '## ' + reqId(r.number ?? i), '', r.rule, '', '```gherkin', 'Scenario: ' + reqId(r.number ?? i) + ' ' + spec.title,
+			'  Given ' + r.given.replace(/\r?\n/g, '\n    '), '  When ' + r.when.replace(/\r?\n/g, '\n    '), '  Then ' + r.then.replace(/\r?\n/g, '\n    '), '```');
 		if (r.test) { lines.push('', 'Test: ' + r.test); }
 	});
 	return lines.join('\n') + '\n';

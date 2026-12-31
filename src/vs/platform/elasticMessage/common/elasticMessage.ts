@@ -3,6 +3,7 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+import type { ClientCommand, ClientResult } from './clientAccess.js';
 import type { ITelemetryLaunch, ITelemetrySnapshot } from './telemetry.js';
 import type { IModelCatalog, IModelSettings, IReviewResponse } from './inference.js';
 import { Event } from '../../../base/common/event.js';
@@ -113,12 +114,24 @@ export interface IProcessRow {
 	readonly ports?: readonly number[];
 	readonly quietSince?: number;
 	readonly leftover: boolean;
+	/** Present only for a previously confirmed child observed after its launcher exited. */
+	readonly stopId?: string;
 }
 
 export interface IProcessReport {
 	readonly samples: Readonly<Record<string, IProcessSample>>;
 	readonly rows: readonly IProcessRow[];
 	readonly limited?: boolean;
+}
+
+export interface ICandidateFile {
+	readonly path: string;
+	readonly status: string;
+	readonly beforeMode: string;
+	readonly afterMode: string;
+	readonly before?: string;
+	readonly after?: string;
+	readonly skipped?: string;
 }
 
 export interface IProcessSample {
@@ -141,21 +154,25 @@ export interface IEmCommand {
 export { SESSION_ID } from './sessionId.js';
 
 /**
- * Reads from the brokers. Each session has a store and a broker of its own, so agents of two sessions cannot see each
- * other. There is deliberately nothing here that sends, answers or decides.
+ * Each session has its own store and broker. The paired sender can ask, inform and cancel its own questions.
+ * Approval, revocation and operator decisions stay in the operator terminal.
  */
 export interface IElasticMessageService {
 	readonly _serviceBrand: undefined;
 	onDynamicDidChangeState(session: string): Event<IEmState>;
 	/** Messages that came after the newest page that somebody has read. May repeat. */
 	onDynamicDidReceiveMessages(session: string): Event<readonly IEmMessage[]>;
+	clientAccess(session: string, folder: string, name: string, command: ClientCommand): Promise<ClientResult>;
 	getState(session: string): Promise<IEmState>;
 	/** The newest messages, or those before a `seq`. */
 	getMessages(session: string, before?: number): Promise<IEmPage>;
 	/** What the agents of a session run now, by their names. */
+	stopLeftover(session: string, pid: number, stopId: string): Promise<void>;
 	getCommands(session: string): Promise<IProcessReport>;
 	/** The committed design files for a local candidate. */
 	getCandidateDesign(folder: string, commit: string): Promise<Record<string, string>>;
+	getCandidateDiff(folder: string, source: string, target: string, commit: string): Promise<readonly ICandidateFile[]>;
+	inspectWorktree(folder: string, session: string, name: string, removeHead?: string): Promise<{ path: string; head: string; reason: string }>;
 	agentWorktree(folder: string, session: string, name: string, create: boolean): Promise<string>;
 	getMergeBuild(folder: string, source: string, target: string): Promise<{ candidate: string; merged: boolean }>;
 	/** The folder with a folder for each session. */

@@ -24,6 +24,8 @@ interface Seat {
 }
 export interface Minutes { decisions: string; blockers: string; actions: string }
 interface Meeting extends Minutes {
+	// Human edits live in profile storage only, separate from approved minutes and the model draft.
+	unsaved?: Partial<Minutes> & { scoped?: Record<string, string> };
 	name: string;
 	agenda: string;
 	spec: MeetingSpec;
@@ -58,11 +60,34 @@ export class Meetings extends Disposable {
 	}
 
 	private get key() { return 'sona.meetings.v1.' + this.session; }
-	private save() {
-		const home = this.sessions.home;
+	private remember() {
 		const rows = this.rows.map(m => ({ ...m, seats: m.seats.map(({ answers, ...seat }) => seat) }));
 		this.storage.store(this.key, JSON.stringify(rows), StorageScope.PROFILE, StorageTarget.MACHINE);
-		const text = rows.reverse().map(row => JSON.stringify(row)).join('\n') + '\n';
+		return rows;
+	}
+
+	edit(m: Meeting, key: keyof Minutes | 'scoped', value: string, name?: string) {
+		if (!this.current(m) || m.stage !== 'Review') { return; }
+		if (key === 'scoped') {
+			if (!name || !m.seats.some(s => s.name === name && s.questions.length)) { return; }
+			const draft = m.unsaved ??= {};
+			draft.scoped = { ...draft.scoped, [name]: value };
+		} else {
+			(m.unsaved ??= {})[key] = value;
+		}
+		this.remember();
+	}
+
+	discard(m: Meeting) {
+		if (!this.rows.includes(m) || m === this.live || this.session !== this.sessions.id) { return; }
+		delete m.unsaved;
+		this.remember();
+		this.changed.fire();
+	}
+
+	private save() {
+		const home = this.sessions.home;
+		const text = this.remember().reverse().map(({ unsaved, ...row }) => JSON.stringify(row)).join('\n') + '\n';
 		this.writes.queue(this.session, () => writeSessionFile(this.files, home, ['meetings.jsonl'], text))
 			.catch(() => this.notifications.warn('Could not save the meeting minutes.'));
 		this.changed.fire();
@@ -113,7 +138,7 @@ export class Meetings extends Disposable {
 		}
 		if (at >= m.deadline && (m.stage === 'Review' || m.stage === 'Drafting')) {
 			m.note = 'Automatically adjourned. Any draft minutes are unapproved.';
-			void this.end(m, { decisions: m.decisions, blockers: m.blockers, actions: m.actions }, new Map());
+			void this.end(m, { decisions: m.decisions, blockers: m.blockers, actions: m.actions }, new Map(), true);
 		}
 		return m.stage === 'Waiting' || m.stage === 'Review' || m.stage === 'Drafting' ? m.deadline : Infinity;
 	}
@@ -142,7 +167,7 @@ export class Meetings extends Disposable {
 		this.rows.length = Math.min(this.rows.length, 30);
 		if (m.seats.every(s => s.absent)) {
 			m.stage = 'Ended';
-			m.note = reason ? 'Sender unavailable' : 'No available attendees';
+			m.note = reason ? 'Sender unavailable · ' + reason : 'No available attendees';
 			this.save();
 			return m.note;
 		}
@@ -217,8 +242,11 @@ export class Meetings extends Disposable {
 		this.save();
 	}
 
-	async end(m: Meeting, minutes: Minutes, scoped: Map<string, string>) {
+	async end(m: Meeting, minutes: Minutes, scoped: Map<string, string>, automatic = false) {
 		if (!this.current(m) || !['Waiting', 'Review', 'Drafting'].includes(m.stage) || !valid(minutes)) { return; }
+		// Only Save minutes and adjourn accepts the edits. Ending round two early
+		// must leave any first-round notes available for recovery.
+		if (!automatic && m.stage === 'Review') { delete m.unsaved; }
 		m.stage = 'Closing';
 		Object.assign(m, minutes);
 		this.save();

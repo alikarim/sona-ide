@@ -281,6 +281,8 @@ suite('ElasticMessageService', () => {
 		await assert.rejects(channel.call('window:1', 'stopTelemetry', ['efgh']));
 		await assert.rejects(channel.call('window:1', 'getMessages', ['abcd', -1]));
 		await assert.rejects(channel.call('window:1', 'agentWorktree', ['/other', 'abcd', 'test', true]));
+		await assert.rejects(channel.call('window:1', 'getCandidateDiff', ['/other', 'a', 'b', 'a'.repeat(40)]));
+		await assert.rejects(channel.call('window:1', 'getCandidateDiff', ['/shop', 'a', 'b', 'HEAD']));
 		await assert.rejects(channel.call('window:1', 'getCandidateDesign', ['/other', 'a'.repeat(40)]));
 		await assert.rejects(channel.call('window:1', 'dispose', []));
 		await assert.rejects(channel.call('main', 'getHome', []));
@@ -319,6 +321,17 @@ suite('ElasticMessageService', () => {
 		await broker.stop();
 		assert.strictEqual((await Event.toPromise(service.onDidChangeState)).connected, false);
 		assert.deepStrictEqual(states, [false, true, false]);
+	});
+
+	test('pairing waits for a binding socket, without issuing broker calls or creating another session', async () => {
+		store.add(service.onDidChangeState(() => { }));
+		await Event.toPromise(service.onDidChangeState);
+		const ready = service.readyForPairing();
+		await new Promise(resolve => setTimeout(resolve, 110));
+		await broker.start();
+		await ready;
+		assert.strictEqual(broker.asked.includes('client.open'), false);
+		assert.deepStrictEqual((await service.getMessages()).messages, []);
 	});
 
 	test('rejects a symlink or forged store even while the socket is listening', async () => {

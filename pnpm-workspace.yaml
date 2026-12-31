@@ -173,4 +173,5 @@ packageExtensions:
     dependencies:
       '@microsoft/applicationinsights-common': ^3.3.4
 patchedDependencies:
+  '@vscode/policy-watcher@1.7.0': sona/policy-watcher.patch
   foundry-local-sdk: build/npm/patches/foundry-local-sdk.patch

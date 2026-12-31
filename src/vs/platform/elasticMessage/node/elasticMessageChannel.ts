@@ -10,6 +10,7 @@ import type { IServerChannel } from '../../../base/parts/ipc/common/ipc.js';
 import type { INativeHostService } from '../../native/common/native.js';
 import { isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 import { isStoredWorkspaceFolder, toWorkspaceFolders } from '../../workspaces/common/workspaces.js';
+import { isClientCommand, participant } from '../common/clientAccess.js';
 import { SESSION_ID } from '../common/elasticMessage.js';
 
 const windowId = /^window:([1-9][0-9]*)$/;
@@ -127,11 +128,23 @@ export class ElasticMessageChannel implements IServerChannel {
 		let allowed = false;
 		switch (command) {
 			case 'getOpen': case 'getHome': case 'getInferenceCatalog': allowed = args.length === 0; break;
+			case 'stopLeftover': allowed = args.length === 3 && owns(a) && Number.isSafeInteger(b) && b > 1 && typeof c === 'string' && /^[a-f0-9-]{36}$/.test(c); break;
 			case 'getCommands': {
 				if (args.length !== 1 || !owns(a)) { break; }
 				const roots = await this.roots(Number(match[1]));
 				if (owns(a)) { return this.service.call<T>(ctx, command, [a, roots]); }
 				break;
+			}
+			case 'clientAccess': {
+				if (args.length !== 4 || !owns(a) || typeof b !== 'string' || !isAbsolute(b) || b.includes('\0') ||
+					!participant(c) || !isClientCommand(d)) { break; }
+				// Never trust a canonical project, executable, window ID or validity flag from the caller.
+				const current = async (directory: string) => {
+					const root = await this.home();
+					return owns(a) && (await this.roots(Number(match[1]), { root, session: a })).includes(directory) && owns(a);
+				};
+				if (!(await current(b))) { break; }
+				return this.service.call<T>(ctx, command, [a, b, c, d, current]);
 			}
 			case 'getState': allowed = args.length === 1 && owns(a); break;
 			case 'prepareTelemetry': allowed = args.length === 4 && owns(a) && agent(b) && Number.isInteger(d) && d >= 10 && d <= 500 && ['claude', 'codex', 'model', 'server'].includes(c); break;
@@ -144,7 +157,9 @@ export class ElasticMessageChannel implements IServerChannel {
 					typeof d.text === 'string' && d.text.trim().length > 0 && d.text.length <= 4000;
 				break;
 			case 'getMessages': allowed = args.length <= 2 && owns(a) && (b === undefined || Number.isSafeInteger(b) && b > 0); break;
+			case 'inspectWorktree': allowed = (args.length === 3 || (args.length === 4 && typeof d === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(d))) && agent(c) && owns(b) && await folder() && owns(b); break;
 			case 'agentWorktree': allowed = args.length === 4 && typeof d === 'boolean' && typeof c === 'string' && owns(b) && await folder() && owns(b); break;
+			case 'getCandidateDiff': allowed = args.length === 4 && typeof b === 'string' && typeof c === 'string' && typeof d === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(d) && await folder(); break;
 			case 'getCandidateDesign': allowed = args.length === 2 && typeof b === 'string' && await folder(); break;
 			case 'getMergeBuild': allowed = args.length === 3 && typeof b === 'string' && typeof c === 'string' && await folder(); break;
 			case 'reviewProject': allowed = args.length === 4 && owns(a) && model(b) && typeof c === 'boolean' && typeof d === 'string' && d.length > 0 && d.length <= 20000; break;

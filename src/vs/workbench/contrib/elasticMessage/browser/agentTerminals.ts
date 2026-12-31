@@ -5,7 +5,7 @@
 
 import { telemetryLaunch } from '../../../../platform/elasticMessage/common/telemetry.js';
 import { IProjectState } from './projectState.js';
-import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { raceTimeout, RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { join } from '../../../../base/common/path.js';
@@ -17,10 +17,11 @@ import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextke
 import { EditorActivation } from '../../../../platform/editor/common/editor.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { IElasticMessageService, IEmAgent } from '../../../../platform/elasticMessage/common/elasticMessage.js';
+import { IElasticMessageService, IEmAgent, IProcessSample } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -32,7 +33,7 @@ import { ILifecycleService, ShutdownReason, StartupKind } from '../../../service
 import { TerminalExitReason } from '../../../../platform/terminal/common/terminal.js';
 import { ITerminalInstance, ITerminalService } from '../../terminal/browser/terminal.js';
 import { TerminalEditorInput } from '../../terminal/browser/terminalEditorInput.js';
-import { engineProgram, projectOf } from './agentNames.js';
+import { engineProgram, projectOf, supportsWorktree } from './agentNames.js';
 import { displayName, IElasticMessageModel } from './elasticMessageModel.js';
 import { IAgentGoals } from './agentGoals.js';
 import { IAgentSessions, IKnownAgent, isPlainFolder } from './agentSessions.js';
@@ -53,8 +54,10 @@ export function startArguments(home: string, host: string, name: string, tasksFr
 	if (tasksFrom.length) { args.push('--tasks-from', tasksFrom.join(',')); }
 	if (reach) { args.push('--reach', JSON.stringify(reach)); }
 	args.push('--resume-or-new');
-	if (checkout) { args.push('--', '--cd', checkout); }
-	else if ((host === 'model' || host === 'server') && inference) { args.push('--', ...inference); }
+	if (checkout) {
+		if (!supportsWorktree(host) || inference) { throw new Error('Unsupported worktree host.'); }
+		args.push('--worktree', checkout);
+	} else if ((host === 'model' || host === 'server') && inference) { args.push('--', ...inference); }
 	return args;
 }
 
@@ -205,17 +208,18 @@ export async function startAgent(accessor: ServicesAccessor, known: { readonly h
 /** The + dialog supplies the name only when submitted. Removed agents keep their checkout. */
 export function createCheckout(agent: IKnownAgent, known: readonly IKnownAgent[]): boolean {
 	const previous = known.find(a => a.name === agent.name);
-	if (!previous?.isolated) {
+	if (!previous || (!previous.isolated && !agent.isolated)) {
 		return true;
 	}
-	if (!agent.isolated || agent.folder !== previous.folder) {
-		throw new Error(localize('checkout.resume', "Use Codex with a separate Git worktree in the original project to resume this agent, or choose a new name."));
+	if (!previous.isolated || !agent.isolated || agent.folder !== previous.folder || agent.host !== previous.host) {
+		throw new Error(localize('checkout.resume', "Resume with the original provider, project and checkout setting. To change worktrees, choose a new name."));
 	}
 	return false;
 }
 
 async function checkoutFor(agent: IKnownAgent, session: string, create: boolean, engine: IElasticMessageService, trust: IWorkspaceTrustManagementService): Promise<string | undefined> {
 	if (!agent.isolated) { return undefined; }
+	if (!supportsWorktree(agent.host)) { throw new Error('Unsupported worktree host.'); }
 	if (!trust.isWorkspaceTrusted()) { throw new Error('An isolated checkout requires a trusted workspace.'); }
 	return engine.agentWorktree(URI.parse(agent.folder).fsPath, session, agent.name, create);
 }
@@ -337,6 +341,47 @@ export class ContinueAgents extends Disposable implements IWorkbenchContribution
 	}
 }
 
+export class WorktreesAction extends Action2 {
+	constructor() {
+		super({
+			id: 'elasticMessage.worktrees', title: localize2('worktrees', "Manage Worktrees…"),
+			category: localize2('agents', "Agents"), icon: Codicon.repoForked, f1: true,
+			menu: { id: MenuId.ViewContainerTitle, group: 'navigation', when: ContextKeyExpr.equals('viewContainer', AGENTS_CONTAINER) },
+		});
+	}
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const sessions = accessor.get(IAgentSessions);
+		const trust = accessor.get(IWorkspaceTrustManagementService);
+		const engine = accessor.get(IElasticMessageService);
+		const picker = accessor.get(IQuickInputService);
+		const dialogs = accessor.get(IDialogService);
+		const session = sessions.id;
+		const agents = sessions.record?.agents.filter(a => a.isolated) ?? [];
+		if (!trust.isWorkspaceTrusted()) { throw new Error('Worktree management requires a trusted workspace.'); }
+		if (!agents.length) { await dialogs.info('No isolated agents in this session.'); return; }
+		const items = await Promise.all(agents.map(async agent => {
+			const label = displayName(agent.name);
+			const folder = URI.parse(agent.folder).fsPath;
+			try {
+				const tree = await engine.inspectWorktree(folder, session, agent.name);
+				const reason = !sessions.record?.removed.includes(agent.name) ? 'Remove the agent first.' : tree.reason;
+				return { label, description: reason || 'Clean and merged · remove checkout…', detail: tree.path, action: reason ? undefined : { tree, folder, name: agent.name } };
+			} catch (error) {
+				return { label, description: 'Unavailable', detail: error.message, action: undefined };
+			}
+		}));
+		const choice = await picker.pick(items, { title: 'Session worktrees', placeHolder: 'Select a clean, merged checkout to remove it' });
+		if (!choice?.action) { return; }
+		const { tree, folder, name } = choice.action;
+		const branch = 'sona/' + session + '/' + name;
+		if (!(await dialogs.confirm({ type: 'warning', message: 'Remove the worktree for ' + name + '?',
+			detail: tree.path + '\nThe branch ' + branch + ' stays. Restore it at this path before resuming this agent.', primaryButton: 'Remove worktree' })).confirmed) { return; }
+		if (!trust.isWorkspaceTrusted() || sessions.id !== session || !sessions.record?.removed.includes(name)) { throw new Error('Session or agent changed.'); }
+		await engine.inspectWorktree(folder, session, name, tree.head);
+		await dialogs.info('Removed checkout. Kept branch ' + branch + '.');
+	}
+}
+
 export class StartAgentAction extends Action2 {
 	constructor() {
 		super({
@@ -441,7 +486,13 @@ export class OneTerminalWhenNarrow extends Disposable implements IWorkbenchContr
 	}
 }
 
-/** Agents in this window's terminals end with it. That costs nothing while they rest, and a piece of work while they do not. */
+export function needsStopWarning(agent: IEmAgent, sample?: IProcessSample): boolean {
+	return agent.state === 'working' || agent.state === 'blocked'
+		|| (agent.state === 'idle' && !!agent.pid && sample?.pid === agent.pid && sample.commands.length > 0);
+}
+
+/** Check the attached launchers, including idle agents running child commands.
+ * Folder and process-group inferences do not establish ownership. */
 export class AskBeforeAgentsStop extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.elasticMessage.askBeforeAgentsStop';
@@ -451,18 +502,31 @@ export class AskBeforeAgentsStop extends Disposable implements IWorkbenchContrib
 		@IElasticMessageModel model: IElasticMessageModel,
 		@ITerminalService terminalService: ITerminalService,
 		@IDialogService dialogService: IDialogService,
+		@IProjectState project: IProjectState,
+		@IElasticMessageService engine: IElasticMessageService,
 	) {
 		super();
 		this._register(lifecycleService.onBeforeShutdown(event => {
-			const busy = model.allAgents.filter(agent => (agent.state === 'working' || agent.state === 'blocked') && terminalOf(agent, terminalService)).map(agent => displayName(agent.name));
-			if (busy.length && event.reason !== ShutdownReason.RELOAD) {
-				event.veto(dialogService.confirm({
+			const attached = () => model.allAgents.filter(agent => terminalOf(agent, terminalService));
+			if (event.reason === ShutdownReason.RELOAD || !attached().length) { return; }
+			const confirm = async () => {
+				const session = project.snapshot.session;
+				// Request a fresh scan to catch a command started between monitor samples.
+				// If the broker is unavailable, fall back to the last fresh, PID-matched report.
+				const report = session && attached().some(a => a.state === 'idle')
+					? await raceTimeout(engine.getCommands(session).catch(() => undefined), 2500) : undefined;
+				const samples = (session === project.snapshot.session && report ? report : project.snapshot.inventory)?.samples;
+				const busy = attached().filter(a => needsStopWarning(a, samples?.[a.name])).map(a => displayName(a.name));
+				if (!busy.length) { return false; }
+				const { confirmed } = await dialogService.confirm({
 					type: 'warning',
 					message: busy.length === 1 ? localize('busy.one', "{0} is still working.", busy[0]) : localize('busy.many', "{0} agents are still working: {1}.", busy.length, busy.join(', ')),
-					detail: localize('busy.detail', "Their current step is interrupted. Their conversations are kept: Continue Session goes on with them. A task they had begun then waits for you under Needs You."),
+					detail: localize('busy.detail', "Closing interrupts agents and can stop their running commands. Continue Session restores their conversations. Check Needs You for interrupted tasks."),
 					primaryButton: event.reason === ShutdownReason.QUIT ? localize('busy.quit', "Interrupt & Quit") : localize('busy.close', "Interrupt & Close"),
-				}).then(answer => !answer.confirmed), 'veto.elasticMessage');
-			}
+				});
+				return !confirmed;
+			};
+			event.veto(confirm(), 'veto.elasticMessage');
 		}));
 	}
 }

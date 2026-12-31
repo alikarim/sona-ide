@@ -76,7 +76,9 @@ async function checkpoint() {
 }
 async function check(command, argv, cwd) {
 	await checkpoint();
-	worker = spawn(command, argv, { cwd, stdio: 'inherit', detached: grouped });
+	const env = { ...process.env };
+	if (command !== process.execPath) { delete env.ELECTRON_RUN_AS_NODE; }
+	worker = spawn(command, argv, { cwd, stdio: 'inherit', detached: grouped, env });
 	try {
 		const [code, signal] = await once(worker, 'close');
 		if (cancelled) { throw new Error('Check cancelled by ' + cancelled); }

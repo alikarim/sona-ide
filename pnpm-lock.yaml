@@ -200,6 +200,7 @@ packageExtensionsChecksum: sha256-hEMMTAFgGzw4mGnzRRe054b9j0b0pAas190lwXAci5s=
 pnpmfileChecksum: sha256-uKUPIC8KxXO0YgN7/Qv4bPbMi+HQ9nJXMsxo6mdVi0g=
 
 patchedDependencies:
+  '@vscode/policy-watcher@1.7.0': 00d3855d350e6e3f89b95d55d033d87d265b237e1bbc97f2b84dc215d8b7fcc4
   foundry-local-sdk: 144dc233226af4a735d3bbf7e0476ef09c2c7336c8f47d488703c483b013745e
 
 importers:
@@ -268,7 +269,7 @@ importers:
         version: 0.4.0
       '@vscode/policy-watcher':
         specifier: ^1.7.0
-        version: 1.7.0
+        version: 1.7.0(patch_hash=00d3855d350e6e3f89b95d55d033d87d265b237e1bbc97f2b84dc215d8b7fcc4)
       '@vscode/proxy-agent':
         specifier: ^0.47.0
         version: 0.47.0
@@ -16142,7 +16143,7 @@ snapshots:
       '@vscode/os-proxy-resolver-win32-arm64-msvc': 0.4.0
       '@vscode/os-proxy-resolver-win32-x64-msvc': 0.4.0
 
-  '@vscode/policy-watcher@1.7.0':
+  '@vscode/policy-watcher@1.7.0(patch_hash=00d3855d350e6e3f89b95d55d033d87d265b237e1bbc97f2b84dc215d8b7fcc4)':
     dependencies:
       bindings: 1.5.0
       node-addon-api: 8.9.2

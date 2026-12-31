@@ -10,17 +10,22 @@ import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2 } from '../../../../platform/actions/common/actions.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
+import { DraftInput, FormDraft, FormPane } from './formDraft.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IElasticMessageService } from '../../../../platform/elasticMessage/common/elasticMessage.js';
-import { PageInput } from './pages.js';
+import { pageHeight, sectionBar } from './pages.js';
 
-export class InferenceInput extends PageInput {
+interface InferenceEdit { endpoints: number }
+
+export class InferenceInput extends DraftInput<FormDraft<InferenceEdit>> {
 	override get typeId(): string { return 'sona.input.inference'; }
 	override getName(): string { return 'Models'; }
 	override getIcon(): ThemeIcon { return Codicon.chip; }
@@ -32,12 +37,12 @@ export class InferenceAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor): Promise<void> {
-		await accessor.get(IEditorService).openEditor(new InferenceInput(), { pinned: true, revealIfOpened: true });
+		await accessor.get(IEditorService).openEditor(new InferenceInput(accessor.get(IDialogService)), { pinned: true, revealIfOpened: true });
 	}
 }
 
 
-export class InferenceEditor extends EditorPane {
+export class InferenceEditor extends FormPane<InferenceEdit> {
 	static readonly ID = 'sona.editor.inference';
 	private page!: HTMLElement;
 	private notice!: HTMLElement;
@@ -48,6 +53,8 @@ export class InferenceEditor extends EditorPane {
 		group: IEditorGroup,
 		@ITelemetryService telemetry: ITelemetryService,
 		@IThemeService theme: IThemeService,
+		@ICommandService private readonly commands: ICommandService,
+		@IWorkspaceContextService private readonly workspace: IWorkspaceContextService,
 		@IStorageService storage: IStorageService,
 		@IElasticMessageService private readonly engine: IElasticMessageService,
 	) {
@@ -55,6 +62,7 @@ export class InferenceEditor extends EditorPane {
 	}
 
 	protected createEditor(parent: HTMLElement): void {
+		this._register(sectionBar(parent, this.getId(), this.commands, this.workspace));
 		this.page = append(parent, $('.elastic-message-page.sona-plan.sona-inference', { tabindex: -1 }));
 		const header = append(this.page, $('.model-row'));
 		append(header, $('h1', undefined, localize('models', "Models")));
@@ -62,20 +70,25 @@ export class InferenceEditor extends EditorPane {
 		this._register(addDisposableListener(refresh, 'click', () => this.update()));
 		this.notice = append(this.page, $('.notice', { role: 'status' }));
 		this.content = append(this.page, $('div'));
-		this.update();
 	}
 
-	layout(size: Dimension): void { this.page.style.height = size.height + 'px'; }
+	protected showForm(): void { void this.update(); }
+
+	layout(size: Dimension): void { this.page.style.height = pageHeight(this.page, size); }
 	override focus(): void { super.focus(); this.page.focus(); }
 
 	private async update(change?: () => Promise<void>): Promise<void> {
-		if (this.content.inert) { return; }
+		const input = this.editor;
+		if (!input || input.busy) { return; }
+		input.busy = true;
 		this.content.inert = true;
 		this.notice.textContent = localize('working', "Working…");
 		try {
 			await change?.();
+			if (change) { input.update(undefined); }
+			const draft = input.draft;
 			const catalog = await this.engine.getInferenceCatalog();
-			if (this.controls.isDisposed) { return; }
+			if (this.controls.isDisposed || input !== this.editor) { return; }
 			this.notice.textContent = catalog.warnings.join(' ');
 			this.controls.clear();
 			clearNode(this.content);
@@ -88,7 +101,7 @@ export class InferenceEditor extends EditorPane {
 			const powerButtons: HTMLButtonElement[] = [];
 			const markDirty = () => {
 				for (const control of powerButtons) { control.disabled = true; }
-				this.notice.textContent = localize('dirty', "Save settings or refresh before loading or unloading models.");
+				this.notice.textContent = localize('dirty', "Save or revert your changes before loading or unloading models.");
 			};
 			this.controls.add(addDisposableListener(root, 'input', markDirty));
 			append(root, $('p', undefined, localize('usage', "In Start Agent, choose Local Model or OpenAI-Compatible Server. Agents using the same local model share its server.")));
@@ -139,12 +152,19 @@ export class InferenceEditor extends EditorPane {
 				const url = field(row, localize('url', "Base URL"), e.url, 'http://localhost:8080/v1');
 				const model = field(row, localize('model', "Model ID"), e.model);
 				const key = field(row, localize('key', "Key variable (optional)"), e.keyEnv, 'SONA_KEY_API');
-				button(row, localize('remove', "Remove"), () => { endpoints.delete(row); row.remove(); markDirty(); });
+				button(row, localize('remove', "Remove"), () => { endpoints.delete(row); row.remove(); changed(); });
 				endpoints.set(row, () => ({ url: url.value.trim(), model: model.value.trim(), keyEnv: key.value.trim() }));
 			};
-			s.endpoints.forEach(add);
-			button(root, localize('add', "Add server"), () => { add(); markDirty(); });
-			append(root, $('p.detail', undefined, localize('saved', "Saving unloads idle models across windows. Restart agents after changing context size. Refresh discards unsaved changes.")));
+			if (draft) {
+				for (let i = 0; i < draft.data.endpoints; i++) { add(); }
+			} else { s.endpoints.forEach(add); }
+			const edit = { endpoints: endpoints.size };
+			const changed = () => {
+				edit.endpoints = endpoints.size;
+				root.dispatchEvent(new Event('input'));
+			};
+			button(root, localize('add', "Add server"), () => { add(); changed(); });
+			append(root, $('p.detail', undefined, localize('saved', "Saving unloads idle models across windows. Restart agents after changing context size. Refresh keeps unsaved changes. Use Revert File to discard them.")));
 			button(root, localize('save', "Save settings"), () => {
 				for (const input of [context, slots, temperature, cache, budget, idle]) {
 					if (!input.reportValidity()) { return; }
@@ -155,9 +175,12 @@ export class InferenceEditor extends EditorPane {
 					endpoints: [...endpoints.values()].map(read => read())
 				}));
 			}).classList.add('primary');
+			this.track(root, edit, draft);
+			if (draft) { markDirty(); }
 		} catch (error) {
 			this.notice.textContent = error.message;
 		} finally {
+			input.busy = false;
 			this.content.inert = false;
 		}
 	}

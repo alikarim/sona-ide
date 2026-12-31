@@ -1,0 +1,75 @@
+/* Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE. */
+.sona-dm {
+	box-sizing: border-box;
+	color: var(--vscode-foreground);
+	font-size: 13px;
+	height: 100%;
+	width: 100%;
+	min-width: 0;
+	overflow: hidden;
+	--dm-rule: 1px solid var(--vscode-panel-border, var(--vscode-widget-border));
+	--dm-muted: var(--vscode-descriptionForeground);
+}
+.sona-dm * { box-sizing: border-box; }
+.sona-dm [hidden], .sona-dm :is(.dm-feedback, .dm-reply, .dm-questions):empty { display: none; }
+.sona-dm button {
+	border: 1px solid transparent;
+	padding: 4px 7px;
+	background: transparent;
+	color: var(--vscode-textLink-foreground);
+	font: inherit;
+	cursor: pointer;
+	border-radius: 4px;
+	min-height: 26px;
+}
+.sona-dm button:hover:not(:disabled) { background: var(--vscode-toolbar-hoverBackground); }
+.sona-dm button:disabled { opacity: .55; cursor: default; }
+.sona-dm :is(button, textarea):focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.sona-dm button.dm-icon { color: inherit; font-family: codicon; font-size: 16px; padding: 4px; }
+.sona-dm button.dm-primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); padding: 5px 14px; }
+.sona-dm button.dm-primary:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
+.sona-dm .dm-list { overflow: auto; height: 100%; padding: 10px 8px; }
+.sona-dm h3 { margin: 4px 8px 16px; font-size: 15px; font-weight: 600; }
+.sona-dm :is(.dm-line, .dm-bar, .dm-access, .dm-project, .dm-controls, .dm-mode, .dm-meta, .dm-reply) { display: flex; gap: 6px; align-items: center; }
+.sona-dm .dm-project { padding-left: 8px; border-bottom: var(--dm-rule); margin: 12px 0 6px; justify-content: space-between; }
+.sona-dm :is(.dm-project strong, .dm-title > *, .dm-meta strong, .dm-contact strong, .dm-preview, .dm-quote, .dm-questions span, .dm-reply span) {
+	display: block;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+}
+.sona-dm .dm-contact { text-align: left; width: 100%; padding: 10px 8px; color: inherit; position: relative; }
+.sona-dm .dm-contact[aria-current=true] { background: var(--vscode-list-inactiveSelectionBackground); color: var(--vscode-list-inactiveSelectionForeground); }
+.sona-dm .dm-dot { flex: 0 0 7px; height: 7px; border-radius: 50%; background: var(--dm-muted); }
+.sona-dm .dm-dot[data-state=idle] { background: var(--vscode-testing-iconPassed); }
+.sona-dm .dm-dot[data-state=working] { background: var(--vscode-progressBar-background); }
+.sona-dm .dm-dot[data-state=blocked] { background: var(--vscode-editorWarning-foreground); }
+.sona-dm :is(.dm-muted, .dm-preview, .dm-meta, .dm-count, .dm-hint, .dm-quote, .dm-info) { font-size: 12px; color: var(--dm-muted); }
+.sona-dm .dm-info { margin: 12px 8px; line-height: 1.5; }
+.sona-dm .dm-contact .dm-muted, .sona-dm .dm-count, .sona-dm .dm-meta time { margin-left: auto; }
+.sona-dm .dm-preview { margin: 4px 30px 0 13px; }
+.sona-dm .dm-unread { position: absolute; bottom: 8px; right: 8px; border-radius: 12px; padding: 2px 6px; color: var(--vscode-badge-foreground); background: var(--vscode-badge-background); font-size: 11px; }
+.sona-dm .dm-room { display: flex; flex-direction: column; height: 100%; overflow: auto; min-width: 0; }
+.sona-dm.dm-expanded .dm-room { max-width: 800px; margin: 0 auto; }
+.sona-dm .dm-room > * { flex: none; }
+.sona-dm .dm-bar { padding: 10px 8px; border-bottom: var(--dm-rule); }
+.sona-dm .dm-title { min-width: 0; flex: 1; line-height: 1.5; }
+.sona-dm .dm-access { padding: 5px 12px; font-size: 12px; justify-content: space-between; flex-wrap: wrap; }
+.sona-dm .dm-room > .dm-log { flex: 1 1 auto; min-height: 64px; overflow: auto; padding: 4px 12px; overflow-anchor: none; }
+.sona-dm article { padding: 7px 10px 10px; margin: 0 8% 12px 0; border: var(--dm-rule); border-radius: 8px; }
+.sona-dm article.dm-out { background: var(--vscode-textBlockQuote-background); margin: 0 0 12px 8%; }
+.sona-dm .dm-meta { margin-bottom: 4px; }
+.sona-dm .dm-meta strong { color: var(--vscode-foreground); }
+.sona-dm .dm-quote { padding: 2px 6px; border-left: 2px solid var(--vscode-textBlockQuote-border); margin-bottom: 6px; }
+.sona-dm .dm-content, .sona-dm .dm-feedback, .sona-dm .dm-info { white-space: pre-wrap; user-select: text; overflow-wrap: anywhere; line-height: 1.5; }
+.sona-dm .dm-questions { max-height: 100px; overflow: auto; border-top: var(--dm-rule); padding: 6px 12px; font-size: 12px; }
+.sona-dm :is(.dm-questions, .dm-reply) button { flex-shrink: 0; margin-left: auto; }
+.sona-dm .dm-feedback { padding: 6px 12px; font-size: 12px; max-height: 105px; overflow: auto; }
+.sona-dm .dm-compose { padding: 8px 12px 12px; border-top: var(--dm-rule); }
+.sona-dm :is(.dm-reply, .dm-mode) { margin-bottom: 8px; font-size: 12px; flex-wrap: wrap; }
+.sona-dm .dm-mode button { color: inherit; }
+.sona-dm button[aria-pressed=true] { color: var(--vscode-inputOption-activeForeground); background: var(--vscode-inputOption-activeBackground); border-color: var(--vscode-inputOption-activeBorder); }
+.sona-dm textarea { display: block; width: 100%; min-height: 55px; max-height: 240px; resize: vertical; padding: 8px; border-radius: 4px; font: inherit; line-height: 1.45; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); }
+.sona-dm textarea::placeholder { color: var(--vscode-input-placeholderForeground); }
+.sona-dm .dm-controls { justify-content: space-between; margin-top: 8px; }

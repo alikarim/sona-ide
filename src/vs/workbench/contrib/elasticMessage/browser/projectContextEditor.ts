@@ -26,10 +26,10 @@ import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAgentRoles } from './agentRoles.js';
-import { IProjectState } from './projectState.js';
+import { IMonitoringSettings, IProjectState, validSettings } from './projectState.js';
 import { IHealthHistory } from './healthHistory.js';
 import { renderMonitoring } from './monitoringPanel.js';
-import { PageInput } from './pages.js';
+import { PageInput, pageHeight, sectionBar } from './pages.js';
 import { builtinBlocks, MAX_BLOCK_DESCRIPTION, parseContext, serializeBlocks, suggestBlockKey, validBlockLabel, validBlockName } from './roleContext.js';
 
 export class ProjectContextAction extends Action2 {
@@ -38,7 +38,7 @@ export class ProjectContextAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor, folder?: string): Promise<void> {
-		const input = new ProjectContextInput(accessor.get(IAgentRoles), accessor.get(IWorkspaceContextService));
+		const input = new ProjectContextInput(accessor.get(IAgentRoles), accessor.get(IWorkspaceContextService), accessor.get(IProjectState));
 		const pane = await accessor.get(IEditorService).openEditor(input, { pinned: true, revealIfOpened: true });
 		if (pane instanceof ProjectContextEditor && typeof folder === 'string' && folder) { await pane.reveal(folder); }
 	}
@@ -54,7 +54,8 @@ export class ProjectContextInput extends PageInput {
 	readonly onChange = this.changed.event;
 	private baseline = '';
 	private original = '';
-	private dirty = false;
+	contextDirty = false;
+	intervals?: IMonitoringSettings;
 	private revision = 0;
 	folder = '';
 	key = 'project';
@@ -66,11 +67,18 @@ export class ProjectContextInput extends PageInput {
 	error = '';
 	busy = false;
 
-	constructor(private readonly roles: IAgentRoles, private readonly workspace: IWorkspaceContextService) { super(); }
+	constructor(private readonly roles: IAgentRoles, private readonly workspace: IWorkspaceContextService, private readonly project: IProjectState) { super(); }
 	get folders() { return this.workspace.getWorkspace().folders.filter(f => f.uri.scheme === 'file'); }
-	override isDirty() { return this.dirty; }
+	override isDirty() { return this.contextDirty || this.intervals !== undefined; }
 	private mark(dirty: boolean) {
-		if (this.dirty !== dirty) { this.dirty = dirty; this._onDidChangeDirty.fire(); }
+		const before = this.isDirty();
+		this.contextDirty = dirty;
+		if (before !== this.isDirty()) { this._onDidChangeDirty.fire(); }
+	}
+	editMonitoring(settings?: IMonitoringSettings): void {
+		const before = this.isDirty();
+		this.intervals = settings;
+		if (before !== this.isDirty()) { this._onDidChangeDirty.fire(); }
 	}
 
 	edit(): void {
@@ -113,8 +121,23 @@ export class ProjectContextInput extends PageInput {
 	}
 
 	override async save(): Promise<this | undefined> {
+		if (this.intervals && !validSettings(this.intervals)) {
+			this.monitoring = true;
+			this.changed.fire();
+			return undefined;
+		}
+		if (!await this.saveContext()) { return undefined; }
+		if (this.intervals) {
+			this.project.configure(this.intervals);
+			this.editMonitoring();
+			this.changed.fire();
+		}
+		return this;
+	}
+
+	async saveContext(): Promise<this | undefined> {
 		if (this.busy) { return undefined; }
-		if (!this.isDirty()) { return this; }
+		if (!this.contextDirty) { return this; }
 		this.busy = true;
 		this.changed.fire();
 		try {
@@ -134,7 +157,11 @@ export class ProjectContextInput extends PageInput {
 		}
 	}
 
-	override async revert(): Promise<void> { await this.load(this.folder, true); }
+	override async revert(): Promise<void> {
+		if (this.busy) { return; }
+		this.editMonitoring();
+		await this.load(this.folder, true);
+	}
 }
 
 export class ProjectContextEditor extends EditorPane {
@@ -166,6 +193,7 @@ export class ProjectContextEditor extends EditorPane {
 	}
 
 	protected createEditor(parent: HTMLElement): void {
+		this._register(sectionBar(parent, this.getId(), this.commands));
 		this.page = append(parent, $('.elastic-message-page.sona-roles.sona-project-context', { tabindex: -1 }));
 	}
 	override async setInput(input: ProjectContextInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
@@ -180,7 +208,7 @@ export class ProjectContextEditor extends EditorPane {
 		super.clearInput();
 	}
 	override focus() { super.focus(); this.page.focus(); }
-	layout(size: Dimension) { this.page.style.height = size.height + 'px'; }
+	layout(size: Dimension) { this.page.style.height = pageHeight(this.page, size); }
 
 	async reveal(folder: string): Promise<void> {
 		const input = this.input;
@@ -266,7 +294,7 @@ export class ProjectContextEditor extends EditorPane {
 			button(header, 'Instruction Blocks', () => { input.monitoring = false; this.draw(input); });
 			button(header, 'Orchestrator', () => this.commands.executeCommand('elasticMessage.events', 'orchestrator'));
 			button(header, 'Open Monitor', () => this.commands.executeCommand('elasticMessage.monitor'));
-			renderMonitoring(this.page, this.controls, this.project, this.history);
+			renderMonitoring(this.page, this.controls, this.project, this.history, input.intervals, settings => input.editMonitoring(settings));
 			return;
 		}
 		button(header, 'Orchestrator', () => this.commands.executeCommand('elasticMessage.events', 'orchestrator'));
@@ -277,7 +305,7 @@ export class ProjectContextEditor extends EditorPane {
 		picker.disabled = input.busy || input.isDirty();
 		this.controls.add(addDisposableListener(picker, 'change', () => input.load(picker.value)));
 		button(header, 'Roles', () => this.commands.executeCommand('elasticMessage.roles', undefined, input.folder));
-		const save = button(header, 'Save Context', () => input.save(), true);
+		const save = button(header, 'Save Context', () => input.saveContext(), true);
 		const status = append(this.page, $('p.context-status', { role: 'status' }));
 		if (!input.blocks.size) {
 			save.enabled = false;
@@ -339,13 +367,13 @@ export class ProjectContextEditor extends EditorPane {
 		const bottom = append(form, $('.buttons'));
 		const count = append(bottom, $('span.detail'));
 		const discard = button(bottom, 'Discard Changes', async () => {
-			if ((await this.dialogs.confirm({ message: 'Discard all unsaved project instructions?', primaryButton: 'Discard' })).confirmed) { await input.revert(); }
+			if ((await this.dialogs.confirm({ message: 'Discard all unsaved project instructions?', primaryButton: 'Discard' })).confirmed) { await input.load(input.folder, true); }
 		});
 		const update = () => {
 			count.textContent = area.value.length.toLocaleString() + ' characters';
-			status.textContent = input.error || (input.busy ? 'Updating…' : input.isDirty() ? 'Unsaved changes. Save Context to use these blocks in new assignments.' : 'Only referenced blocks are sent to agents. Keep secrets out of project instructions.');
+			status.textContent = input.error || (input.busy ? 'Updating…' : input.contextDirty ? 'Unsaved changes. Save Context to use these blocks in new assignments.' : 'Only referenced blocks are sent to agents. Keep secrets out of project instructions.');
 			status.classList.toggle('problem', !!input.error);
-			save.enabled = discard.enabled = !input.busy && input.isDirty();
+			save.enabled = discard.enabled = !input.busy && input.contextDirty;
 			picker.disabled = input.busy || input.isDirty();
 		};
 		this.controls.add(addDisposableListener(description, 'input', () => {

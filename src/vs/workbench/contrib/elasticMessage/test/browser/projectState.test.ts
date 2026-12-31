@@ -13,8 +13,8 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IElasticMessageService, IEmAgent, IProcessRow, IProcessSample } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
-import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
-import { IAgentSessions } from '../../browser/agentSessions.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { eventStorageKey, IAgentSessions } from '../../browser/agentSessions.js';
 import { IElasticMessageModel } from '../../browser/elasticMessageModel.js';
 import { readChanges } from '../../browser/healthHistory.js';
 import { defaults, observed, ProjectState, validSettings } from '../../browser/projectState.js';
@@ -58,7 +58,7 @@ suite('Project monitoring', () => {
 	}
 
 	const rule: Rule = { id: '1', name: 'Check', when: 'interval', next: 1250, minutes: 1, enabled: true, action: 'notify', text: '{{event}}', logOnly: false, cooldown: 1, max: 2 };
-	async function eventFixture(live: IEmAgent[] = []) {
+	async function eventFixture(live: IEmAgent[] = [], stored?: Rule) {
 		const { project, sessions, switchTo, update } = setupProject(async () => ({}), live);
 		const changed = store.add(new Emitter<void>());
 		const stopped = sinon.stub().returns(false);
@@ -71,7 +71,11 @@ suite('Project monitoring', () => {
 		};
 		const info = sinon.spy();
 		const sendDraft = sinon.stub().resolves('msg_1');
-		const events = store.add(new ProjectEvents(project, sessions, goals, store.add(new InMemoryStorageService()),
+		const storage = store.add(new InMemoryStorageService());
+		if (stored) {
+			storage.store(eventStorageKey(sessions.id), JSON.stringify({ rules: [{ ...stored, count: 0 }], log: [] }), StorageScope.PROFILE, StorageTarget.MACHINE);
+		}
+		const events = store.add(new ProjectEvents(project, sessions, goals, storage,
 			{ info, warn: sinon.spy() } as unknown as INotificationService,
 			{ stat: sinon.stub().resolves({}), writeFile: sinon.stub().resolves() } as unknown as IFileService,
 			{ isWorkspaceTrusted: () => true } as IWorkspaceTrustManagementService, { check: () => Infinity } as unknown as Orchestrator, { sendDraft } as unknown as IElasticMessageService));
@@ -108,6 +112,24 @@ suite('Project monitoring', () => {
 		project.refresh();
 		assert.strictEqual(m.stage, 'Review');
 		assert.strictEqual(info.callCount, 2);
+	});
+
+	test('ending the second check-in early keeps unsent edits from round one', async () => {
+		const { project, events, sendDraft } = await eventFixture(team);
+		sendDraft.onSecondCall().resolves('msg_2');
+		await events.save({ ...checkIn, meeting: { ...checkIn.meeting!, attendees: ['dev'] } });
+		events.run(events.rules[0]);
+		await clock.tickAsync(0);
+		const m = events.meetings.active!;
+		Object.assign(project.model, { threads: [{ messages: [{ from: 'dev', kind: 'reply', reply_to: 'msg_1', parts: [] }] }] });
+		project.refresh();
+		events.meetings.edit(m, 'actions', 'Confirm with reviewer');
+		assert.strictEqual(events.meetings.followUp(m, 'dev', 'Which dependency?'), undefined);
+		await clock.tickAsync(0);
+		assert.strictEqual(m.stage, 'Waiting');
+		await events.meetings.end(m, { decisions: '', blockers: '', actions: '' }, new Map());
+		assert.strictEqual(m.unsaved?.actions, 'Confirm with reviewer');
+		assert.strictEqual(m.actions, '');
 	});
 
 	test('an unconfirmed follow-up retains the first check-in without another completion notice', async () => {
@@ -166,12 +188,35 @@ suite('Project monitoring', () => {
 		assert.strictEqual(events.meetings.active, undefined);
 	});
 
-	test('meeting clock honors dry runs, disables one-shots and stops at session switch', async () => {
-		const { events, sendDraft, switchTo } = await eventFixture(team);
-		await events.save({ ...meeting, next: 1250, logOnly: true });
+	test('auto-adjourn releases holds but keeps local edits out of decisions and closing messages', async () => {
+		const { project, events, sendDraft, switchTo } = await eventFixture(team);
+		await events.save({ ...meeting, when: 'manual', meeting: { ...meeting.meeting!, attendees: ['dev'] } });
+		events.run(events.rules[0]);
+		await clock.tickAsync(120000);
+		const m = events.meetings.active!;
+		events.meetings.edit(m, 'decisions', 'Private edits');
+		events.meetings.edit(m, 'scoped', 'Do not send', 'dev');
+		await clock.tickAsync(180000);
+		assert.strictEqual(project.meeting, undefined);
+		assert.strictEqual(m.stage, 'Ended');
+		assert.strictEqual(m.decisions, '');
+		assert.strictEqual(sendDraft.lastCall.args[3].text, 'Meeting ended — return to your assigned objective.');
+		switchTo('other');
+		assert.strictEqual(events.meetings.history.length, 0);
+		switchTo('aaaa');
+		const row = events.meetings.history[0];
+		assert.deepStrictEqual(row.unsaved, { decisions: 'Private edits', scoped: { dev: 'Do not send' } });
+		events.meetings.discard(row);
+		assert.strictEqual(row.unsaved, undefined);
+	});
+
+	test('meeting clock keeps legacy drafts inactive, disables one-shots and stops at session switch', async () => {
+		const { events, sendDraft, switchTo } = await eventFixture(team, { ...meeting, next: 1250, logOnly: true });
 		await clock.tickAsync(1250);
 		assert.strictEqual(sendDraft.callCount, 0);
-		assert.ok(events.log[0].result.includes('Would start'));
+		assert.strictEqual(events.rules[0].enabled, false);
+		events.run(events.rules[0]);
+		assert.strictEqual(sendDraft.callCount, 0);
 		await events.save({ ...meeting, when: 'once', next: 3000, meeting: { ...meeting.meeting!, attendees: ['dev'] } });
 		await clock.tickAsync(1750);
 		assert.strictEqual(sendDraft.callCount, 1);

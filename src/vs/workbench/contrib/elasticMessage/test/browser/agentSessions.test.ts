@@ -87,6 +87,18 @@ suite('Agent sessions', () => {
 		assert.ok(markdown(document, 0, 1, false).includes('title: ' + JSON.stringify(document.title)));
 	});
 
+	test('moving and retiring requirements keeps old links and rejects reused IDs', () => {
+		const second = { ...requirement, number: 1, rule: 'Second' };
+		const first = { ...requirement, number: 0 };
+		const reordered = { ...document, requirements: [second, first] };
+		const removed = { ...document, requirements: [second] };
+		const history = [document, reordered, removed];
+		checkPlan({ ...specified, specs: [{ history }] });
+		assert.throws(() => checkPlan({ ...specified, specs: [{ history, draft: reordered }] }), /retired/);
+		assert.throws(() => checkPlan({ ...specified, specs: [{ history, draft: { ...document, requirements: [second, second] } }] }), /duplicated/);
+		checkPlan({ ...specified, specs: [{ history, draft: { ...document, requirements: [second, { ...first, number: 2 }] } }] });
+	});
+
 	test('a draft preserves votes and adopting it invalidates linked work only', async () => {
 		const { window } = computer();
 		const { sessions, close } = await window(testWorkspace(shop));
@@ -309,6 +321,9 @@ suite('Agent sessions', () => {
 
 	test('uses only a record as Sona writes it, because names become files and arguments', () => {
 		const record = { folders: [shop.toString()], used: 1, agents: [agent('a')], running: ['a'], removed: [] };
+		for (const host of ['claude', 'codex', 'agy', 'pi', 'model', 'server', 'unknown']) {
+			assert.strictEqual(isRecord({ ...record, agents: [{ ...agent('a'), host, isolated: true }] }), ['claude', 'codex', 'agy', 'pi'].includes(host));
+		}
 		const work = { role: '', objective: 'x', doneWhen: '', remind: false };
 		assert.deepStrictEqual([record, { ...record, goal: 'g', agents: [{ ...agent('a'), tasksFrom: ['b'], work }] }].map(isRecord), [true, true]);
 		assert.deepStrictEqual([

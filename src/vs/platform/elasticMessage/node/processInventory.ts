@@ -1,4 +1,5 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
+import { randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { isAbsolute, relative, sep } from 'path';
 import { IProcessReport, IProcessRow, IProcessSample } from '../common/elasticMessage.js';
@@ -77,13 +78,19 @@ export async function scanProcesses(cache = new ListenerDirectories()): Promise<
 }
 
 interface Owner { name: string; pid: number }
-interface Tracked { owner: Owner; started: string; program: string }
+interface Tracked { owner: Owner; started: string; program: string; observed?: string; leftover: boolean }
 
 /** Only previously seen descendants can survive the loss of a launcher. Inferences never seed ownership. */
 export class ProcessInventory {
 	private tracked = new Map<number, Tracked>();
 	// CPU continuity is independent of ownership. An inferred listener cannot become a known descendant.
 	private quiet = new Map<number, { started: string; program: string; since: number }>();
+
+	canStop(pid: number, id: string, current: IProcess | undefined): boolean {
+		const tracked = this.tracked.get(pid);
+		return !!tracked?.leftover && !!tracked.observed && tracked.observed === id &&
+			!!current && current.pid === pid && !current.ended && tracked.started === current.started && tracked.program === current.program;
+	}
 
 	update(scan: Scan, roots: Owner[], folders: string[]): IProcessReport {
 		const { all, at, ports, dirs } = scan;
@@ -118,13 +125,16 @@ export class ProcessInventory {
 			}
 			const direct = source === 'tree';
 			const history = source === 'history';
+			const leftover = history && !!owner && live.get(owner.pid)?.name !== owner.name;
+			const old = this.tracked.get(p.pid);
+			const observed = old && old.started === p.started && old.program === p.program && old.owner.pid === owner?.pid && old.owner.name === owner?.name ? old.observed : undefined;
 			if (owner && p.started && (direct || history)) {
-				next.set(p.pid, { owner, started: p.started, program: p.program });
+				next.set(p.pid, { owner, started: p.started, program: p.program, leftover, observed: observed ?? (direct ? randomUUID() : undefined) });
 			}
 			rows.push({ pid: p.pid, parent: p.parent, program: p.program, agent: owner?.name, source,
 				confidence: direct ? 'confirmed' : history ? 'previously observed' : 'inferred',
 				observedAt: at, seconds: p.seconds, cpu: p.cpu, memory: p.memory, ports: ports && (ports.get(p.pid) ?? []),
-				quietSince, leftover: history && !!owner && live.get(owner.pid)?.name !== owner.name });
+				quietSince, leftover, stopId: leftover ? observed : undefined });
 		};
 		const queue = new Map(live);
 		for (const [pid, owner] of queue) {

@@ -5,24 +5,32 @@
 
 import './media/elasticMessage.css';
 import { $, addDisposableListener, append, clearNode, Dimension } from '../../../../base/browser/dom.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { dirname, join } from '../../../../base/common/path.js';
+import { URI } from '../../../../base/common/uri.js';
+import { ITerminalService } from '../../terminal/browser/terminal.js';
+import { engineProgram } from './agentNames.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { localize2 } from '../../../../nls.js';
+import { localize, localize2 } from '../../../../nls.js';
 import { Action2 } from '../../../../platform/actions/common/actions.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
+import { DraftInput, FormDraft, FormPane } from './formDraft.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { briefOf, IAgentGoals, LONGEST_BRIEF } from './agentGoals.js';
 import { IAgentSessions } from './agentSessions.js';
 import { IProjectState } from './projectState.js';
 import { displayName } from './elasticMessageModel.js';
+import { ReviewInput } from './reviewEditor.js';
 import { CandidateInput } from './designEditor.js';
-import { PageInput } from './pages.js';
+import { pageHeight, sectionBar } from './pages.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IElasticMessageService, IEmMessage } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -31,7 +39,15 @@ import { linked, requirements } from './specs.js';
 import { consensus } from './reviews.js';
 import { criteria, matchesTask, sprintTasks, emptyPlan, IPlan, IPlanTask, layers, objective, situation } from './plan.js';
 
-export class PlanInput extends PageInput {
+interface PlanEdit {
+	kind: 'task' | 'check' | 'feedback' | 'goal' | 'sprint';
+	session: string;
+	plan: IPlan;
+	task?: IPlanTask;
+	goal: string;
+}
+
+export class PlanInput extends DraftInput<FormDraft<PlanEdit>> {
 	override get typeId(): string { return 'sona.input.plan'; }
 	override getName(): string { return 'Plan'; }
 	override getIcon(): ThemeIcon { return Codicon.typeHierarchy; }
@@ -43,11 +59,11 @@ export class PlanAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor): Promise<void> {
-		await accessor.get(IEditorService).openEditor(new PlanInput(), { pinned: true, revealIfOpened: true });
+		await accessor.get(IEditorService).openEditor(new PlanInput(accessor.get(IDialogService)), { pinned: true, revealIfOpened: true });
 	}
 }
 
-export class PlanEditor extends EditorPane {
+export class PlanEditor extends FormPane<PlanEdit> {
 	static readonly ID = 'sona.editor.plan';
 	private page!: HTMLElement;
 	private notice!: HTMLElement;
@@ -62,34 +78,72 @@ export class PlanEditor extends EditorPane {
 		group: IEditorGroup,
 		@ITelemetryService telemetry: ITelemetryService,
 		@IThemeService theme: IThemeService,
-		@IStorageService storage: IStorageService,
+		@ICommandService private readonly commands: ICommandService,
+		@IStorageService private readonly reviewStorage: IStorageService,
 		@IEditorService private readonly editors: IEditorService,
+		@IDialogService private readonly dialogs: IDialogService,
 		@IAgentSessions private readonly sessions: IAgentSessions,
 		@IAgentGoals private readonly goals: IAgentGoals,
 		@IElasticMessageService private readonly service: IElasticMessageService,
 		@IWorkspaceContextService private readonly workspace: IWorkspaceContextService,
 		@IWorkspaceTrustManagementService private readonly trust: IWorkspaceTrustManagementService,
+		@ITerminalService private readonly terminals: ITerminalService,
 		@IProjectState private readonly projectState: IProjectState,
 	) {
-		super(PlanEditor.ID, group, telemetry, theme, storage);
+		super(PlanEditor.ID, group, telemetry, theme, reviewStorage);
 		this._register(sessions.onDidChangePlan(() => this.refresh()));
 		this._register(projectState.model.onDidChange(() => this.refresh()));
 		this._register(goals.onDidChange(() => this.refresh()));
 		this._register(sessions.onDidChange(() => {
-			this.editing = false;
-			if (this.notice) { this.notice.textContent = ''; }
-			this.refresh();
+			if (this.content) { this.showForm(this.editor?.draft); }
 		}));
 	}
 
+	private pending?: PlanEdit;
+
+	protected showForm(draft?: FormDraft<PlanEdit>): void {
+		this.editing = false;
+		this.pending = undefined;
+		this.notice.textContent = '';
+		if (!this.ready || !draft) { this.refresh(); return; }
+		const { kind, session, plan, task, goal } = draft.data;
+		if (session !== this.sessions.id || plan !== this.plan || goal !== this.goals.goal ||
+			(kind === 'check' && !this.trust.isWorkspaceTrusted())) {
+			this.editing = true;
+			this.reset();
+			this.unavailable(this.content, draft);
+			return;
+		}
+		switch (kind) {
+			case 'task': this.edit(task); break;
+			case 'goal': this.editGoal(); break;
+			case 'sprint': this.editSprint(); break;
+			case 'feedback': this.editFeedback(task!); break;
+			case 'check': this.editCheck(task!); break;
+		}
+	}
+
+	private beginEdit(kind: PlanEdit['kind'], task?: IPlanTask): void {
+		this.editing = true;
+		this.reset();
+		this.pending = { kind, task, session: this.sessions.id, plan: this.plan, goal: this.goals.goal };
+	}
+
+	private endEdit(): void {
+		this.finishForm();
+		this.editing = false;
+		this.pending = undefined;
+	}
+
 	protected createEditor(parent: HTMLElement): void {
+		this._register(sectionBar(parent, this.getId(), this.commands));
 		this.page = append(parent, $('.elastic-message-page.sona-plan', { tabindex: -1 }));
 		this.notice = append(this.page, $('.notice', { role: 'status' }));
 		this.content = append(this.page, $('div'));
-		this.sessions.ready.then(() => { this.ready = true; this.refresh(); }, error => this.notice.textContent = error.message);
+		this.sessions.ready.then(() => { this.ready = true; this.showForm(this.editor?.draft); }, error => this.notice.textContent = error.message);
 	}
 
-	layout(size: Dimension): void { this.page.style.height = size.height + 'px'; }
+	layout(size: Dimension): void { this.page.style.height = pageHeight(this.page, size); }
 	override focus(): void { super.focus(); this.page.focus(); }
 
 	private get plan(): IPlan { return this.sessions.record?.plan ?? emptyPlan; }
@@ -100,7 +154,8 @@ export class PlanEditor extends EditorPane {
 		this.controls.add(addDisposableListener(button, 'click', async () => {
 			if (this.busy) { return; }
 			const session = this.sessions.id;
-			this.busy = true;
+			const editor = this.editor!;
+			editor.busy = this.busy = true;
 			this.notice.textContent = '';
 			this.content.inert = true;
 			try {
@@ -111,7 +166,7 @@ export class PlanEditor extends EditorPane {
 					this.page.scrollTop = 0;
 				}
 			} finally {
-				this.busy = false;
+				editor.busy = this.busy = false;
 				this.content.inert = false;
 				this.refresh();
 				if (this.editing && !this.notice.textContent) {
@@ -238,20 +293,7 @@ export class PlanEditor extends EditorPane {
 			}, true);
 			complete.disabled = !matchesTask(t, this.goals.workOf(t.owner), this.plan) || (!!t.mr && !this.accepted(t));
 			if (matchesTask(t, this.goals.workOf(t.owner), this.plan)) {
-				this.button(actions, 'Send feedback & resume', () => {
-					this.editing = true;
-					this.reset();
-					const input = this.field('Failure or new evidence for ' + displayName(t.owner), '');
-					input.maxLength = 1500;
-					this.button(this.content, 'Send & resume', async () => {
-						if (!input.value.trim() || !this.plan.tasks.includes(t) || !matchesTask(t, this.goals.workOf(t.owner), this.plan)) {
-							throw new Error('Enter feedback for the current assignment.');
-						}
-						await this.wake(t.owner, input.value.trim());
-						this.editing = false;
-					}, true);
-					this.button(this.content, 'Cancel', () => { this.editing = false; });
-				});
+				this.button(actions, 'Send feedback & resume', () => this.editFeedback(t));
 			}
 			this.button(actions, 'Refresh brief', async () => {
 				const session = this.sessions.id;
@@ -302,8 +344,7 @@ export class PlanEditor extends EditorPane {
 	}
 
 	private editSprint(): void {
-		this.editing = true;
-		this.reset();
+		this.beginEdit('sprint');
 		const plan = this.plan;
 		const goal = this.field('Sprint goal', plan.sprintGoal ?? '');
 		const definition = this.field('Definition of Done', plan.definition ?? '');
@@ -311,9 +352,10 @@ export class PlanEditor extends EditorPane {
 		const row = append(this.content, $('.line'));
 		this.button(row, 'Save sprint', async () => {
 			await this.sessions.savePlan({ ...plan, sprintGoal: goal.value.trim(), definition: definition.value.trim() }, plan);
-			this.editing = false;
+			this.endEdit();
 		}, true);
-		this.button(row, 'Cancel', () => { this.editing = false; });
+		this.button(row, 'Cancel', () => { this.endEdit(); });
+		this.track(this.content, this.pending!, this.editor?.draft);
 	}
 
 	private reviewers(owner: string): string[] {
@@ -392,11 +434,109 @@ export class PlanEditor extends EditorPane {
 			!!t.mr?.reviewers.every(name => this.reviewers(t.owner).includes(name)) && this.ballots(t).approved;
 	}
 
+	private readonly checks = new Map<string, CancellationTokenSource>();
+
+	private mergeCheck(card: HTMLElement, t: IPlanTask): void {
+		const { source, target } = t.mr!;
+		const session = this.sessions.id;
+		const id = JSON.stringify([session, t.id, source, target]);
+		const active = this.checks.get(id);
+		if (active) {
+			this.button(card, active.token.isCancellationRequested ? 'Cancelling check…' : 'Cancel merge check', () => active.cancel()).disabled = active.token.isCancellationRequested;
+			return;
+		}
+		this.button(card, 'Run merge check', () => this.editCheck(t));
+	}
+
+	private editFeedback(t: IPlanTask): void {
+		this.beginEdit('feedback', t);
+		const input = this.field('Failure or new evidence for ' + displayName(t.owner), '');
+		input.maxLength = 1500;
+		this.button(this.content, 'Send & resume', async () => {
+			if (!input.value.trim() || !this.plan.tasks.includes(t) || !matchesTask(t, this.goals.workOf(t.owner), this.plan)) {
+				throw new Error('Enter feedback for the current assignment.');
+			}
+			await this.wake(t.owner, input.value.trim());
+			this.endEdit();
+		}, true);
+		this.button(this.content, 'Cancel', () => { this.endEdit(); });
+		this.track(this.content, this.pending!, this.editor?.draft);
+	}
+
+	private editCheck(t: IPlanTask): void {
+		const { source, target } = t.mr!;
+		const session = this.sessions.id;
+		const id = JSON.stringify([session, t.id, source, target]);
+		const folder = this.project(t);
+		const current = () => {
+			if (!this.trust.isWorkspaceTrusted() || session !== this.sessions.id || !this.plan.tasks.includes(t) || this.project(t) !== folder ||
+				!this.workspace.getWorkspace().folders.some(f => f.uri.scheme === 'file' && f.uri.fsPath === folder)) {
+				throw new Error('Reopen the current merge request in a trusted project.');
+			}
+		};
+		current();
+		this.beginEdit('check', t);
+		append(this.content, $('h3', undefined, 'Check ' + source + ' → ' + target));
+		append(this.content, $('p', undefined, 'Runs your command in a temporary checkout with your permissions. Starting retires the previous build. Logs open in a terminal. Use Ctrl+C there or cancel from Plan.'));
+		const command = append(this.content, $<HTMLInputElement>('input', { 'aria-label': 'Test command', placeholder: 'Test command, e.g. npm test' }));
+		const protectedPaths = append(this.content, $<HTMLTextAreaElement>('textarea', { rows: 3, 'aria-label': 'Protected paths', placeholder: 'Optional protected paths, one per line' }));
+		this.button(this.content, 'Start check', async () => {
+			const test = command.value.trim();
+			const paths = protectedPaths.value.split('\n').map(s => s.trim()).filter(Boolean);
+			if (!test || paths.some(s => s.startsWith('/') || s.startsWith('--') || s.split('/').includes('..'))) { throw new Error('Enter a test command and use project-relative protected paths.'); }
+			const args = [source, target, ...paths.flatMap(path => ['--protect', path]), '/bin/sh', '-c', test];
+			if ([folder, ...args].some(value => value.includes('$' + '{') || /[\x00-\x1f\x7f]/.test(value))) { throw new Error('Control characters and terminal variable substitutions are unsupported.'); }
+			current();
+			const answer = await this.dialogs.confirm({ type: 'warning', message: 'Run code from this candidate?', detail: [folder, source + ' → ' + target, test, ...paths.map(s => 'Protect ' + s)].join('\n'), primaryButton: 'Run check' });
+			if (!answer.confirmed) { return; }
+			current();
+			const terminal = await this.terminals.createTerminal({ config: {
+				name: 'Merge check T' + t.id, executable: join(dirname(engineProgram()), 'merge-check'), args,
+				cwd: URI.file(folder), isTransient: true, waitOnExit: true,
+			} });
+			const cancel = new CancellationTokenSource();
+			this.checks.set(id, cancel);
+			cancel.token.onCancellationRequested(() => { void terminal.sendText('\x03', false); });
+			let done = false;
+			const finish = (success: boolean) => {
+				if (done) { return; }
+				done = true;
+				this.checks.delete(id);
+				const cancelled = cancel.token.isCancellationRequested;
+				cancel.dispose();
+				if (session !== this.sessions.id || this._store.isDisposed) { return; }
+				this.notice.textContent = cancelled ? 'Check cancelled. Inspect the terminal for cleanup.' : success ? 'Check passed. Open the review or check the new build.' : 'Check failed. See the terminal for details.';
+				this.refresh();
+			};
+			terminal.store.add(terminal.onExit(code => finish(code === 0)));
+			terminal.store.add(terminal.onDisposed(() => finish(false)));
+			if (terminal.exitCode !== undefined) { finish(terminal.exitCode === 0); }
+			this.endEdit();
+			await this.terminals.focusInstance(terminal);
+		}, true);
+		this.button(this.content, 'Cancel', () => { this.endEdit(); });
+		this.track(this.content, this.pending!, this.editor?.draft);
+	}
+
 	private review(card: HTMLElement, t: IPlanTask, assigned: boolean): void {
 		const mr = t.mr!;
 		append(card, $('p', undefined, mr.source + ' → ' + mr.target + ' · ' + mr.reviewers.join(', ')));
 		const snapshot = mr.round;
 		if (snapshot) {
+			this.button(card, 'Review changes', async () => {
+				const session = this.sessions.id;
+				const folder = this.project(t);
+				const files = await this.service.getCandidateDiff(folder, mr.source, mr.target, snapshot.candidate);
+				if (session !== this.sessions.id || !this.plan.tasks.includes(t) || this.project(t) !== folder) { throw new Error('Review changed. Reopen the current round.'); }
+				const review = { session, folder, task: t.id, owner: t.owner, source: mr.source, target: mr.target, round: snapshot.id, commit: snapshot.candidate };
+				const confirmDiscard = async () => (await this.dialogs.confirm({
+					type: 'warning',
+					message: localize('discardReview', "Discard unsent review comments?"),
+					detail: localize('discardReviewDetail', "Closing the selected reviews will discard unsent comments and unfinished text."),
+					primaryButton: localize('discardReviewButton', "Discard comments")
+				})).confirmed;
+				await this.editors.openEditor(new ReviewInput(review, files, confirmDiscard, this.reviewStorage), { pinned: true, revealIfOpened: true });
+			});
 			this.button(card, 'Preview candidate', async () => {
 				const session = this.sessions.id;
 				const blobs = await this.service.getCandidateDesign(this.project(t), snapshot.candidate);
@@ -410,7 +550,7 @@ export class PlanEditor extends EditorPane {
 			return;
 		}
 		if (!assigned || !matchesTask(t, this.goals.workOf(t.owner), this.plan)) { return; }
-		append(card, $('p.detail', undefined, 'Run sona/check-merge.mjs manually with the source, target and trusted check command. Then open a review.'));
+		this.mergeCheck(card, t);
 		this.button(card, mr.round ? 'Check build' : 'Open review', async () => {
 			const plan = this.plan;
 			const session = this.sessions.id;
@@ -441,8 +581,7 @@ export class PlanEditor extends EditorPane {
 	}
 
 	private editGoal(): void {
-		this.editing = true;
-		this.reset();
+		this.beginEdit('goal');
 		const goal = this.field('Session goal', this.goals.goal);
 
 		append(this.content, $('p.detail', undefined, 'This updates the brief of every agent in the session.'));
@@ -455,14 +594,14 @@ export class PlanEditor extends EditorPane {
 			await this.goals.setSessionGoal(value);
 			if (session !== this.sessions.id) { return; }
 			await this.sessions.savePlan(this.plan, this.plan);
-			this.editing = false;
+			this.endEdit();
 		}, true);
-		this.button(row, 'Cancel', () => { this.editing = false; });
+		this.button(row, 'Cancel', () => { this.endEdit(); });
+		this.track(this.content, this.pending!, this.editor?.draft);
 	}
 
 	private edit(task?: IPlanTask): void {
-		this.editing = true;
-		this.reset();
+		this.beginEdit('task', task);
 		const plan = this.plan;
 		append(this.content, $('h2', undefined, task ? 'Edit T' + task.id : 'Add task'));
 		const title = this.field('Objective', task?.title ?? '');
@@ -478,7 +617,7 @@ export class PlanEditor extends EditorPane {
 		sprint.checked = !!task?.sprint;
 		append(this.content, $('p.detail', undefined, 'Optional Git review · fill both branches and select one or more Merge Request Reviewers from the owner’s folder. All must agree.'));
 		const source = this.field('Source branch', task?.mr?.source ?? '');
-		const useCheckout = this.button(this.content, 'Use owner branch', () => { source.value = 'sona/' + this.sessions.id + '/' + owner.value; });
+		const useCheckout = this.button(this.content, 'Use owner branch', () => { source.value = 'sona/' + this.sessions.id + '/' + owner.value; source.dispatchEvent(new Event('input', { bubbles: true })); });
 		const showCheckout = () => {
 			useCheckout.hidden = !this.sessions.record?.agents.some(agent => agent.name === owner.value && agent.isolated);
 			useCheckout.value = 'sona/' + this.sessions.id + '/' + owner.value;
@@ -525,15 +664,16 @@ export class PlanEditor extends EditorPane {
 			}
 			const item = { links: [...links], sprint: sprint.checked, mr, id: task?.id ?? plan.next, title: title.value.trim(), doneWhen: done.value.trim(), owner: owner.value, needs: [...selected], done: false };
 			await this.sessions.savePlan(task ? { ...plan, tasks: plan.tasks.map(t => t === task ? item : t) } : { ...plan, next: plan.next + 1, tasks: [...plan.tasks, item] }, plan);
-			this.editing = false;
+			this.endEdit();
 		}, true);
-		this.button(row, 'Cancel', () => { this.editing = false; });
+		this.button(row, 'Cancel', () => { this.endEdit(); });
 		if (task) {
 			this.button(row, 'Remove task', async () => {
 				if (plan !== this.plan) { throw new Error('Plan changed. Cancel and reopen.'); }
 				await this.sessions.savePlan({ ...plan, tasks: plan.tasks.filter(t => t !== task) }, plan);
-				this.editing = false;
+				this.endEdit();
 			});
 		}
+		this.track(this.content, this.pending!, this.editor?.draft);
 	}
 }

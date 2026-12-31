@@ -65,8 +65,10 @@ suite('ElasticMessageModel', () => {
 		const messages = store.add(new Emitter<readonly IEmMessage[]>());
 		const service: IElasticMessageService = {
 			_serviceBrand: undefined,
+			clientAccess: async () => { throw new Error('Disabled'); },
 			onDynamicDidChangeState: () => state.event,
 			onDynamicDidReceiveMessages: () => messages.event,
+			getCandidateDiff: async () => [],
 			getCandidateDesign: async () => ({}),
 			getInferenceCatalog: async () => { throw new Error('Unavailable'); },
 			saveInferenceSettings: async () => {},
@@ -78,8 +80,10 @@ suite('ElasticMessageModel', () => {
 			sendDraft: async () => '',
 			reviewProject: async () => ({ text: '' }),
 			launchInference: async () => [],
+			inspectWorktree: async () => { throw new Error('No repository'); },
 			agentWorktree: async () => { throw new Error('No repository'); },
 			getMergeBuild: async () => { throw new Error('No build'); },
+			stopLeftover: async () => { throw new Error(); },
 			getCommands: async () => ({ samples: {}, rows: [] }),
 			getHome: async () => '/sessions',
 			getOpen: async () => [],
@@ -163,6 +167,12 @@ suite('ElasticMessageModel', () => {
 		assert.deepStrictEqual([model.needsYou.map(r => r.id), model.open.map(r => r.id)], [['1', '3'], ['2', '4']]);
 		assert.deepStrictEqual(new Set([request('', 'uncertain'), request('', 'escalated', 2), request('', 'escalated')].map(whyStopped)).size, 3);
 		assert.deepStrictEqual(new Set([null, 'undelivered', 'not_accepted', 'unresolved', 'time_unknown'].map(why => whyStopped({ ...request('', 'uncertain'), why }))).size, 5);
+	});
+
+	test('an interrupted question explains the conversation change while a task warns about earlier work', () => {
+		const task = request('r', 'uncertain', 0, 'architect');
+		assert.strictEqual(whyStopped({ ...task, kind: 'ask' }), 'Architect switched conversations before answering.');
+		assert.match(whyStopped(task), /Some changes may already have been made/);
 	});
 
 	test('a decision names the attempt and the findings that were shown', () => {

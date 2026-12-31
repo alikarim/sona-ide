@@ -1270,3 +1270,43 @@
 .sona-project-context .observation { display: flex; gap: 12px; align-items: baseline; border-bottom: 1px solid var(--vscode-panel-border); padding: 9px 0; overflow-wrap: anywhere; }
 .sona-project-context .observation time { flex: none; }
 .sona-project-context .observation span:last-child { margin-left: auto; text-align: right; }
+
+.sona-live .monitor-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.sona-live .monitor-tabs button, .sona-live .stop-leftover {
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: 4px;
+	padding: 4px 8px;
+	cursor: pointer;
+	color: var(--vscode-foreground);
+	background: var(--vscode-button-secondaryBackground);
+}
+.sona-live .monitor-tabs button[aria-pressed=true] {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+.sona-live .stop-leftover { margin-inline-start: 8px; }
+
+/* One row even in a narrow editor. The paired pageHeight reserves 36px. */
+.sona-section {
+	display: flex;
+	height: 36px;
+	box-sizing: border-box;
+	overflow-x: auto;
+	gap: 12px;
+	padding: 0 16px;
+	border-bottom: 1px solid var(--vscode-panel-border);
+}
+.sona-section button {
+	flex: none;
+	background: transparent;
+	border: 0;
+	border-bottom: 2px solid transparent;
+	color: var(--vscode-descriptionForeground);
+	cursor: pointer;
+	font: inherit;
+}
+.sona-section button:hover, .sona-section button[aria-pressed="true"] {
+	color: var(--vscode-foreground);
+	border-bottom-color: var(--vscode-focusBorder);
+}
+.sona-section button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -3px; }

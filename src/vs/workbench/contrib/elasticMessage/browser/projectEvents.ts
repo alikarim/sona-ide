@@ -79,6 +79,7 @@ export class ProjectEvents extends Disposable {
 		const rearmed = old?.when === 'once' && !old.enabled && rule.when === 'once' && rule.enabled
 			&& old.next !== rule.next && rule.next! > Date.now();
 		const next = { ...rule, count: resetRuns || rearmed ? 0 : old?.count ?? 0, last: old?.last };
+		if (next.action === 'start_meeting' && next.logOnly) { throw new Error('Review the draft in Meetings before scheduling.'); }
 		if (old?.count && !next.count) {
 			this.record({ at: Date.now(), event: rule.when, rule: rule.name, result: rearmed ? 'One-time rule rescheduled' : 'Run count reset' });
 		}
@@ -86,6 +87,7 @@ export class ProjectEvents extends Disposable {
 		else { this.book.rules.push(next); }
 		this.commit();
 		this.project.refresh();
+		return next;
 	}
 
 	remove(rule: Schedule) {
@@ -132,6 +134,10 @@ export class ProjectEvents extends Disposable {
 			this.pending = new Set();
 			const saved = this.storage.getObject<Book>(this.key, StorageScope.PROFILE);
 			this.book = { rules: saved?.rules?.filter(r => !validate(r) && Number.isSafeInteger(r.count) && r.count >= 0).slice(0, 50) ?? [], log: saved?.log?.slice(0, 300) ?? [] };
+			// Earlier versions saved simulations. Keep them as drafts until reviewed.
+			for (const rule of this.book.rules) {
+				if (rule.action === 'start_meeting' && rule.logOnly) { rule.enabled = false; }
+			}
 		}
 		const verification = Math.min(this.orchestrator.check(s), this.meetings.check());
 		const last = this.log[0];
@@ -200,7 +206,7 @@ export class ProjectEvents extends Disposable {
 			: r.when === 'agent.idle' && work?.remind ? 'Goal reminder enabled'
 			: guard(s, name, work, r.task);
 		if (reason) { return log('Skipped · ' + reason); }
-		if (r.logOnly) { return log('Log Only · ' + (meeting ? 'Would start meeting' : review ? 'Would review' : instruct ? 'Would instruct' : 'Would notify')); }
+		if (r.logOnly) { return log('Log Only · ' + (review ? 'Would review' : instruct ? 'Would instruct' : 'Would notify')); }
 		if (meeting) {
 			if (!this.trust.isWorkspaceTrusted() || this.pending.size) { return log('Skipped · untrusted workspace or instruction pending'); }
 			const reason = this.meetings.start(r, at, () => {

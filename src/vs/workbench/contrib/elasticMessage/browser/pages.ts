@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/elasticMessage.css';
-import { $, append, Dimension, reset } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, Dimension, reset } from '../../../../base/browser/dom.js';
 import { SelectBox } from '../../../../base/browser/ui/selectBox/selectBox.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -12,6 +12,9 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
+import { localize } from '../../../../nls.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
@@ -29,6 +32,38 @@ export abstract class PageInput extends EditorInput {
 	override get capabilities(): EditorInputCapabilities { return super.capabilities | EditorInputCapabilities.Singleton; }
 	override get resource(): URI { return URI.from({ scheme: 'sona', path: this.typeId }); }
 	override matches(other: EditorInput | IUntypedEditorInput): boolean { return super.matches(other) || other instanceof EditorInput && other.typeId === this.typeId; }
+}
+
+const sections = [
+	[['projectContext', localize('context', "Project Context")], ['roles', localize('roles', "Roles")], ['inference', localize('models', "Models")]],
+	[['specs', localize('specs', "Specs")], ['models', localize('dataModels', "Data Models")], ['preview', localize('preview', "Preview")]],
+	[['plan', localize('planning', "Plan and merge requests")], ['tasks', localize('tasks', "Agent delegations")]],
+	[['events', localize('events', "Events and Orchestrator")], ['meetings', localize('meetings', "Meetings")]],
+];
+
+/** Keep navigation outside the content that a page redraws. Commands reuse the existing pinned editors. */
+export function sectionBar(parent: HTMLElement, editor: string, commands: ICommandService, workspace?: IWorkspaceContextService): DisposableStore {
+	const store = new DisposableStore();
+	const section = sections.find(group => group.some(([id]) => editor === 'sona.editor.' + id));
+	if (!section) { return store; }
+	const bar = append(parent, $('nav.sona-section', { 'aria-label': localize('pages', "Related pages") }));
+	for (const [id, title] of section) {
+		const active = editor === 'sona.editor.' + id;
+		const button = append(bar, $<HTMLButtonElement>('button', { type: 'button', 'aria-pressed': String(active) }, title));
+		store.add(addDisposableListener(button, 'click', () => {
+			if (!active) { void commands.executeCommand('elasticMessage.' + id); }
+		}));
+		if (workspace && id === 'projectContext') {
+			const update = () => button.hidden = !workspace.getWorkspace().folders.length;
+			store.add(workspace.onDidChangeWorkspaceFolders(update));
+			update();
+		}
+	}
+	return store;
+}
+
+export function pageHeight(page: HTMLElement, size: Dimension): string {
+	return Math.max(0, size.height - (page.previousElementSibling?.classList.contains('sona-section') ? 36 : 0)) + 'px';
 }
 
 export interface IPageContent {
@@ -120,7 +155,7 @@ export abstract class LivePage extends EditorPane {
 	}
 
 	layout(dimension: Dimension): void {
-		this.page.style.height = `${dimension.height}px`;
+		this.page.style.height = pageHeight(this.page, dimension);
 	}
 
 	protected update(): void {

@@ -13,6 +13,8 @@ import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId } from '../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IElasticMessageService } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -68,6 +70,8 @@ export class MonitorEditor extends LivePage {
 		@IStorageService storageService: IStorageService,
 		@IProjectState project: IProjectState,
 		@IContextViewService contextViewService: IContextViewService,
+		@IElasticMessageService private readonly engine: IElasticMessageService,
+		@IDialogService private readonly dialogs: IDialogService,
 		@IAgentGoals private readonly goals: IAgentGoals,
 		@IAgentActivity private readonly activity: IAgentActivity,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
@@ -82,7 +86,18 @@ export class MonitorEditor extends LivePage {
 		this.watching.value = visible ? this.project.watchMonitor() : undefined;
 	}
 
+	private tab = 'Overview';
 	protected createFilters(container: HTMLElement): void {
+		const tabs = append(container, $('.monitor-tabs', { role: 'group', 'aria-label': 'Monitor sections' }));
+		const buttons = ['Overview', 'Processes', 'Usage & Cost', 'Timeline', 'All'].map(name => {
+			const button = append(tabs, $<HTMLButtonElement>('button', { type: 'button', 'aria-pressed': String(name === this.tab) }, name));
+			this._register(addDisposableListener(button, 'click', () => {
+				this.tab = name;
+				for (const other of buttons) { other.setAttribute('aria-pressed', String(other === button)); }
+				this.update();
+			}));
+			return button;
+		});
 		this.select(container, localize('range', "Time"), [localize('range.hour', "Last Hour"), localize('range.hours', "Last 8 Hours"), localize('range.day', "Last 24 Hours"), localize('range.week', "Last 7 Days")], index => this.range = RANGES[index], 1);
 	}
 
@@ -90,7 +105,7 @@ export class MonitorEditor extends LivePage {
 		const { agents, requests } = this.project.snapshot.state;
 		const expired = [...(this.project.snapshot.warnings?.values() ?? [])].map(w => w.resetsAt !== undefined && w.resetsAt <= now);
 		return {
-			key: [expired, this.project.settings.telemetry, this.project.snapshot.telemetry, [...this.project.snapshot.terminals ?? []], agents, requests, agents.map(({ name }) => [this.goals.workOf(name), this.goals.hasStopped(name)]), this.range, this.project.snapshot.sampledAt, [...this.project.snapshot.observations], this.activity.spans.length, Math.floor(now / 15_000)],
+			key: [this.tab, expired, this.project.settings.telemetry, this.project.snapshot.telemetry, [...this.project.snapshot.terminals ?? []], agents, requests, agents.map(({ name }) => [this.goals.workOf(name), this.goals.hasStopped(name)]), this.range, this.project.snapshot.sampledAt, [...this.project.snapshot.observations], this.activity.spans.length, Math.floor(now / 15_000)],
 			draw: () => this.render(now),
 		};
 	}
@@ -100,6 +115,10 @@ export class MonitorEditor extends LivePage {
 		const agents = [...state.agents].sort((a, b) => Number(a.state === 'gone') - Number(b.state === 'gone') || a.name.localeCompare(b.name));
 		if (!agents.length && !this.project.snapshot.inventory?.rows.length) {
 			return [$('p.detail', undefined, state.connected ? localize('monitor.empty', "No agent works in this session yet. From the first one on, this page shows who works, rests or waits.") : state.problem ?? localize('connecting', "Connecting to the Elastic Message broker…"))];
+		}
+		if (this.tab === 'Processes' || this.tab === 'Usage & Cost') {
+			const content = this.tab === 'Processes' ? this.processOverview(now) : this.usage();
+			return content.length ? content : [$('p.detail', undefined, this.tab === 'Processes' ? 'No processes observed.' : 'No usage samples. Enable local reporting in Project Context → Monitoring.')];
 		}
 		const from = now - this.range;
 		const spans = this.activity.spans;
@@ -112,7 +131,7 @@ export class MonitorEditor extends LivePage {
 		const resting = running.filter(({ state }) => state === 'idle').map(({ name }) => sinceWhen(spans, name)).sort((a, b) => (a?.at ?? now) - (b?.at ?? now))[0];
 		const attention = this.attention(now);
 		const leftovers = this.project.snapshot.inventory?.rows.filter(row => row.leftover).length ?? 0;
-		return [
+		const content = [
 			$('.tiles', undefined,
 				this.tile(localize('tile.working', "Working Now"), String(count('working')), localize('tile.working.detail', "of {0} running", running.length)),
 				this.tile(localize('tile.idle', "Idle"), String(count('idle')), resting ? 'longest now ' + (resting.exact ? '' : '≥ ') + elapsed(now - resting.at) : localize('tile.idle.none', "nobody rests")),
@@ -120,16 +139,16 @@ export class MonitorEditor extends LivePage {
 				this.tile(localize('tile.busy', "Time Working"), ran ? localize('percent', "{0} %", Math.round(total('working') / ran * 100)) : '–', localize('tile.busy.detail', "of the time agents ran")),
 				this.tile(localize('tile.lost', "Waited for You"), ran ? sumLabel(total('blocked')) : '–', localize('tile.lost.detail', "all agents together")),
 			),
-			...(leftovers ? [$('p.detail', undefined, 'Leftover processes · ' + leftovers + ' still running after their agent exited. Check Processes below.')] : []),
+			...(leftovers ? [$('p.detail', undefined, 'Leftover processes · ' + leftovers + ' still running after their agent exited. Open Processes to review.')] : []),
 			this.section(localize('monitor.attention', "Worth a Look"), attention.length ? this.list(attention) : leftovers ? $('p.detail', undefined, 'Review surviving processes before starting another agent.') : $('p.well', undefined, $(ThemeIcon.asCSSSelector(Codicon.pass)), localize('monitor.well', "Nothing stands out. No agent waits for you, and no request is stuck."))),
 			this.section(localize('monitor.commands', "Commands Running Now"), this.running(agents.map(({ name }) => name))),
-			...this.usage(),
-			...this.processOverview(now),
+			...(this.tab === 'All' ? [...this.usage(), ...this.processOverview(now)] : []),
 			this.section(localize('monitor.time', "Agents Over Time"), this.legend(),
 				$('p.detail', undefined, 'Idle total covers the selected range. Last idle shows the most recent completed idle period in that range. Hover or use the arrow keys to inspect each interval.'),
 				$('.strips', undefined, this.axis(from, now), ...rows.map(({ agent, segments, lastIdle }) => this.row(agent.name, agent.host, agent.state, segments, lastIdle, from, now)))),
 			$('p.detail', undefined, localize('monitor.what', "Gaps are unrecorded. ≥ marks a duration whose start or end was outside the recorded history.")),
 		];
+		return this.tab === 'Timeline' ? content.slice(-2) : content;
 	}
 
 	private attention(now: number): IAttention[] {
@@ -252,6 +271,18 @@ export class MonitorEditor extends LivePage {
 				const quiet = row.quietSince !== undefined && now - row.quietSince >= 300000;
 				const status = [row.leftover ? 'Leftover' : row.source === 'history' ? 'Detached' : '', row.ports?.length ? 'Listening' : '', quiet ? 'Low CPU ≥5m' : ''].filter(Boolean);
 				const program = $('td', undefined, row.program + ' · ' + row.pid);
+				const stopId = row.stopId;
+				if (stopId && row.leftover && row.source === 'history' && row.confidence === 'previously observed') {
+					const session = this.project.snapshot.session;
+					const stop = append(program, $<HTMLButtonElement>('button', { type: 'button', class: 'stop-leftover' }, 'Stop process'));
+					this.inContent.add(addDisposableListener(stop, 'click', async () => {
+						if (!session || !(await this.dialogs.confirm({ type: 'warning', message: 'Stop ' + row.program + ' (PID ' + row.pid + ')?',
+							detail: 'Previously observed under ' + row.agent + '. Unsaved work may be lost. Sends SIGTERM to this process only.', primaryButton: 'Stop process' })).confirmed) { return; }
+						if (session !== this.project.snapshot.session) { return; }
+						try { await this.engine.stopLeftover(session, row.pid, stopId); }
+						catch (error) { await this.dialogs.error('Could not stop this process.', error.message); }
+					}));
+				}
 				program.style.paddingLeft = Math.min(6, depth) * 14 + 'px';
 				body.append($('tr', undefined, $('th', { scope: 'row' }, name ? displayName(name) : 'Unassigned'), program,
 					...[status.join(' · ') || 'Running', ports || '–', durationLabel(row.seconds * 1000), Math.round(row.cpu) + '%', memoryLabel(row.memory), row.confidence + ' · ' + row.source].map(text => $('td', undefined, text))));

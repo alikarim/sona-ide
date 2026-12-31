@@ -37,7 +37,7 @@ export interface IAgentGoals {
 	set(agent: string, goal: string, work: IAgentWork, current?: () => boolean): Promise<void>;
 	setReached(agent: string, reached: boolean): Promise<void>;
 	/** Wakes an agent that rests, with one short text. It costs a turn. */
-	remind(agent: string, feedback?: string, automatic?: () => boolean): Promise<void>;
+	remind(agent: string, feedback?: string, automatic?: () => boolean, beforePublish?: () => Promise<void>): Promise<void>;
 	/** Rewrite the current assignment without cancelling pending feedback. */
 	refreshBrief(agent: string): Promise<void>;
 	/** Before the agent starts, so that it knows what for. */
@@ -51,6 +51,11 @@ const TAKEN_WITHIN = 10_000;
 export { LONGEST_BRIEF };
 
 const REMINDER = 'You are resting, and your objective is still open. If something is left to do, go on with it. If the objective is reached, or you need something from me, say so in one or two sentences and stop.';
+
+export function withReview(brief: string, candidate?: string): string {
+	const context = candidate ? 'Sona review already open for ' + candidate + '. Do not resubmit or merge. Report blockers to the owner.\n' : '';
+	return context.length + brief.length <= LONGEST_BRIEF ? context + brief : brief;
+}
 
 /** From the top down: the session, the role, the objective. It is part of every turn, so it is short. */
 export function briefOf(goal: string, work: IAgentWork | undefined): string {
@@ -179,10 +184,10 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 		return !task || task.done || task.owner !== name || !matchesTask(task, work, plan);
 	}
 
-	async remind(agent: string, feedback?: string, automatic?: () => boolean): Promise<void> {
+	async remind(agent: string, feedback?: string, automatic?: () => boolean, beforePublish?: () => Promise<void>): Promise<void> {
 		const work = this.workOf(agent);
 		if (!work?.objective || work.reached || this.outdated(agent, work)) {
-			if (automatic && feedback) { throw new Error('No matching open assignment.'); }
+			if (feedback) { throw new Error('No matching open assignment.'); }
 			return;
 		}
 		const home = this.sessions.home;
@@ -199,7 +204,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 			// Only an ordinary wake can be replaced. The engine deletes the file on pickup.
 			const previous = this.pending.get(key);
 			const destination = joinPath(home, 'briefs', agent + '.now');
-			if ((automatic || !previous || previous.feedback) && await this.fileService.exists(destination)) {
+			if ((beforePublish || automatic || !previous || previous.feedback) && await this.fileService.exists(destination)) {
 				throw new Error('The previous message is still waiting. Your draft is here. Send it again after the agent takes the first message.');
 			}
 			// Stage outside the session queue. Only the final rename is visible to EM.
@@ -211,7 +216,11 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 				published = await this.sessions.publishReminder(agent, work, current, async () => {
 					await refuseLinks(this.fileService, home, 'briefs', agent + '.now');
 					if (automatic && !automatic()) { throw new Error('The agent is no longer idle.'); }
-					await this.fileService.move(staged, destination, !automatic && !!previous && !previous.feedback);
+					if (beforePublish) {
+						await beforePublish();
+						await refuseLinks(this.fileService, home, 'briefs', agent + '.now');
+					}
+					await this.fileService.move(staged, destination, !beforePublish && !automatic && !!previous && !previous.feedback);
 				});
 				if (!published) { return stale(); }
 			} finally {
@@ -251,8 +260,7 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 		const task = work?.planTask ? this.sessions.record?.plan?.tasks.find(t => t.id === work.planTask) : undefined;
 		const round = task?.mr?.round;
 		const brief = briefOf(this.goal, work);
-		const context = round && !work?.reached ? 'Sona review already open for ' + round.candidate + '. Do not resubmit or merge. Report blockers to the owner.\n' : '';
-		const text = stale ? 'Stop this assignment. The plan or review changed. Wait for a new assignment. Do not send a vote.\n' : context.length + brief.length <= LONGEST_BRIEF ? context + brief : brief;
+		const text = stale ? 'Stop this assignment. The plan or review changed. Wait for a new assignment. Do not send a vote.\n' : withReview(brief, !work?.reached ? round?.candidate : undefined);
 		return this.writes.queue(key, async () => {
 			const pending = this.pending.get(key);
 			if (withdraw || stale || (pending && pending.goal !== this.goal)) {

@@ -11,6 +11,7 @@ import { Checkbox } from '../../../../base/browser/ui/toggle/toggle.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
 import { IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { defaultCheckboxStyles, defaultInputBoxStyles, defaultSelectBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
@@ -154,4 +155,42 @@ export async function editGoal(accessor: ServicesAccessor, agent: string): Promi
 	} finally {
 		store.dispose();
 	}
+}
+
+/** Compare the pinned assignment with the current template. Names can be reused after deletion. */
+export function roleUpdate(work: IAgentWork, roles: readonly IRole[], context: string): IAgentWork | undefined {
+	if (!work.roleId) { return undefined; }
+	const role = roles.find(r => r.id === work.roleId);
+	if (!role) { throw new Error(localize('role.missing', "The assigned role was removed. Use Goal to choose a role.")); }
+	const instructions = expandRole(role.instructions, projectBlocks(context));
+	if (role.name === work.role && instructions === (work.instructions ?? '')) { return undefined; }
+	return { ...work, role: role.name, instructions };
+}
+
+export async function refreshInstructions(accessor: ServicesAccessor, agent: string): Promise<void> {
+	const goals = accessor.get(IAgentGoals);
+	const sessions = accessor.get(IAgentSessions);
+	const roles = accessor.get(IAgentRoles);
+	const dialogs = accessor.get(IDialogService);
+	const before = goals.workOf(agent);
+	const goal = goals.goal;
+	const session = sessions.id;
+	const folder = sessions.record?.agents.find(a => a.name === agent)?.folder;
+	if (!before || !folder) { return; }
+	const current = () => sessions.id === session && goals.goal === goal && goals.workOf(agent) === before &&
+		sessions.record?.agents.some(a => a.name === agent && a.folder === folder) === true && !sessions.record.removed.includes(agent);
+	const read = async () => roleUpdate(before, await roles.all(), await roles.context(folder));
+	const next = await read();
+	if (!next || !current()) { return; }
+	const question = await dialogs.confirm({
+		message: localize('role.refresh', "Refresh the brief for {0}?", displayName(agent)),
+		detail: localize('role.replace', "Replace the assigned role and any individual edits with the following instructions. The objective stays the same. This does not start a new turn.\n\n{0}\n{1}", next.role, next.instructions ?? ''),
+		primaryButton: localize('role.confirm', "Refresh Brief")
+	});
+	if (!question.confirmed) { return; }
+	const latest = await read();
+	if (!current() || latest?.role !== next.role || latest.instructions !== next.instructions) {
+		throw new Error(localize('role.stale', "The role, project context or assignment changed. Review the brief again."));
+	}
+	await goals.set(agent, goal, next, current);
 }

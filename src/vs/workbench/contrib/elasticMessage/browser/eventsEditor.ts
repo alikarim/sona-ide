@@ -5,22 +5,26 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize2 } from '../../../../nls.js';
 import { Action2 } from '../../../../platform/actions/common/actions.js';
+import { questionInterval, questionLimit } from './orchestrator.js';
 import { validReview } from './orchestration.js';
 import { IElasticMessageService } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
+import { DraftInput, FormDraft, FormPane } from './formDraft.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { PageInput } from './pages.js';
+import { pageHeight, sectionBar } from './pages.js';
 import { IProjectEvents, ProjectEvents } from './projectEvents.js';
 import { IProjectState } from './projectState.js';
 import { advisory, Rule, Schedule, timed, Trigger, triggers, validate } from './eventRules.js';
 
-export class EventsInput extends PageInput {
+interface EventsEdit { session: string; old?: Schedule; resume?: boolean; orchestrator?: boolean }
+
+export class EventsInput extends DraftInput<FormDraft<EventsEdit>> {
 	override get typeId() { return 'sona.input.events'; }
 	override getName() { return 'Events'; }
 	override getIcon() { return Codicon.calendar; }
@@ -31,7 +35,7 @@ export class EventsAction extends Action2 {
 		super({ id: 'elasticMessage.events', title: localize2('events', "Events"), category: localize2('agents', "Agents"), icon: Codicon.calendar, f1: true });
 	}
 	async run(accessor: ServicesAccessor, section?: string) {
-		const editor = await accessor.get(IEditorService).openEditor(new EventsInput(), { pinned: true, revealIfOpened: true });
+		const editor = await accessor.get(IEditorService).openEditor(new EventsInput(accessor.get(IDialogService)), { pinned: true, revealIfOpened: true });
 		if (section === 'orchestrator' && editor instanceof EventsEditor) { await editor.showOrchestrator(); }
 	}
 }
@@ -46,7 +50,7 @@ function localTime(at: number) {
 	return new Date(at - new Date(at).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
-export class EventsEditor extends EditorPane {
+export class EventsEditor extends FormPane<EventsEdit> {
 	static readonly ID = 'sona.editor.events';
 	private page!: HTMLElement;
 	private form!: HTMLElement;
@@ -57,6 +61,7 @@ export class EventsEditor extends EditorPane {
 	constructor(group: IEditorGroup,
 		@ITelemetryService telemetry: ITelemetryService,
 		@IThemeService theme: IThemeService,
+		@ICommandService private readonly commands: ICommandService,
 		@IStorageService storage: IStorageService,
 		@IProjectEvents private readonly events: ProjectEvents,
 		@IProjectState private readonly project: IProjectState,
@@ -67,6 +72,7 @@ export class EventsEditor extends EditorPane {
 	}
 
 	protected createEditor(parent: HTMLElement) {
+		this._register(sectionBar(parent, this.getId(), this.commands));
 		this.page = append(parent, $('.sona-events'));
 		const header = append(this.page, $('.event-row'));
 		append(header, $('h2', undefined, 'Events'));
@@ -82,7 +88,7 @@ export class EventsEditor extends EditorPane {
 		append(this.page, $('h3', undefined, 'Event Log'));
 		this.log = append(this.page, $('div'));
 		const refresh = () => {
-			if (this.session !== this.events.id) { this.session = this.events.id; clearNode(this.form); }
+			if (this.session !== this.events.id) { this.session = this.events.id; this.showForm(this.editor?.draft); }
 			add.disabled = !this.session;
 			this.render();
 		};
@@ -90,9 +96,34 @@ export class EventsEditor extends EditorPane {
 		refresh();
 	}
 
-	layout(size: Dimension) { this.page.style.height = size.height + 'px'; }
+	private keepDraft(): boolean {
+		if (this.editor?.busy) { return true; }
+		if (!this.editor?.isDirty()) { return false; }
+		void this.dialogs.info('Save or cancel the current draft before starting another edit.');
+		return true;
+	}
 
-	async showOrchestrator() {
+	private clearForm(): void {
+		this.finishForm();
+		clearNode(this.form);
+	}
+
+	protected showForm(draft?: FormDraft<EventsEdit>): void {
+		clearNode(this.form);
+		if (!draft) { return; }
+		const data = draft.data;
+		if (data.session !== this.session || (data.old && !this.events.rules.includes(data.old))) {
+			this.unavailable(this.form, draft);
+			return;
+		}
+		if (data.orchestrator) { void this.showOrchestrator(draft); }
+		else { this.edit(data.old, data.resume, draft); }
+	}
+
+	layout(size: Dimension) { this.page.style.height = pageHeight(this.page, size); }
+
+	async showOrchestrator(draft?: FormDraft<EventsEdit>) {
+		if (!draft && this.keepDraft()) { return; }
 		const service = this.events.orchestrator;
 		const session = this.events.id;
 		clearNode(this.form);
@@ -129,14 +160,16 @@ export class EventsEditor extends EditorPane {
 				tokens: +tokens.value, verify: +verify.value, dollars: +dollars.value, rate: +rate.value, prompt: prompt.value.trim() };
 			if (!validReview(config)) { error.textContent = 'Choose a model, at least 1,024 tokens, a positive budget and a verification interval from 1 to 1,440 minutes. API models also need a maximum rate.'; return; }
 			if (config.enabled && external && !(await this.dialogs.confirm({ message: 'Send project reviews to this API model?', detail: selected.text + '\nIncludes project context, requirements, assignments and activity. Worker messages and terminal text are excluded.', primaryButton: 'Allow reviews' })).confirmed) { return; }
-			if (!pane.isConnected || session !== this.events.id) { return; }
-			try { await service.configure(config); clearNode(this.form); }
+			if (!this.form.contains(pane) || !pane.isConnected || session !== this.events.id) { return; }
+			try { await this.submit(this.form, () => service.configure(config)); if (this.form.contains(pane)) { this.clearForm(); } }
 			catch (e) { error.textContent = String(e); }
 		}, true);
-		button(actions, 'Cancel', () => clearNode(this.form));
+		button(actions, 'Cancel', () => this.clearForm());
 		save.disabled = true;
+		pane.inert = true;
 		try {
 			const catalog = await this.engine.getInferenceCatalog();
+			if (!this.form.contains(pane)) { return; }
 			for (const m of catalog.models) {
 				const option = append(model, $('option', { value: m.id }, m.name + ' · ' + (m.runtime === 'API' ? m.path : m.runtime)));
 				option.dataset.external = String(m.runtime === 'API');
@@ -145,19 +178,32 @@ export class EventsEditor extends EditorPane {
 			if (!catalog.models.length) { error.textContent = 'Add a local model or configure a server in Models first.'; }
 			save.disabled = false;
 		} catch { error.textContent = 'Could not load the model catalog.'; }
+		if (this.form.contains(pane)) {
+			this.track(this.form, { session, orchestrator: true }, draft);
+			pane.inert = false;
+		}
 	}
 
 	private renderOrchestrator() {
 		const parent = this.reviews;
 		clearNode(parent);
 		const service = this.events.orchestrator;
-		const { config, history, tokens, dollars } = service.ledger;
+		const { config, history, tokens, dollars, asks } = service.ledger;
 		if (!config.enabled && !history.length) { return; }
 		const row = append(parent, $('.event-row.entry'));
 		const mode = !config.enabled ? 'Paused' : service.busy ? 'Review in progress' : config.investigate ? 'Ask & Investigate' : 'Observe';
 		append(row, $('strong.details', undefined, 'Orchestrator · ' + mode));
 		append(row, $('span', undefined, tokens.toLocaleString() + ' / ' + config.tokens.toLocaleString() + ' tokens · ' + (history.some(h => h.estimated) ? '≈ ' : '') + 'USD ' + dollars.toFixed(4) + ' / ' + config.dollars));
 		if (config.enabled) { button(row, 'Pause reviews', () => service.configure({ ...config, enabled: false })); }
+		if (config.investigate || asks.length) {
+			append(parent, $('p', undefined, 'Questions per agent this session · up to ' + questionLimit + ' · at least ' + questionInterval / 60000 + ' minutes apart'));
+			for (const name of new Set(asks.map(a => a.target))) {
+				const sent = asks.filter(a => a.target === name);
+				const next = Math.max(...sent.map(a => a.issued)) + questionInterval;
+				const detail = sent.length >= questionLimit ? 'session limit reached' : 'next allowed at ' + new Date(next).toLocaleTimeString();
+				append(parent, $('p', undefined, name + ' · ' + sent.length + '/' + questionLimit + ' questions · ' + detail));
+			}
+		}
 		const p = service.pending;
 		if (p) {
 			append(parent, $('h3', undefined, 'Proposed action · ' + p.decision.agent));
@@ -208,8 +254,8 @@ export class EventsEditor extends EditorPane {
 			});
 			button(row, 'Edit', () => this.edit(r));
 			button(row, 'Delete', async () => {
+				if (this.keepDraft()) { return; }
 				if ((await this.dialogs.confirm({ message: 'Delete “' + r.name + '”?', primaryButton: 'Delete' })).confirmed) {
-					clearNode(this.form);
 					this.events.remove(r);
 				}
 			});
@@ -223,7 +269,8 @@ export class EventsEditor extends EditorPane {
 		}
 	}
 
-	private edit(old?: Schedule, resume = false) {
+	private edit(old?: Schedule, resume = false, draft?: FormDraft<EventsEdit>) {
+		if (!draft && this.keepDraft()) { return; }
 		clearNode(this.form);
 		const session = this.session;
 		append(this.form, $('h3', undefined, old ? 'Edit Rule' : 'New Rule'));
@@ -302,11 +349,12 @@ export class EventsEditor extends EditorPane {
 				return;
 			}
 			if (!r.logOnly && r.action === 'instruct_agent' && !(await this.dialogs.confirm({ message: 'Enable automatic instructions for ' + target.selectedOptions[0].text + '?', detail: r.text, primaryButton: 'Enable' })).confirmed) { return; }
-			if (session !== this.session || old && !this.events.rules.includes(old)) { error.textContent = 'Rule or session changed. Reopen the editor.'; return; }
-			try { await this.events.save(r, reset?.checked); clearNode(this.form); }
+			if (!this.form.contains(name) || session !== this.session || old && !this.events.rules.includes(old)) { error.textContent = 'Rule or session changed. Reopen the editor.'; return; }
+			try { await this.submit(this.form, () => this.events.save(r, reset?.checked)); if (this.form.contains(name)) { this.clearForm(); } }
 			catch (e) { error.textContent = String(e); }
 		}, true);
-		button(actions, 'Cancel', () => clearNode(this.form));
-		name.focus();
+		button(actions, 'Cancel', () => this.clearForm());
+		this.track(this.form, { session, old, resume }, draft);
+		if (!draft) { name.focus(); }
 	}
 }

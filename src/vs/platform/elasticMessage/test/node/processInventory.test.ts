@@ -18,6 +18,21 @@ suite('Session process inventory', () => {
 		assert.equal(p?.program, 'em');
 	});
 
+	test('only a directly observed child keeps stop permission across detachment', () => {
+		const inventory = new ProcessInventory();
+		const detached = { ...job, parent: 1 };
+		assert.strictEqual(inventory.update(scan(root, job), [owner], []).rows[0].stopId, undefined);
+		const rows = inventory.update(scan(detached, { ...job, parent: job.pid, pid: 12 }), [], []).rows;
+		const id = rows.find(r => r.pid === job.pid)!.stopId!;
+		assert.ok(id && inventory.canStop(job.pid, id, detached));
+		assert.ok(!inventory.canStop(job.pid, id, { ...detached, started: 'other' }));
+		assert.ok(!inventory.canStop(job.pid, id, { ...detached, program: 'other' }));
+		assert.ok(!inventory.canStop(job.pid, 'wrong', detached));
+		assert.strictEqual(rows.find(r => r.pid === 12)?.stopId, undefined);
+		inventory.update(scan(root, job), [owner], []);
+		assert.ok(!inventory.canStop(job.pid, id, job));
+	});
+
 	test('detachment, owner exit, PID reuse and stale history', () => {
 		const inventory = new ProcessInventory();
 		const detached = { ...job, parent: 1 };

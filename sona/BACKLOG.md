@@ -64,7 +64,6 @@ Built first on 2026-12-27; see "Monitor" in the README. Left out for now:
   - Claude Code has the hooks `SubagentStart` and `SubagentStop` (`agent_id`, `agent_type`), `PreToolUse` with `tool_name`, and at `Stop` a list `background_tasks`. Its documentation does not say whether background subagents are in that list.
   - Codex's app server has items `subAgentActivity` (started, interacted, interrupted, completed) and `collabAgentToolCall` with the state of each agent, in the types that version 0.180.0 writes.
   - Our adapters leave subagents out on purpose, because messages go to the main conversation. That stays. They would only note names, counts and times for Sona, in a file of the session, and nothing in the protocol.
-- A question before quitting when an idle agent still runs a command. Now Sona asks only if an agent works or waits for the person.
 - A notice from macOS when an agent has waited for the person for some minutes and Sona is not in front.
 - Verify Antigravity OTLP exports and Codex USD cost reporting. Monitor already shows reported usage and provider warnings. Missing signals remain unavailable.
 - All open sessions on one page.

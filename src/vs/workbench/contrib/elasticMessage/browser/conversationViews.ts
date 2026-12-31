@@ -24,6 +24,8 @@ import { IThemeService } from '../../../../platform/theme/common/themeService.js
 import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPane.js';
 import { IViewDescriptorService } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
+import { ITerminalService } from '../../terminal/browser/terminal.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { engineProgram } from './agentNames.js';
 import { IAgentSessions } from './agentSessions.js';
 import { decisionArguments, displayName, firstLine, IElasticMessageModel, kindLabel, plainText, shellWord, stopTitle, whatWasFound, whyStopped } from './elasticMessageModel.js';
@@ -234,12 +236,19 @@ export class DecisionsView extends PanelView {
 
 		// The engine that comes with Sona, which need not be in the person's PATH, and the store of this session
 		const engine = `${shellWord(engineProgram())} --home ${shellWord(this.sessions.home.fsPath)}`;
+		const args = [request.id, ...request.attempt > 1 || request.findings_total ? [String(request.attempt)] : [], ...request.findings_total ? [String(request.findings_total)] : []];
 		const choices = append(card, $('.choices'));
-		this.choice(choices, localize('retry', "Retry {0}", kind), request.state === 'uncertain'
-			? localize('retry.uncertain', "{0} checks what is already done and continues.", displayName(request.to))
-			: localize('retry.escalated', "{0} gets it again.", displayName(request.to)), localize('retry.copy', "Copy Retry Command"), `${engine} retry -- ${decisionArguments(request)}`);
-		this.choice(choices, localize('close', "Close {0}", kind), localize('close.means', "It is not attempted again, and both agents are told."), localize('close.copy', "Copy Close Command"), `${engine} close -- ${decisionArguments(request)}`);
-		append(card, $('p.detail', undefined, localize('where', "Paste the command into a terminal of your own, not into an agent's.")));
+		const retry = request.kind === 'ask'
+			? localize('retry.ask', "Ask {0} the same question again.", displayName(request.to))
+			: request.state === 'uncertain'
+				? localize('retry.uncertain', "{0} checks what is already done and continues.", displayName(request.to))
+				: localize('retry.escalated', "{0} gets it again.", displayName(request.to));
+		const close = request.kind === 'ask'
+			? localize('close.ask', "No reply will be required.")
+			: localize('close.task', "The task closes. Work already started may continue.");
+		this.choice(choices, localize('retry', "Retry {0}", kind), retry, localize('retry.copy', "Copy Retry Command"), `${engine} retry -- ${decisionArguments(request)}`, ['retry', '--', ...args]);
+		this.choice(choices, localize('close', "Close {0}", kind), close, localize('close.copy', "Copy Close Command"), `${engine} close -- ${decisionArguments(request)}`, ['close', '--', ...args]);
+		append(card, $('p.detail', undefined, localize('where', "Review the command in the operator terminal. Press Enter there to run it.")));
 
 		const details = append(card, $('details'));
 		append(details, $('summary', undefined, localize('details', "Technical Details")));
@@ -258,11 +267,30 @@ export class DecisionsView extends PanelView {
 		return card;
 	}
 
-	/** Sona gives the command and does not run it: a click does not prove yet that a person decided. */
-	private choice(container: HTMLElement, title: string, meaning: string, label: string, command: string): void {
+	/** A click opens the terminal. The decision stays with the operator. */
+	private choice(container: HTMLElement, title: string, meaning: string, label: string, command: string, args: string[]): void {
 		const choice = append(container, $('.choice'));
 		append(choice, $('strong', undefined, title));
 		append(choice, $('p', undefined, meaning));
+		const session = this.sessions.id;
+		const open = this.store.add(new Button(choice, { ...defaultButtonStyles }));
+		open.label = localize('operator', "Open in Operator Terminal");
+		this.store.add(open.onDidClick(() => this.instantiationService.invokeFunction(async accessor => {
+			const terminals = accessor.get(ITerminalService);
+			const trust = accessor.get(IWorkspaceTrustManagementService);
+			const home = this.sessions.home.fsPath;
+			if (session !== this.sessions.id || !trust.isWorkspaceTrusted() || home.includes('$' + '{') || /[\x00-\x1f\x7f]/.test(home)) {
+				throw new Error('Open the current decision in a trusted project with a plain session path.');
+			}
+			// No message content in the shell script or simulated keystrokes.
+			const terminal = await terminals.createTerminal({ config: {
+				name: 'Operator · ' + title, executable: '/bin/sh', cwd: '/',
+				args: ['-c', 'printf "%s\\n%s\\n" "$1" "$2"; printf "Press Enter to proceed, or type anything to cancel: "; IFS= read -r reply && [ -z "$reply" ] || exit 1; shift 2; exec "$@"',
+					'operator', title + ' · ' + meaning, command, engineProgram(), '--home', home, ...args],
+				isTransient: true, waitOnExit: true,
+			} });
+			await terminals.focusInstance(terminal);
+		})));
 		const copy = this.store.add(new Button(choice, { ...defaultButtonStyles, secondary: true, title: command, ariaLabel: label }));
 		copy.label = label;
 		this.store.add(copy.onDidClick(async () => {

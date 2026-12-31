@@ -20,6 +20,8 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { ILocalizedString, localize, localize2 } from '../../../../nls.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
+import { ChatViewContainerId, ChatViewId } from '../../chat/browser/chat.js';
 import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
@@ -39,7 +41,10 @@ import { AgentActivity, IAgentActivity } from './agentActivity.js';
 import { AgentGoals, IAgentGoals } from './agentGoals.js';
 import { AgentRoles, IAgentRoles } from './agentRoles.js';
 import { AgentSessions, IAgentSessions } from './agentSessions.js';
-import { AskBeforeAgentsStop, ContinueAgents, OneTerminalWhenNarrow, StartAgentAction } from './agentTerminals.js';
+import { AskBeforeAgentsStop, ContinueAgents, OneTerminalWhenNarrow, StartAgentAction, WorktreesAction } from './agentTerminals.js';
+import { DirectMessages, IDirectMessages } from './directMessages.js';
+import { ChatAction, DirectChatView, RoomEditor, RoomInput } from './directChat.js';
+import { ClientAccessAction } from './clientAccess.js';
 import { SendMessageAction } from './sendMessage.js';
 import { AgentsContainer } from './agentsContainer.js';
 import { ConversationView, DecisionsView } from './conversationViews.js';
@@ -50,6 +55,7 @@ import { EventsAction, EventsEditor, EventsInput } from './eventsEditor.js';
 import { IOrchestrator, Orchestrator } from './orchestrator.js';
 import { IProjectEvents, ProjectEvents } from './projectEvents.js';
 import { MonitorAction, MonitorEditor, MonitorInput } from './monitorEditor.js';
+import { ReviewEditor, ReviewInput } from './reviewEditor.js';
 import { CandidateEditor, CandidateInput, ModelsAction, ModelsEditor, ModelsInput, PreviewAction, PreviewEditor, PreviewInput } from './designEditor.js';
 import { ModelChatEditor, ModelChatInput } from './modelChat.js';
 import { InferenceAction, InferenceEditor, InferenceInput } from './inferenceEditor.js';
@@ -69,7 +75,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 	overrides: {
 		// Sona's agents are programs in terminals. The built-in assistant needs a service that Sona does not use.
 		[ChatAIDisabledSettingId]: true,
-		// Its place, empty without it
+		// Keep the full terminal area until the person opens Sona Chat.
 		'workbench.secondarySideBar.defaultVisibility': 'hidden',
 		// Upstream's welcome page introduces VS Code
 		'workbench.startupEditor': 'none',
@@ -86,7 +92,11 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 }]);
 
 registerAction2(StartAgentAction);
+registerAction2(WorktreesAction);
 registerAction2(SendMessageAction);
+registerAction2(ClientAccessAction);
+registerAction2(ChatAction);
+registerSingleton(IDirectMessages, DirectMessages, InstantiationType.Delayed);
 registerAction2(NewSessionAction);
 registerAction2(ContinueSessionAction);
 registerAction2(RolesAction);
@@ -116,6 +126,7 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(ModelChatEditor, ModelChatEditor.ID, localize('modelChat', "Model Chat")), [new SyncDescriptor(ModelChatInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(ModelsEditor, ModelsEditor.ID, localize('models', "Data Models")), [new SyncDescriptor(ModelsInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(PreviewEditor, PreviewEditor.ID, localize('preview', "Preview")), [new SyncDescriptor(PreviewInput)]);
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(ReviewEditor, ReviewEditor.ID, localize('reviewChanges', "Review changes")), [new SyncDescriptor(ReviewInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(CandidateEditor, CandidateEditor.ID, localize('candidate', "Candidate")), [new SyncDescriptor(CandidateInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(PlanEditor, PlanEditor.ID, localize('plan', "Plan")), [new SyncDescriptor(PlanInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(RolesEditor, RolesEditor.ID, localize('roles', "Roles")), [new SyncDescriptor(RolesInput)]);
@@ -124,10 +135,30 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(EventsEditor, EventsEditor.ID, localize('events', "Events")), [new SyncDescriptor(EventsInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(MeetingsEditor, MeetingsEditor.ID, localize('meetings', "Meetings")), [new SyncDescriptor(MeetingsInput)]);
 
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(RoomEditor, RoomEditor.ID, localize('room', "Direct messages")), [new SyncDescriptor(RoomInput)]);
+
 const containers = Registry.as<IViewContainersRegistry>(Extensions.ViewContainersRegistry);
 const views = Registry.as<IViewsRegistry>(Extensions.ViewsRegistry);
 
 const hasProject = WorkspaceFolderCountContext.notEqualsTo(0);
+
+// Reuse the default secondary sidebar. A second default loses to the first
+// registered Chat, even in a build with the built-in assistant disabled.
+const chatId = ChatViewContainerId;
+const chatTitle = localize2('sonaChat', "Chat");
+const chat = containers.get(chatId) ?? containers.registerViewContainer({
+	id: chatId, title: chatTitle, icon: Codicon.commentDiscussion, order: -1, storageId: chatId,
+	ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [chatId, { mergeViewWithContainerWhenSingleView: true }]),
+}, ViewContainerLocation.AuxiliaryBar, { isDefault: true, doNotRegisterOpenCommand: true });
+const assistant = views.getViews(chat).find(view => view.id === ChatViewId);
+if (assistant) {
+	views.deregisterViews([assistant], chat);
+	views.registerViews([{ ...assistant, when: ContextKeyExpr.and(assistant.when, ContextKeyExpr.not('config.' + ChatAIDisabledSettingId)) }], chat);
+}
+views.registerViews([{
+	id: DirectChatView.ID, name: localize2('directMessages', "Direct Messages"), singleViewPaneContainerTitle: chatTitle.value, order: -1, ctorDescriptor: new SyncDescriptor(DirectChatView),
+	canToggleVisibility: false, canMoveView: true, containerIcon: Codicon.commentDiscussion
+}], chat);
 
 // Left: who is working?
 const agents = containers.registerViewContainer({
@@ -191,35 +222,26 @@ class NavigationAction extends CompositeBarAction {
 
 CompositeBar.shortcuts = services => {
 	const workspace = services.invokeFunction(a => a.get(IWorkspaceContextService));
+	const commands = services.invokeFunction(a => a.get(ICommandService));
+	const open = (id: string) => commands.executeCommand('elasticMessage.' + id);
+	const group = (id: string, title: string, icon: ThemeIcon) =>
+		new NavigationAction('elasticMessage.' + id, title, icon, id === 'plan' ? 'tasks' : undefined,
+			n => localize('nav.tasks.count', "Unfinished delegations: {0}", n), () => open(id));
+	const roles = localize('nav.roles', "Roles");
+	const models = localize('nav.inference', "Models");
 	return {
 		onDidChange: workspace.onDidChangeWorkspaceFolders,
-		visible: id => id === 'elasticMessage.roles' || id === 'elasticMessage.inference' || workspace.getWorkspace().folders.length > 0,
-		first: new NavigationAction('elasticMessage.projectContext', localize('nav.projectContext', "Project Context"), Codicon.library, undefined,
-			() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.projectContext'))),
+		visible: id => (id === 'elasticMessage.roles' || id === 'elasticMessage.inference') === (workspace.getWorkspace().folders.length === 0),
+		first: new NavigationAction('elasticMessage.roles', roles, Codicon.organization, undefined, () => '', () => open('roles')),
 		after: CONTAINER,
 		actions: [
-			new NavigationAction('elasticMessage.roles', localize('nav.roles', "Roles"), Codicon.organization, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.roles'))),
-			new NavigationAction('elasticMessage.specs', localize('nav.specs', "Specs"), Codicon.book, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.specs'))),
-			new NavigationAction('elasticMessage.models', localize('nav.models', "Data Models"), Codicon.database, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.models'))),
-			new NavigationAction('elasticMessage.preview', localize('nav.preview', "Preview"), Codicon.preview, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.preview'))),
-			new NavigationAction('elasticMessage.plan', localize('nav.plan', "Plan"), Codicon.typeHierarchy, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.plan'))),
-			new NavigationAction('elasticMessage.tasks', localize('nav.tasks', "Tasks"), Codicon.checklist, 'tasks',
-				n => localize('nav.tasks.count', "Unfinished tasks: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.tasks'))),
-			new NavigationAction('elasticMessage.meetings', localize('nav.meetings', "Meetings"), Codicon.commentDiscussion, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.meetings'))),
-			new NavigationAction('elasticMessage.events', localize('nav.events', "Events"), Codicon.calendar, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.events'))),
+			new NavigationAction('elasticMessage.inference', models, Codicon.chip, undefined, () => '', () => open('inference')),
+			group('projectContext', localize('nav.project', "Project"), Codicon.library),
+			group('specs', localize('nav.design', "Design"), Codicon.book),
+			group('plan', localize('nav.plan', "Plan"), Codicon.typeHierarchy),
+			group('events', localize('nav.automation', "Automation"), Codicon.calendar),
 			new NavigationAction('elasticMessage.monitor', localize('nav.monitor', "Monitor"), Codicon.pulse, 'monitor',
-				n => localize('nav.monitor.count', "Worth a look: {0}", n), () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.monitor'))),
-			new NavigationAction('elasticMessage.inference', localize('nav.inference', "Models"), Codicon.chip, undefined,
-				() => '', () => services.invokeFunction(a => a.get(ICommandService).executeCommand('elasticMessage.inference'))),
-			new NavigationAction(DecisionsView.ID, localize('nav.decisions', "Needs You"), Codicon.bell, 'decisions',
-				n => localize('nav.decisions.count', "Pending decisions: {0}", n), () => services.invokeFunction(a => a.get(IViewsService).openView(DecisionsView.ID, true))),
+				n => localize('nav.monitor.count', "Worth a look: {0}", n), () => open('monitor')),
 		],
 	};
 };

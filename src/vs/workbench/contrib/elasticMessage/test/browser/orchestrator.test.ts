@@ -47,6 +47,16 @@ suite('Supervised Orchestrator', () => {
 		return { controller, project, sendDraft, reviewProject, run, changed, messages, confirm, sessions, warn };
 	}
 
+	test('broker idle waits for a clear process sample and explains a skipped review', async () => {
+		const { controller, project, run, sendDraft } = await fixture();
+		project.snapshot = { ...snap, observations: new Map([['dev', 'unknown']]) };
+		assert.strictEqual(await run(), 'Skipped · Command running or process state unknown');
+		assert.strictEqual(controller.pending, undefined);
+		project.snapshot = { ...snap, observations: new Map([['dev', 'clear']]) };
+		assert.strictEqual(await run(), 'Proposed');
+		assert.strictEqual(sendDraft.callCount, 0);
+	});
+
 	test('meeting drafts share reservations, stay isolated and cannot create proposals', async () => {
 		const { controller, project, reviewProject, sendDraft, run } = await fixture();
 		Object.assign(project, { meeting: new Set(['dev']) });

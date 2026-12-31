@@ -11,6 +11,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize2 } from '../../../../nls.js';
 import { Action2 } from '../../../../platform/actions/common/actions.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -27,7 +28,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IEditorOpenContext, IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
-import { PageInput } from './pages.js';
+import { PageInput, pageHeight, sectionBar } from './pages.js';
 import { examples, files, IEntity, IRows, IScreen, models, samples, screens, starter } from './design.js';
 
 export class ModelsInput extends PageInput {
@@ -93,6 +94,7 @@ abstract class DesignEditor extends EditorPane {
 		group: IEditorGroup,
 		@ITelemetryService telemetry: ITelemetryService,
 		@IThemeService theme: IThemeService,
+		@ICommandService private readonly commands: ICommandService,
 		@IStorageService storage: IStorageService,
 		@IWorkspaceContextService private readonly workspace: IWorkspaceContextService,
 		@IFileService private readonly fs: IFileService,
@@ -107,6 +109,7 @@ abstract class DesignEditor extends EditorPane {
 	}
 
 	protected createEditor(parent: HTMLElement): void {
+		this._register(sectionBar(parent, this.getId(), this.commands));
 		this.page = append(parent, $('.elastic-message-page.sona-plan.sona-design', { tabindex: -1 }));
 	}
 
@@ -121,7 +124,7 @@ abstract class DesignEditor extends EditorPane {
 		await this.refresh();
 	}
 
-	layout(size: Dimension): void { this.page.style.height = size.height + 'px'; }
+	layout(size: Dimension): void { this.page.style.height = pageHeight(this.page, size); }
 	override focus(): void { super.focus(); this.page.focus(); }
 
 	private button(parent: HTMLElement, title: string, action: () => void | Promise<void>, selected?: boolean) {

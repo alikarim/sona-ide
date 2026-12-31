@@ -64,11 +64,6 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           test "$(git -C ../em rev-parse HEAD)" = "$(cut -d ' ' -f2 sona/ENGINE)"
-          # Standalone pnpm lacks a bundled node-gyp. Use the copy in the pinned Node distribution.
-          export npm_config_node_gyp="$PWD/.tools/node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js"
-          mkdir -p "$RUNNER_TEMP/native-tools"
-          ln -sf "$npm_config_node_gyp" "$RUNNER_TEMP/native-tools/node-gyp"
-          export PATH="$RUNNER_TEMP/native-tools:$PATH"
           SONA_OUT="$RUNNER_TEMP/package" sh sona/build.sh ../em
           echo "$PWD/.tools/pnpm/node_modules/.bin" >> "$GITHUB_PATH"
           echo "$PWD/.tools/node/bin" >> "$GITHUB_PATH"
@@ -78,10 +73,12 @@ jobs:
           mkdir -p bin
           cp ../em/target/release/em sona/model-agent.mjs bin/
           node sona/chat/build.mjs
+          node sona/build-tools.mjs
+          pnpm exec oxlint -c oxlint.sona.config.ts src/vs/platform/elasticMessage src/vs/workbench/contrib/elasticMessage
           pnpm run typecheck-client
           pnpm run valid-layers-check
           pnpm run transpile-client
-          node --test sona/checkout-test.mjs sona/models-test.mjs sona/model-agent-test.mjs
+          node --test sona/policy-test.mjs sona/checkout-test.mjs sona/models-test.mjs sona/model-agent-test.mjs
           for t in src/vs/platform/elasticMessage/test/node/*.test.ts; do pnpm run test-node --run "$t"; done
           for t in src/vs/workbench/contrib/elasticMessage/test/browser/*.test.ts; do scripts/test.sh --run "$t"; done
       - name: Smoke test the packaged app with scripted agents
@@ -91,5 +88,7 @@ jobs:
           test -s "$app/Contents/Resources/app/ThirdPartyNotices-ElasticMessage.txt"
           # Give startup and window restoration the full runner.
           PARTS=1 node sona/agents-test.mjs "$app"
+          PARTS=23,24 node sona/agents-test.mjs "$app"
           PARTS=15 node sona/agents-test.mjs "$app"
           PARTS=9,16 node sona/agents-test.mjs "$app"
+          PARTS=11,14 node sona/agents-test.mjs "$app"

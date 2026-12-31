@@ -13,6 +13,7 @@ import { FileService } from '../../../../../platform/files/common/fileService.js
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { AgentRoles, LONGEST_ROLE, roleProblem, STANDARD_ROLES } from '../../browser/agentRoles.js';
+import { roleUpdate } from '../../browser/goalFields.js';
 import { expandRole, parseContext, projectBlocks, serializeBlocks, suggestBlockKey, validBlockLabel } from '../../browser/roleContext.js';
 import { IAgentSessions } from '../../browser/agentSessions.js';
 
@@ -20,6 +21,16 @@ suite('Agent roles', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const file = URI.file('/sona/roles.json');
+
+	test('role refresh uses the assigned ID and only referenced context, preserving the plan and progress', () => {
+		const role = { id: 'a', name: 'Author', summary: '', instructions: 'Use {{stack}}.' };
+		const given = { roleId: role.id, role: role.name, instructions: 'Use JS.', objective: 'Check', doneWhen: 'Green', remind: true, reminded: true, reached: true, planTask: 3 };
+		assert.strictEqual(roleUpdate(given, [role], '## stack\nJS\n## policies\nChanged'), undefined);
+		assert.deepStrictEqual(roleUpdate(given, [{ ...role, name: 'Writer' }], '## stack\nTS'), { ...given, role: 'Writer', instructions: 'Use TS.' });
+		assert.throws(() => roleUpdate(given, [{ ...role, id: 'b' }], '## stack\nJS'), /removed/);
+		assert.throws(() => roleUpdate(given, [{ ...role, instructions: '{{missing}}' }], ''), /missing/);
+		assert.strictEqual(given.instructions, 'Use JS.');
+	});
 
 	function windows() {
 		const files = store.add(new FileService(new NullLogService()));
