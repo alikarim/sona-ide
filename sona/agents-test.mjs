@@ -449,6 +449,7 @@ async function roles() {
 	await navigate('Project', 'Roles');
 	await until('invalid role restored', async () => await field('Name').inputValue() === 'Tester');
 	ok('unsaved role kept without overwriting its template', own().at(-1).name === 'New Role');
+	await field('Name').click(); // Wait for the restored input to be visible and stable before replacing the invalid draft.
 	await field('Name').fill('Release Manager'); await field('What It Is For').fill('Prepares a release'); await field('Instructions').fill('- Check the version twice.'); await item('Release Manager').waitFor(); await until('all of it', () => own().at(-1).instructions === '- Check the version twice.');
 	await button('Copy').click(); await item('Release Manager Copy').waitFor(); await until('the copy', async () => await field('Name').inputValue() === 'Release Manager Copy'); await button('Delete').click(); await page.locator('.monaco-dialog-box .monaco-button:text-is("Delete")').click(); await until('it is gone', async () => await item('Release Manager Copy').count() === 0); ok('a role is copied and deleted', own().length === 2);
 	await item('Release Manager').click();
@@ -602,7 +603,29 @@ async function monitor() {
 	const now = Date.now();
 	const before = [JSON.stringify({ at: now - 22 * 3600e3, to: now - 7 * 3600e3, states: { reviewer: 'idle' } })];
 	let seed = 7; const random = () => (seed = seed * 16807 % 2147483647) / 2147483647; const states = { architect: 'idle', reviewer: 'idle' }; for (let at = now - 7 * 3600e3; at < now - 10 * 60e3; at += 60e3) { if (at > now - 4 * 3600e3 && at < now - 3 * 3600e3) { continue; } for (const n in states) { if (random() < 0.08) { states[n] = ['working', 'working', 'idle', 'blocked'][Math.floor(random() * 4)]; } } before.push(JSON.stringify({ at, states })); } writeFileSync(file(), before.join('\n') + '\n' + readFileSync(file(), 'utf8'));
-	await reopen(); await both(); await command('Agents: Monitor'); await on('.monitor-tabs button:text-is("All")').click(); await agentRow('Reviewer').waitFor(); await until('the earlier hours', async () => await agentRow('Reviewer').locator('.part').count() > 10); ok('what was before is still there after quitting', /\d+ hr/.test(await agentRow('Reviewer').locator('.sums').innerText())); const strip = agentRow('Reviewer').locator('.strip'), box = await strip.boundingBox(); const tip = (share, text) => until(text, async () => { await page.mouse.move(box.x + box.width * share, box.y + 9); await page.mouse.move(box.x + box.width * share, box.y + 10); return (await strip.locator('.tip').innerText()).includes(text); }, 5); await tip(0.55, 'not recorded'); ok('a time nobody saw is not made up', true); await tip(0.3, ' to '); ok('a pointer names state and time', true); ok('its label is not cut off', await strip.locator('.tip').evaluate(e => { const page = e.closest('.sona-live').getBoundingClientRect(), tip = e.getBoundingClientRect(); return tip.right <= page.right && tip.left >= page.left; })); await tip(0.05, 'in range');
+	await reopen(); await both(); await command('Agents: Monitor');
+	// The process table in All can grow while we hover. Use the timeline itself
+	// and measure the current strip again after each live refresh.
+	await on('.monitor-tabs button:text-is("Timeline")').click();
+	await agentRow('Reviewer').waitFor();
+	await until('the earlier hours', async () => await agentRow('Reviewer').locator('.part').count() > 10);
+	ok('what was before is still there after quitting', /\d+ hr/.test(await agentRow('Reviewer').locator('.sums').innerText()));
+	const strip = agentRow('Reviewer').locator('.strip');
+	const tip = (share, text) => until(text, async () => {
+		const width = await strip.evaluate(e => e.getBoundingClientRect().width);
+		await strip.hover({ position: { x: width * share, y: 9 }, timeout: 1000 });
+		await strip.hover({ position: { x: width * share, y: 10 }, timeout: 1000 });
+		return (await strip.locator('.tip').innerText()).includes(text);
+	}, 5);
+	await tip(0.55, 'not recorded');
+	ok('a time nobody saw is not made up', true);
+	await tip(0.3, ' to ');
+	ok('a pointer names state and time', true);
+	ok('its label is not cut off', await strip.locator('.tip').evaluate(e => {
+		const page = e.closest('.sona-live').getBoundingClientRect(), tip = e.getBoundingClientRect();
+		return tip.right <= page.right && tip.left >= page.left;
+	}));
+	await tip(0.05, 'in range');
 	ok('hover shows the full idle period and the part in range', /Idle.*15 hr.*in range/s.test(await strip.locator('.tip').innerText()));
 	// Hover on the widened edge of the brief wait, outside its actual time interval.
 	const waitMarker = strip.locator('.part.blocked').last();
@@ -619,7 +642,7 @@ async function monitor() {
 	await picture('26-history');
 	await page.evaluate(() => window.resizeTo(790, 760));
 	await until('narrow summary layout', () => agentRow('Reviewer').locator('.sum-label').first().isVisible());
-	await agentRow('Reviewer').scrollIntoViewIfNeeded();
+	await agentRow('Reviewer').evaluate(e => e.scrollIntoView({ block: 'nearest' }));
 	ok('durations fit in a narrow editor', await agentRow('Reviewer').evaluate(e => [...e.querySelectorAll('.live-state,.sum-value')].every(s => s.scrollWidth <= s.clientWidth + 1 && s.scrollHeight <= s.clientHeight + 1) && e.scrollWidth <= e.clientWidth + 1));
 	ok('a long current idle streak wraps without truncating', await agentRow('Reviewer').locator('.live-state').evaluate(e => {
 		const copy = e.cloneNode(false);
