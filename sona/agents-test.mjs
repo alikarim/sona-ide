@@ -23,8 +23,9 @@ const dev = process.argv[2] === 'dev', app = dev ? join(root, '.build/electron/S
 const H = realpathSync(mkdtempSync('/tmp/sona-t')), shop = join(H, 'shop'), home = join(H, 'em'); for (const d of ['shop', 'bin', 'data/User']) { mkdirSync(join(H, d), { recursive: true }); }
 // Case 1 needs two 480px groups plus the sidebar, including after a reload.
 // Cases 9 and 15 click Activity Bar buttons that overflow on short displays.
+// Case 11 needs the review toolbar and feedback visible above the merge check terminal.
 // Case 24 keeps the sidebar and the expanded conversation visible together.
-const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '15', '24'].includes(process.env.PART);
+const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '11', '15', '24'].includes(process.env.PART);
 writeFileSync(join(shop, 'README.md'), '# shop\n'); writeFileSync(join(H, 'data/User/settings.json'), JSON.stringify({ ...wide ? { 'window.zoomLevel': -3, 'window.newWindowDimensions': 'maximized' } : {}, 'files.simpleDialog.enable': process.env.PART === '15', 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom' }));
 // Stands in for Claude Code: notes how it was started, reports its conversation, then runs what the test writes into its file.
 writeFileSync(join(H, 'bin/claude'), `#!/bin/sh
@@ -820,6 +821,8 @@ async function reviews() {
 	ok('cancel keeps both comments without waking the owner', !existsSync(pending) && await diff.locator('.note').count() === 2);
 	await send.click(); await dialog.getByRole('button', { name: /Send & resume/ }).click();
 	await until('one review batch', () => existsSync(pending), 6);
+	// The brief can reach disk before the review editor replaces its controls.
+	await diff.locator('.notice').filter({ hasText: 'Feedback queued for author.' }).waitFor();
 	const batch = readFileSync(pending, 'utf8');
 	ok('feedback reaches the current owner with both line anchors and no file content', [sha, text.split(' ')[1], '"change" · candidate L1', '"sona.data.json" · base L1', 'Preserve the original invoice.', 'Explain why this is ready.'].every(x => batch.includes(x)) && !batch.includes('Candidate row'));
 	rmSync(pending);
