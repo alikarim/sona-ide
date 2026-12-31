@@ -2,6 +2,7 @@
 import './media/review.css';
 import { $, addDisposableListener, append, clearNode, Dimension } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { MouseTargetType } from '../../../../editor/browser/editorBrowser.js';
@@ -34,6 +35,8 @@ function label(note: Anchor): string {
 
 export class ReviewInput extends PageInput {
 	override readonly closeHandler: IEditorCloseHandler;
+	private readonly discarded = this._register(new Emitter<void>());
+	readonly onDidDiscard = this.discarded.event;
 	private dirty = false;
 	override isDirty(): boolean { return this.dirty; }
 	updateDirty(): void {
@@ -61,6 +64,15 @@ export class ReviewInput extends PageInput {
 				return await confirmDiscard() ? ConfirmResult.DONT_SAVE : ConfirmResult.CANCEL;
 			}
 		};
+	}
+	// Close and Close All revert each discarded input, then veto if it is still dirty.
+	override async revert(): Promise<void> {
+		if (this.sending || !this.isDirty()) { return; }
+		this.notes.length = 0;
+		this.draft = undefined;
+		this.text = this.message = '';
+		this.updateDirty();
+		this.discarded.fire();
 	}
 	override get typeId(): string { return 'sona.input.reviewChanges'; }
 	override get resource(): URI { return URI.from({ scheme: 'sona-review', path: '/' + this.review.session + '/' + this.review.round + '/' + this.review.commit }); }
@@ -235,7 +247,7 @@ export class ReviewEditor extends EditorPane {
 				});
 				button(actions, 'Cancel', () => { input.draft = undefined; input.text = ''; notice.textContent = ''; draw(); });
 			} else {
-				append(actions, $('span', undefined, input.notes.length + ' comments · Drafts stay in this tab'));
+				append(actions, $('span', undefined, input.notes.length + (input.notes.length === 1 ? ' comment' : ' comments') + ' · Drafts stay in this tab'));
 				const send = button(actions, 'Send feedback & resume', () => {
 					if (input.sending) { return; }
 					input.message = '';
@@ -249,6 +261,7 @@ export class ReviewEditor extends EditorPane {
 				send.disabled = !input.notes.length || input.sending;
 			}
 		};
+		this.controls.add(input.onDidDiscard(() => { notice.textContent = ''; draw(); }));
 		this.controls.add(addDisposableListener(picker, 'change', () => show(picker.selectedIndex)));
 		show(input.file);
 	}
