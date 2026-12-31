@@ -240,9 +240,9 @@ The session keeps the last 30 meetings in `meetings.jsonl`, including agendas, a
 - Brief transitions can coalesce between reads. Sona writes each observed change of state into the session's folder (`activity.jsonl`): names, states and times, and nothing that was said. What is older than two weeks is taken out when the session is opened. No agent is asked, and no model is used.
 - It is recorded only while the window of the session is open. Other times stay empty; only a silence of up to three minutes is taken as unchanged. "At least" stands before a time whose beginning was not seen.
 - Subagents are not shown: they work inside the program of their agent.
-- Working means that the program is in a turn. Whether the work is any good, how many tokens it uses, and what it costs are not seen.
+- **Working** means the agent is in a turn. Sona does not judge the quality of its work. With [local OpenTelemetry](../README.md#opentelemetry) enabled, **Usage & Cost** shows token totals and provider-reported costs for the current launch when available. Estimated token counts carry the ≈ symbol. Collection is off by default.
 
-`node sona/agents-test.mjs .build/sona/Sona.app` checks the main ways through all of this with scripted stand-ins for Claude Code and Codex. These tests run without models and with workspace trust switched off in temporary profiles. The fifteen parts run concurrently by default. Use `PARTS=13` for full-page navigation or `PARTS=14` for Codex worktree launch arguments.
+`node sona/agents-test.mjs .build/sona/Sona.app` checks the main ways through all of this with scripted stand-ins for Claude Code and Codex. These tests run without models and with workspace trust switched off in temporary profiles. All 22 parts run concurrently by default. Set `PARTS=13` for full-page navigation, `PARTS=14` for Codex worktree launch arguments or `PARTS=19,20,21,22` for local telemetry, Events, Orchestrator and Meetings.
 
 **Open:** an extension that a person allows can type into any terminal, so also into an agent's. Hiding these terminals from extensions would not stop it, because commands of the editor type too. Extensions being off until allowed is the protection.
 
