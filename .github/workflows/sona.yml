@@ -78,7 +78,7 @@ jobs:
           pnpm run typecheck-client
           pnpm run valid-layers-check
           pnpm run transpile-client
-          node --test sona/checkout-test.mjs sona/models-test.mjs sona/model-agent-test.mjs
+          node --test sona/policy-test.mjs sona/checkout-test.mjs sona/models-test.mjs sona/model-agent-test.mjs
           for t in src/vs/platform/elasticMessage/test/node/*.test.ts; do pnpm run test-node --run "$t"; done
           for t in src/vs/workbench/contrib/elasticMessage/test/browser/*.test.ts; do scripts/test.sh --run "$t"; done
       - name: Smoke test the packaged app with scripted agents

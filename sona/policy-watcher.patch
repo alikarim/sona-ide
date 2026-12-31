@@ -1,0 +1,194 @@
+diff --git a/src/macos/PolicyWatcher.cc b/src/macos/PolicyWatcher.cc
+--- a/src/macos/PolicyWatcher.cc
++++ b/src/macos/PolicyWatcher.cc
+@@ -9,17 +9,102 @@
+ #include "BooleanPolicy.hh"
+ #include "UnionPolicy.hh"
+
++#include <set>
++
+ namespace {
+
++// Sona: both policy domains watch the same directory. Serialize subscriptions,
++// reads and events on one queue. Only the independent registration queue may
++// block on fseventsd. It never captures a PolicyWatcher or a JS environment.
++dispatch_queue_t const reads = dispatch_queue_create("sona.policy.reads", DISPATCH_QUEUE_SERIAL);
++dispatch_queue_t const registration = dispatch_queue_create("sona.policy.registration", DISPATCH_QUEUE_SERIAL);
++// Event callbacks may drain until process exit, including after static destructors.
++auto &subscribers = *new std::set<PolicyWatcher *>; // reads queue only
++uint64_t generation = 0;
++bool attached = false;
++FSEventStreamRef directory = nullptr; // registration queue only
++
++void RefreshAll()
++{
++  for (auto *subscriber : subscribers)
++    subscriber->Execute();
++}
++
++void WhileAttaching(uint64_t id)
++{
++  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), reads, ^{
++    if (generation == id && !attached)
++    {
++      RefreshAll();
++      WhileAttaching(id);
++    }
++  });
++}
++
++
+ void FSEventsCallback(ConstFSEventStreamRef /*streamRef*/,
+-                      void *clientCallBackInfo,
++                      void * /*clientCallBackInfo*/,
+                       size_t /*numEvents*/,
+                       void * /*eventPaths*/,
+                       const FSEventStreamEventFlags /*eventFlags*/[],
+                       const FSEventStreamEventId /*eventIds*/[])
+ {
+-  auto *watcher = static_cast<PolicyWatcher *>(clientCallBackInfo);
+-  watcher->Execute();
++  RefreshAll();
++}
++
++void Subscribe(PolicyWatcher *watcher)
++{
++  subscribers.insert(watcher);
++  if (subscribers.size() != 1)
++    return;
++
++  const auto id = ++generation;
++  WhileAttaching(id);
++  dispatch_async(registration, ^{
++    CFStringRef path = CFSTR("/Library/Managed Preferences/");
++    CFArrayRef paths = CFArrayCreate(nullptr, reinterpret_cast<const void **>(&path), 1, nullptr);
++    FSEventStreamContext context = {};
++    directory = FSEventStreamCreate(nullptr, &FSEventsCallback, &context, paths,
++                                    kFSEventStreamEventIdSinceNow, 1.0, kCFStreamEventNone);
++    CFRelease(paths);
++    if (!directory)
++      return; // Continue reading preferences once a second if registration fails.
++
++    FSEventStreamSetDispatchQueue(directory, reads);
++    if (!FSEventStreamStart(directory))
++    {
++      FSEventStreamInvalidate(directory);
++      FSEventStreamRelease(directory);
++      directory = nullptr;
++      return;
++    }
++
++    dispatch_async(reads, ^{
++      if (generation == id)
++      {
++        attached = true;
++        RefreshAll(); // Catch changes between the initial read and attachment.
++      }
++    });
++  });
++}
++
++void Unsubscribe(PolicyWatcher *watcher)
++{
++  if (!subscribers.erase(watcher) || !subscribers.empty())
++    return;
++
++  ++generation;
++  attached = false;
++  dispatch_async(registration, ^{
++    if (directory)
++    {
++      FSEventStreamStop(directory);
++      FSEventStreamInvalidate(directory);
++      FSEventStreamRelease(directory);
++      directory = nullptr;
++    }
++  });
+ }
+
+ } // namespace
+@@ -36,10 +121,6 @@
+ {
+   napi_remove_env_cleanup_hook(env, OnEnvCleanup, this);
+   Dispose();
+-  if (queue)
+-  {
+-    dispatch_release(queue);
+-  }
+ }
+
+ void PolicyWatcher::AddStringPolicy(const std::string &name)
+@@ -78,24 +159,8 @@
+       static_cast<void *>(nullptr));
+   callbackRef.Reset();
+
+-  const std::string queueLabel = productName + ".policy-watcher";
+-  queue = dispatch_queue_create(queueLabel.c_str(), DISPATCH_QUEUE_SERIAL);
+-  CFStringRef path = CFSTR("/Library/Managed Preferences/");
+-  FSEventStreamContext context = {0, this, nullptr, nullptr, nullptr};
+-  CFArrayRef pathsToWatch = CFArrayCreate(nullptr, reinterpret_cast<const void **>(&path), 1, nullptr);
+-  stream = FSEventStreamCreate(nullptr,
+-                               &FSEventsCallback,
+-                               &context,
+-                               pathsToWatch,
+-                               kFSEventStreamEventIdSinceNow,
+-                               1.0,
+-                               kCFStreamEventNone);
+-  CFRelease(pathsToWatch);
+-
+-  FSEventStreamSetDispatchQueue(stream, queue);
+-  FSEventStreamStart(stream);
+-
+-  dispatch_async(queue, ^{
++  dispatch_async(reads, ^{
++    Subscribe(this);
+     RefreshPolicies(true);
+   });
+
+@@ -139,6 +204,9 @@
+         updatedPolicies.push_back(policy.get());
+         break;
+       case PolicyRefreshResult::NotSet:
++        // The callback reads the latest snapshot. Include absent values so
++        // a second refresh cannot swallow a removal before JS receives it.
++        updatedPolicies.push_back(policy.get());
+         break;
+       }
+     }
+@@ -176,20 +244,9 @@
+ {
+   if (!disposed.exchange(true, std::memory_order_acq_rel))
+   {
+-    if (queue)
+-    {
+-      dispatch_sync(queue, ^{
+-        if (stream)
+-        {
+-          FSEventStreamStop(stream);
+-          FSEventStreamInvalidate(stream);
+-          FSEventStreamRelease(stream);
+-          stream = nullptr;
+-        }
+-      });
+-    }
+     if (static_cast<napi_threadsafe_function>(tsfn) != nullptr)
+     {
++      dispatch_sync(reads, ^{ Unsubscribe(this); });
+       tsfn.Release();
+     }
+   }
+diff --git a/src/PolicyWatcher.hh b/src/PolicyWatcher.hh
+--- a/src/PolicyWatcher.hh
++++ b/src/PolicyWatcher.hh
+@@ -66,11 +66,6 @@
+   std::array<HANDLE, 4> handles{};
+ #endif
+
+-#ifdef MACOS
+-  FSEventStreamRef stream = nullptr;
+-  dispatch_queue_t queue = nullptr;
+-#endif
+-
+ };
+
+ #endif
