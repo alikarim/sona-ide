@@ -238,10 +238,16 @@ export class DecisionsView extends PanelView {
 		const engine = `${shellWord(engineProgram())} --home ${shellWord(this.sessions.home.fsPath)}`;
 		const args = [request.id, ...request.attempt > 1 || request.findings_total ? [String(request.attempt)] : [], ...request.findings_total ? [String(request.findings_total)] : []];
 		const choices = append(card, $('.choices'));
-		this.choice(choices, localize('retry', "Retry {0}", kind), request.state === 'uncertain'
-			? localize('retry.uncertain', "{0} checks what is already done and continues.", displayName(request.to))
-			: localize('retry.escalated', "{0} gets it again.", displayName(request.to)), localize('retry.copy', "Copy Retry Command"), `${engine} retry -- ${decisionArguments(request)}`, ['retry', '--', ...args]);
-		this.choice(choices, localize('close', "Close {0}", kind), localize('close.means', "It is not attempted again, and both agents are told."), localize('close.copy', "Copy Close Command"), `${engine} close -- ${decisionArguments(request)}`, ['close', '--', ...args]);
+		const retry = request.kind === 'ask'
+			? localize('retry.ask', "Ask {0} the same question again.", displayName(request.to))
+			: request.state === 'uncertain'
+				? localize('retry.uncertain', "{0} checks what is already done and continues.", displayName(request.to))
+				: localize('retry.escalated', "{0} gets it again.", displayName(request.to));
+		const close = request.kind === 'ask'
+			? localize('close.ask', "No reply will be required.")
+			: localize('close.task', "The task closes. Work already started may continue.");
+		this.choice(choices, localize('retry', "Retry {0}", kind), retry, localize('retry.copy', "Copy Retry Command"), `${engine} retry -- ${decisionArguments(request)}`, ['retry', '--', ...args]);
+		this.choice(choices, localize('close', "Close {0}", kind), close, localize('close.copy', "Copy Close Command"), `${engine} close -- ${decisionArguments(request)}`, ['close', '--', ...args]);
 		append(card, $('p.detail', undefined, localize('where', "Review the command in the operator terminal. Press Enter there to run it.")));
 
 		const details = append(card, $('details'));

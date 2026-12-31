@@ -1470,6 +1470,7 @@ async function directMessages() {
 	const card = page.locator('.part.panel .decision:visible').filter({ hasText: 'Which branch should we review?' });
 	await card.waitFor({ timeout: 8000 });
 	ok('Chat opens the matching decision without acting', questions().find(q => q.id === unanswered.id)?.state === 'escalated');
+	ok('question decisions explain asking again and closing without a reply', (await card.innerText()).includes('Ask Architect the same question again.') && (await card.innerText()).includes('No reply will be required.'));
 	await picture('direct-decision');
 	await card.getByRole('button', { name: 'Open in Operator Terminal', exact: true }).first().click();
 	await page.locator('.part.panel .terminal-wrapper:visible .xterm-helper-textarea:focus').waitFor({ timeout: 8000 });

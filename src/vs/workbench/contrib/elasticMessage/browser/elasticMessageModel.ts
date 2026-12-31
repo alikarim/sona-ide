@@ -336,6 +336,9 @@ export function whyStopped(request: IEmRequest): string {
 		case 'time_unknown': return localize('why.timeUnknown', "The computer restarted, and it is not known whether the time is over. {0}", may);
 	}
 	if (request.state === 'uncertain') {
+		if (request.kind === 'ask') {
+			return localize('why.uncertainAsk', "{0} switched conversations before answering.", displayName(request.to));
+		}
 		return localize('why.uncertain', "{0} stopped before confirming completion. Some changes may already have been made.", displayName(request.to));
 	}
 	return request.reminders >= 2

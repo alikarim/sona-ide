@@ -169,6 +169,12 @@ suite('ElasticMessageModel', () => {
 		assert.deepStrictEqual(new Set([null, 'undelivered', 'not_accepted', 'unresolved', 'time_unknown'].map(why => whyStopped({ ...request('', 'uncertain'), why }))).size, 5);
 	});
 
+	test('an interrupted question explains the conversation change while a task warns about earlier work', () => {
+		const task = request('r', 'uncertain', 0, 'architect');
+		assert.strictEqual(whyStopped({ ...task, kind: 'ask' }), 'Architect switched conversations before answering.');
+		assert.match(whyStopped(task), /Some changes may already have been made/);
+	});
+
 	test('a decision names the attempt and the findings that were shown', () => {
 		const first = request('r', 'uncertain'), finding = { attempt: 2, found: 'not_done', note: 'No file.', at: 1 };
 		assert.deepStrictEqual([first, { ...first, attempt: 2 }, { ...first, findings_total: 1 }, { ...first, attempt: 2, findings_total: 3 }].map(decisionArguments), ['r', 'r 2', 'r 1 1', 'r 2 3']);
