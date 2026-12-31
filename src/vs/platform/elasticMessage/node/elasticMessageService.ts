@@ -6,7 +6,7 @@
 import { Composer } from './composer.js';
 import { candidateDiff } from './candidateDiff.js';
 import { candidateDesign } from './candidateDesign.js';
-import { agentWorktree } from './agentWorktree.js';
+import { agentWorktree, listenerWorktrees } from './agentWorktree.js';
 import { measureReview } from './telemetryMetrics.js';
 import { InferencePool } from './inference.js';
 import type { IModelSettings } from '../common/inference.js';
@@ -450,7 +450,8 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		const roots = state.agents.flatMap(a => a.state !== 'gone' && a.pid && a.host !== 'model' && a.host !== 'server'
 			? [{ name: a.name, pid: a.pid }] : []);
 		const scan = await (this.scanning ??= scanProcesses(this.directories).finally(() => this.scanning = undefined));
-		return inventory.update(scan, roots, folders);
+		const trees = await listenerWorktrees(session, folders, state.agents, scan.dirs);
+		return inventory.update(scan, roots, [...folders, ...trees]);
 	}
 
 	getCandidateDiff(folder: string, source: string, target: string, commit: string) {

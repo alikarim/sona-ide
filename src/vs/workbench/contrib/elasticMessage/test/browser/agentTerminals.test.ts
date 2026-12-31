@@ -11,9 +11,20 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IEmAgent } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { freeName, nameFrom, nameProblem, projectOf } from '../../browser/agentNames.js';
-import { createCheckout, startArguments } from '../../browser/agentTerminals.js';
+import { createCheckout, needsStopWarning, startArguments } from '../../browser/agentTerminals.js';
 
 suite('Agent terminals', () => {
+	test('shutdown checks live child commands against the original launcher PID', () => {
+		const idle = { name: 'dev', project: '/shop', state: 'idle', host: 'claude', pid: 42 };
+		const sample = { pid: 42, commands: [{ pid: 47, program: 'node', seconds: 1, cpu: 0, memory: 10 }] };
+		assert.ok(needsStopWarning(idle, sample));
+		assert.ok(!needsStopWarning(idle, { ...sample, pid: 43 }));
+		assert.ok(!needsStopWarning(idle, { ...sample, commands: [] }));
+		assert.ok(!needsStopWarning({ ...idle, state: 'gone' }, sample));
+		assert.ok(needsStopWarning({ ...idle, state: 'working' }));
+		assert.ok(needsStopWarning({ ...idle, state: 'blocked' }));
+	});
+
 	test('rejects option-shaped names before launching an agent', () => {
 		assert.throws(() => startArguments('/tmp/session', 'claude', '--resume', []));
 		assert.throws(() => startArguments('/tmp/session', 'pi', 'tester', ['--']));
@@ -38,7 +49,15 @@ suite('Agent terminals', () => {
 		const a = { name: 'builder', folder: 'file:///repo', host: 'codex', tasksFrom: [], isolated: true };
 		assert.strictEqual(createCheckout(a, [a]), false);
 		assert.strictEqual(createCheckout(a, [{ ...a, name: 'other' }]), true);
-		assert.strictEqual(createCheckout(a, [{ ...a, isolated: false }]), true);
+		for (const host of ['claude', 'codex', 'agy', 'pi']) {
+			const shared = { ...a, host, isolated: false };
+			const isolated = { ...a, host };
+			assert.throws(() => createCheckout(isolated, [shared]));
+			assert.throws(() => createCheckout(isolated, [{ ...shared, isolated: undefined }]));
+			assert.throws(() => createCheckout(shared, [isolated]));
+			assert.strictEqual(createCheckout(shared, [shared]), true);
+			assert.strictEqual(createCheckout(isolated, [isolated]), false);
+		}
 		assert.throws(() => createCheckout({ ...a, folder: 'file:///other' }, [a]));
 		assert.throws(() => createCheckout({ ...a, isolated: false }, [a]));
 		assert.throws(() => createCheckout({ ...a, host: 'pi' }, [a]));

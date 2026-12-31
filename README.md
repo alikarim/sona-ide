@@ -131,13 +131,13 @@ Choose **Meetings → New Meeting**, write an agenda and pick a sender and up to
 
 Agents are asked to report without editing files. You can ask one respondent a follow-up about a conflict or dependency. Write minutes yourself or ask Orchestrator to draft them using your review budget. The configured model may receive the agenda and excerpts from replies.
 
-Choose **Save minutes and adjourn** to send each attendee their own decisions and return them to work. Apply agreed changes separately in **Plan**. See [meeting rules and timeouts](sona/README.md#meetings).
+Choose **Save minutes and adjourn** to send each attendee their own decisions and return them to work. Apply agreed changes separately in **Plan**. If review times out, the meeting ends. Open the meeting’s **Unsent edits** to recover your text locally. See [meeting rules and timeouts](sona/README.md#meetings).
 
 ### Monitor: what is going on
 
 Who works, who rests, and who has been waiting for you, now and over the last hour up to 7 days. **Worth a Look** names what is stuck. No model is asked. States are recorded while the window is open.
 
-**Commands Running Now** shows builds and tests observed for at least five seconds. **Processes** shows terminal input and output times, exit status, process ancestry, CPU, memory and listening TCP ports. Recent terminal input postpones idle reminders. Terminal output can be a spinner and does not count as progress. Input detection filters Sona’s programmatic terminal sends, but other terminal events can look like typing.
+**Commands Running Now** shows builds and tests observed for at least five seconds. **Processes** shows terminal input and output times, exit status, process ancestry, CPU, memory and listening TCP ports. A detached listener in a verified agent worktree can appear as a folder match. This is an inference. Recent terminal input postpones idle reminders. Terminal output can be a spinner and does not count as progress. Input detection filters Sona’s programmatic terminal sends, but other terminal events can look like typing.
 
 Sona samples process metadata while terminal agents run and follows known survivors while the session stays open. A child seen under an agent can still be identified after detaching by its PID, start time and program. A **Leftover** is a surviving process, not a recommendation to stop it. Low CPU can be normal for a server. Sona does not stop processes from Monitor.
 
@@ -227,7 +227,8 @@ These are choices, and each has a price.
 
 - **It does not confine agents.** They run as you, with the permissions that you give them in their own programs. A role is advice, not a lock. One that may write to `~/.sona` can also change Sona's records.
 - Agents share project files by default. For a new Claude Code, Codex, Antigravity or Pi agent, choose **Use a separate Git worktree** to give it a sibling checkout. The checkouts share Git history and are [kept after the session](sona/README.md#local-merge-requests).
-- When Sona quits, its agents end.
+- Keep the original checkout setting when resuming an agent. Use a new agent name to switch between the shared project and a separate worktree.
+- When Sona quits, its agents end. Closing the window or quitting asks for confirmation if Sona sees a working or blocked agent or a running command under an idle agent.
 - Subagents that an agent starts inside itself are not shown.
 - Only the built-in extensions run at first. One that you allow could type into an agent's terminal.
 - There is no ready-made download, and no Windows or Linux version.

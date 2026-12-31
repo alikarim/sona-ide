@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { agentWorktree } from '../../node/agentWorktree.js';
+import { ProcessInventory } from '../../node/processInventory.js';
+import { agentWorktree, listenerWorktrees } from '../../node/agentWorktree.js';
 import { candidateDiff } from '../../node/candidateDiff.js';
 import { gitEnvironment, gitOptions } from '../../node/gitSafety.js';
 
@@ -78,5 +79,31 @@ suite('Local merge review', () => {
 		await assert.rejects(agentWorktree(repo, 'abcd1234', 'worker', true));
 		git('-C', tree, 'switch', '-qc', 'other');
 		await assert.rejects(agentWorktree(repo, 'abcd1234', 'worker', false), /original worktree/);
+	});
+
+	test('only a registered session checkout supplies an inferred listener directory', async () => {
+		const tree = await agentWorktree(repo, 'abcd1234', 'worker', true);
+		const project = git('rev-parse', '--show-toplevel');
+		const dirs = new Map([[21, tree + '/src']]);
+		const find = (session: string, name: string) => listenerWorktrees(session, [repo], [{ name, project }], dirs);
+		assert.deepStrictEqual(await find('abcd1234', 'other'), []);
+		assert.deepStrictEqual(await find('abcd1235', 'worker'), []);
+		assert.deepStrictEqual(await listenerWorktrees('abcd1234', [repo], [{ name: 'worker', project: root }], dirs), []);
+		const verified = await find('abcd1234', 'worker');
+		assert.deepStrictEqual(verified, [tree]);
+		const child = { pid: 21, parent: 1, group: 21, program: 'node', tty: '??', ended: false, started: 'day1', seconds: 10, memory: 10, cpu: 0 };
+		const scan = { at: 10, dirs, ports: new Map([[21, [5173]]]), all: new Map([[21, child]]) };
+		const inventory = new ProcessInventory();
+		assert.deepStrictEqual(inventory.update(scan, [], [project]).rows, []);
+		const row = inventory.update(scan, [], [project, ...verified]).rows[0];
+		assert.strictEqual(row.source, 'folder');
+		assert.strictEqual(row.confidence, 'inferred');
+		assert.strictEqual(row.leftover, false);
+		assert.strictEqual(row.agent, undefined);
+		git('-C', tree, 'switch', '-qc', 'other');
+		assert.deepStrictEqual(await find('abcd1234', 'worker'), []);
+		git('-C', tree, 'switch', '-q', 'sona/abcd1234/worker');
+		writeFileSync(join(tree, '.git'), 'gitdir: ../missing\n');
+		assert.deepStrictEqual(await find('abcd1234', 'worker'), []);
 	});
 });

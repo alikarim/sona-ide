@@ -91,7 +91,7 @@ Sessions separate agents and messages. Two windows on one checkout share its fil
 
 A session is a folder in `~/.sona/sessions`: the store of the engine, and `sona.json`, which says which agents there were. It is made when you save a plan or start the first agent. A record that is not as Sona writes it is not used, and Sona writes to no file there that is a link to another place. **Continue Session** shows which agents start again, in which program, and from whom they take tasks: an agent that can write the person's files could have changed it. The editor shows a folder in one window only, so a second window is on a small workspace file in `~/.sona/windows`; its title therefore ends in "(Workspace)", and settings in the project's `.vscode` that count for a whole window have no effect in it. For the engine's own commands name the session: `em --home ~/.sona/sessions/ID status`. Agents started outside Sona use `~/.em` and are not shown.
 
-**× on an agent, or a right-click, removes it from the list.** One that still runs is stopped first, after a question. To resume an isolated agent, select the original provider and project and enable the separate worktree option again. Its conversation and what the engine has stored stay: an agent started with the same name continues it and is back in the list. What needs a decision stays under Needs You, also when its agent was removed.
+**× on an agent, or a right-click, removes it from the list.** One that still runs is stopped first, after a question. Resume an isolated agent with the original provider, project and separate worktree option. Switching an existing agent name between the shared checkout and an isolated checkout is blocked in both directions. Its conversation and what the engine has stored stay: an agent started with the same name continues it and is back in the list. What needs a decision stays under Needs You, also when its agent was removed.
 
 | Room | The terminals |
 |---|---|
@@ -105,7 +105,7 @@ Conversations and decisions are views of the bottom panel, so resizing, maximizi
 | | The programs | The conversations |
 |---|---|---|
 | The window is reloaded | Go on | Go on |
-| Sona quits, or the window closes | End. Sona asks first if one is working | Wait for **Continue Session**. The terminals are placed anew |
+| Sona quits, or the window closes | End. Sona asks first for working or blocked agents and idle agents with observed child commands | Wait for **Continue Session**. The terminals are placed anew |
 
 **Continuing a conversation is not the same as keeping an agent running.** After quitting, the program of an agent is new; only its conversation is old, and the step it was in is lost.
 
@@ -157,6 +157,8 @@ Insert blocks wherever you need them in a role, for example `{{policies}}` and `
 
 **Models.** See [local models and servers](../README.md#local-models-and-servers). Run `node --test sona/models-test.mjs` for offline installation, discovery and gateway tests. UI part 15 checks provider separation and native EM registration with Pi unavailable.
 
+**Process attribution.** Monitor includes listening processes under registered sibling worktrees for the session’s agents. A folder match is an estimate and confers no ownership. On close or quit, Sona checks attached agents for child commands, matching the launcher PID. If a fresh scan takes over 2.5 seconds or fails, Sona uses the latest valid monitor sample. Processes which escaped observation may still be running.
+
 **Activity Bar.** Without an open folder, Sona shows only Roles and Models alongside the standard editor tools. Open a project or continue a session to see all thirteen buttons. They show Project Context, Agents (running agents), Roles, Specs, Data Models, Preview, Plan, Tasks (unfinished tasks), Meetings, Events, Monitor (items under Worth a Look), Models and Needs You (pending decisions). Zero counts are hidden. Plan, Tasks, Meetings, Events, Monitor, Specs, Data Models, Preview, Models and Roles use the full editor area. Selecting an agent restores the split. Tasks and Monitor reuse their editor tabs. Needs You opens the decisions panel. If the Activity Bar is moved to the top or bottom or hidden, Tasks and Monitor are also available above the agents.
 
 **Specs.** Use the book icon or **Agents: Specs**. The Specification Writer role helps draft rules and examples. You enter the proposed text into the form. Write each requirement as an observable EARS rule, such as “When a reviewer requests changes, the system shall block completion.” Give it a Gherkin scenario with Given, When and Then steps. A test name or path is optional. **Save draft** shows selectable Markdown with YAML front matter. Documents live in the session’s `sona.json`. Sona does not write project files, validate EARS grammar or run scenarios.
@@ -202,7 +204,7 @@ These are your planning decisions. They do not create broker requests, grant per
 #### Comment on a candidate
 
 1. In **Plan → Merge Requests**, choose **Review changes**. Check the owner, target branch and commit. Pick a file. **Base** shows the target before the merge and **Candidate** shows the tested result. Both panes read committed objects. Local edits do not appear.
-2. Select lines on either side and choose **Comment on base** or **Comment on candidate**. You can also click a line number. Add the comment. Switch files to continue. The list below the diff lets you revisit or remove notes. Drafts stay in the open tab and are discarded when you close it.
+2. Select lines on either side and choose **Comment on base** or **Comment on candidate**. You can also click a line number. Add the comment. Switch files to continue. The list below the diff lets you revisit or remove notes. A dirty tab marks unsent comments and unfinished text. Closing the tab asks whether to discard them. Cancel to keep editing. Drafts live in memory and do not survive a restart.
 3. Choose **Send feedback & resume**. Check the exact text and confirm once to wake the assigned owner. The combined message including file names and line references must fit 1,500 characters. Sona sends your comments through the one-shot brief. It does not copy the file contents, cast a vote, run a command or merge. A busy owner, pending message, changed assignment or stale build blocks sending and keeps the draft. Queued feedback can expire after ten seconds without pickup. Confirm that the owner received it.
 4. After revisions, rerun the trusted merge check and use **Check build**. The next candidate needs fresh votes. The old tab stays pinned to its commit.
 
@@ -234,9 +236,9 @@ Earlier meetings saved with Log Only appear as drafts. Choose **Review draft** t
 
 The sender and attendees must be idle with clear process observations or no shell, no recent terminal input, no provider warning and no unrelated open request. Check the attendance list for absences. Each round allows two minutes for replies. Questions ask agents to report status without editing files or running commands. Agents retain their existing tools and permissions.
 
-With two rounds enabled, you can send one follow-up to a respondent about a conflict or dependency. Do this before editing minutes. **Orchestrator** sends the agenda, follow-up and abbreviated replies to the configured review model, which may be an external endpoint. Each draft shares the Orchestrator budget and uses its tool-free gateway. If drafting is unavailable, write minutes yourself.
+With two rounds enabled, you can send one follow-up to a respondent about a conflict or dependency. Round two keeps your edited fields, including individual decisions. Check them again after new replies arrive. **Orchestrator** sends the agenda, follow-up and abbreviated replies to the configured review model, which may be an external endpoint. Each draft shares the Orchestrator budget and uses its tool-free gateway. If drafting is unavailable, write minutes yourself.
 
-Review the decisions, blockers and proposed actions. Apply any agreed changes separately in **Plan**. Only the decision you enter for each recipient goes out with their return-to-work message. **Save minutes and adjourn** closes the meeting. After three minutes of review Sona closes automatically without sending draft decisions. Check Conversations for unresolved questions or unconfirmed deliveries. Reloading interrupts a meeting without replaying it.
+Review the decisions, blockers and proposed actions. Apply any agreed changes separately in **Plan**. Only the decision you enter for each recipient goes out with their return-to-work message. **Save minutes and adjourn** closes the meeting. After three minutes of review Sona releases the participants without sending draft decisions. Sona saves unsent fields separately in local profile storage for the last 30 meetings. Expand an entry marked **Unsent edits** to copy or discard them. These edits stay out of the meeting log and closing messages until you explicitly save and adjourn. Check Conversations for unresolved questions or unconfirmed deliveries. Reloading interrupts a meeting without replaying it.
 
 The session keeps the last 30 meetings in `meetings.jsonl`, including agendas, attendance, minutes and scoped decisions. Replies stay in EM conversations. Drafts may summarize their contents.
 

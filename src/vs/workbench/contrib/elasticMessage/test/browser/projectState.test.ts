@@ -114,6 +114,24 @@ suite('Project monitoring', () => {
 		assert.strictEqual(info.callCount, 2);
 	});
 
+	test('ending the second check-in early keeps unsent edits from round one', async () => {
+		const { project, events, sendDraft } = await eventFixture(team);
+		sendDraft.onSecondCall().resolves('msg_2');
+		await events.save({ ...checkIn, meeting: { ...checkIn.meeting!, attendees: ['dev'] } });
+		events.run(events.rules[0]);
+		await clock.tickAsync(0);
+		const m = events.meetings.active!;
+		Object.assign(project.model, { threads: [{ messages: [{ from: 'dev', kind: 'reply', reply_to: 'msg_1', parts: [] }] }] });
+		project.refresh();
+		events.meetings.edit(m, 'actions', 'Confirm with reviewer');
+		assert.strictEqual(events.meetings.followUp(m, 'dev', 'Which dependency?'), undefined);
+		await clock.tickAsync(0);
+		assert.strictEqual(m.stage, 'Waiting');
+		await events.meetings.end(m, { decisions: '', blockers: '', actions: '' }, new Map());
+		assert.strictEqual(m.unsaved?.actions, 'Confirm with reviewer');
+		assert.strictEqual(m.actions, '');
+	});
+
 	test('an unconfirmed follow-up retains the first check-in without another completion notice', async () => {
 		const { project, events, sendDraft, info } = await eventFixture(team);
 		await events.save({ ...checkIn, meeting: { ...checkIn.meeting!, attendees: ['dev'] } });
@@ -168,6 +186,28 @@ suite('Project monitoring', () => {
 		assert.strictEqual(sendDraft.lastCall.args[3].to, 'dev');
 		assert.strictEqual(project.meeting, undefined);
 		assert.strictEqual(events.meetings.active, undefined);
+	});
+
+	test('auto-adjourn releases holds but keeps local edits out of decisions and closing messages', async () => {
+		const { project, events, sendDraft, switchTo } = await eventFixture(team);
+		await events.save({ ...meeting, when: 'manual', meeting: { ...meeting.meeting!, attendees: ['dev'] } });
+		events.run(events.rules[0]);
+		await clock.tickAsync(120000);
+		const m = events.meetings.active!;
+		events.meetings.edit(m, 'decisions', 'Private edits');
+		events.meetings.edit(m, 'scoped', 'Do not send', 'dev');
+		await clock.tickAsync(180000);
+		assert.strictEqual(project.meeting, undefined);
+		assert.strictEqual(m.stage, 'Ended');
+		assert.strictEqual(m.decisions, '');
+		assert.strictEqual(sendDraft.lastCall.args[3].text, 'Meeting ended — return to your assigned objective.');
+		switchTo('other');
+		assert.strictEqual(events.meetings.history.length, 0);
+		switchTo('aaaa');
+		const row = events.meetings.history[0];
+		assert.deepStrictEqual(row.unsaved, { decisions: 'Private edits', scoped: { dev: 'Do not send' } });
+		events.meetings.discard(row);
+		assert.strictEqual(row.unsaved, undefined);
 	});
 
 	test('meeting clock keeps legacy drafts inactive, disables one-shots and stops at session switch', async () => {

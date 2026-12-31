@@ -8,8 +8,9 @@ import { $, addDisposableListener, append, clearNode, Dimension } from '../../..
 import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { localize2 } from '../../../../nls.js';
+import { localize, localize2 } from '../../../../nls.js';
 import { Action2 } from '../../../../platform/actions/common/actions.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -65,6 +66,7 @@ export class PlanEditor extends EditorPane {
 		@IThemeService theme: IThemeService,
 		@IStorageService storage: IStorageService,
 		@IEditorService private readonly editors: IEditorService,
+		@IDialogService private readonly dialogs: IDialogService,
 		@IAgentSessions private readonly sessions: IAgentSessions,
 		@IAgentGoals private readonly goals: IAgentGoals,
 		@IElasticMessageService private readonly service: IElasticMessageService,
@@ -404,7 +406,13 @@ export class PlanEditor extends EditorPane {
 				const files = await this.service.getCandidateDiff(folder, mr.source, mr.target, snapshot.candidate);
 				if (session !== this.sessions.id || !this.plan.tasks.includes(t) || this.project(t) !== folder) { throw new Error('Review changed. Reopen the current round.'); }
 				const review = { session, folder, task: t.id, owner: t.owner, source: mr.source, target: mr.target, round: snapshot.id, commit: snapshot.candidate };
-				await this.editors.openEditor(new ReviewInput(review, files), { pinned: true, revealIfOpened: true });
+				const confirmDiscard = async () => (await this.dialogs.confirm({
+					type: 'warning',
+					message: localize('discardReview', "Discard unsent review comments?"),
+					detail: localize('discardReviewDetail', "Closing the selected reviews will discard unsent comments and unfinished text."),
+					primaryButton: localize('discardReviewButton', "Discard comments")
+				})).confirmed;
+				await this.editors.openEditor(new ReviewInput(review, files, confirmDiscard), { pinned: true, revealIfOpened: true });
 			});
 			this.button(card, 'Preview candidate', async () => {
 				const session = this.sessions.id;

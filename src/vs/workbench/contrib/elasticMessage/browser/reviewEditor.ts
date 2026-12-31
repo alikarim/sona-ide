@@ -8,7 +8,7 @@ import { MouseTargetType } from '../../../../editor/browser/editorBrowser.js';
 import { DiffEditorWidget } from '../../../../editor/browser/widget/diffEditor/diffEditorWidget.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
-import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { ConfirmResult, IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { ICandidateFile, IElasticMessageService } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -19,7 +19,7 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext, IUntypedEditorInput } from '../../../common/editor.js';
-import { EditorInput } from '../../../common/editor/editorInput.js';
+import { EditorInput, IEditorCloseHandler } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IAgentGoals } from './agentGoals.js';
 import { IAgentSessions } from './agentSessions.js';
@@ -33,13 +33,35 @@ function label(note: Anchor): string {
 }
 
 export class ReviewInput extends PageInput {
+	override readonly closeHandler: IEditorCloseHandler;
+	private dirty = false;
+	override isDirty(): boolean { return this.dirty; }
+	updateDirty(): void {
+		const dirty = this.notes.length > 0 || this.text.length > 0;
+		if (dirty !== this.dirty) {
+			this.dirty = dirty;
+			this._onDidChangeDirty.fire();
+		}
+	}
+
 	readonly notes: ILineNote[] = [];
 	file = 0;
 	draft?: Anchor;
 	text = '';
 	sending = false;
 	message = '';
-	constructor(readonly review: IReviewTarget, readonly files: readonly ICandidateFile[]) { super(); }
+	constructor(readonly review: IReviewTarget, readonly files: readonly ICandidateFile[], confirmDiscard: () => Promise<boolean>) {
+		super();
+		this.closeHandler = {
+			showConfirm: () => this.isDirty(),
+			confirm: async editors => {
+				if (this.sending || editors.some(({ editor }) => editor instanceof ReviewInput && editor.sending)) {
+					return ConfirmResult.CANCEL;
+				}
+				return await confirmDiscard() ? ConfirmResult.DONT_SAVE : ConfirmResult.CANCEL;
+			}
+		};
+	}
 	override get typeId(): string { return 'sona.input.reviewChanges'; }
 	override get resource(): URI { return URI.from({ scheme: 'sona-review', path: '/' + this.review.session + '/' + this.review.round + '/' + this.review.commit }); }
 	override matches(other: EditorInput | IUntypedEditorInput): boolean { return other instanceof ReviewInput && other.resource.toString() === this.resource.toString(); }
@@ -172,6 +194,7 @@ export class ReviewEditor extends EditorPane {
 			}));
 		}
 		const draw = () => {
+			input.updateDirty();
 			this.zones.clear();
 			dynamic.clear();
 			clearNode(rows); clearNode(editor); clearNode(actions);
@@ -202,7 +225,7 @@ export class ReviewEditor extends EditorPane {
 				const text = append(editor, $('textarea', { 'aria-label': 'Review comment', maxlength: 1500, placeholder: label(anchor) + ' · What needs to change?' })) as HTMLTextAreaElement;
 				comment = text;
 				text.value = input.text;
-				dynamic.add(addDisposableListener(text, 'input', () => input.text = text.value));
+				dynamic.add(addDisposableListener(text, 'input', () => { input.text = text.value; input.updateDirty(); }));
 				button(actions, 'Add comment', () => {
 					const note = { ...anchor, text: input.text.trim() };
 					try { reviewFeedback(review, files, [...input.notes, note]); }
@@ -259,6 +282,7 @@ export class ReviewEditor extends EditorPane {
 			check();
 		});
 		input.notes.length = 0;
+		input.updateDirty();
 		input.message = 'Feedback queued for ' + r.owner + '. Run the merge check again after revisions.';
 	}
 }

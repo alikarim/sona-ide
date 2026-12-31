@@ -266,6 +266,8 @@ async function orchestrator() {
 			await panel.getByLabel('Follow-up attendee').waitFor({ timeout: 15000 });
 			ok('metered tool-free minutes', calls.length === 1 && !calls[0].tools && JSON.stringify(calls[0]).includes('Private reply'));
 			await until('attendees idle', () => ['architect', 'tester'].every(n => agent(n).state === 'idle'));
+			await panel.getByLabel('Blockers', { exact: true }).fill('Human draft');
+			await panel.getByLabel('Decision for architect').fill('Review empty input.');
 			await panel.getByLabel('Follow-up attendee').selectOption('architect');
 			await panel.getByPlaceholder('Conflict or dependency').fill('Which examples?');
 			await click(panel, 'Ask round two');
@@ -277,7 +279,7 @@ async function orchestrator() {
 			hook('architect', 'stop');
 			await panel.getByLabel('Decision for architect').waitFor({ timeout: 15000 });
 			ok('round cap', calls.length === 2 && !await panel.getByText('Ask round two').count());
-			await panel.getByLabel('Decision for architect').fill('Review empty input.');
+			ok('round two preserves human edits and scoped decisions', await panel.getByLabel('Blockers', { exact: true }).inputValue() === 'Human draft' && await panel.getByLabel('Decision for architect').inputValue() === 'Review empty input.');
 			await until('architect idle', () => agent('architect').state === 'idle');
 			await picture('meeting-minutes');
 			await click(panel, 'Save minutes and adjourn');
@@ -286,7 +288,7 @@ async function orchestrator() {
 				const row = JSON.parse(readFileSync(join(session, 'meetings.jsonl'), 'utf8'));
 				return row.stage === 'Ended' && row;
 			});
-			ok('minutes exclude raw replies and preserve scoped decisions', minutes.decisions === 'Review grammar' && !JSON.stringify(minutes).includes('Private reply') && minutes.seats.every(s => s.notice === 'Adjourned' && !!s.decision === (s.name === 'architect')));
+			ok('minutes exclude raw replies and preserve scoped decisions', minutes.decisions === 'Review grammar' && minutes.blockers === 'Human draft' && !minutes.unsaved && !JSON.stringify(minutes).includes('Private reply') && minutes.seats.every(s => s.notice === 'Adjourned' && !!s.decision === (s.name === 'architect')));
 			ok('no assignment mutation', !assigned());
 			return;
 		}
@@ -674,7 +676,16 @@ async function reviews() {
 	ok('additions have no original line', await action('Comment on base').isDisabled());
 	await diff.locator('.modified .line-numbers').first().click();
 	await diff.getByLabel('Review comment').fill('Explain why this is ready.');
+	const cancelClose = async () => {
+		await page.locator('.tab.active:has-text("Changes") .tab-actions .action-label').last().click();
+		const discard = page.locator('.monaco-dialog-box:visible').filter({ hasText: 'Discard unsent review comments?' });
+		await discard.getByRole('button', { name: 'Cancel' }).click();
+	};
+	await cancelClose();
+	ok('close protects typed review text', await diff.getByLabel('Review comment').inputValue() === 'Explain why this is ready.');
 	await action('Add comment').click();
+	await cancelClose();
+	ok('close protects staged comments', await diff.locator('.note').count() === 1);
 	await diff.locator('.sona-line-note').first().waitFor();
 	await pick.selectOption({ index: 1 });
 	await note('base', 'Preserve the original invoice.');
@@ -713,6 +724,10 @@ async function reviews() {
 	await send.click(); await dialog.getByRole('button', { name: /Send & resume/ }).click();
 	await diff.locator('.notice').filter({ hasText: /Build changed/ }).waitFor({ timeout: 5000 });
 	ok('rebuild blocks stale feedback without discarding the draft', !existsSync(pending) && await diff.locator('.note').count() === 1);
+	await page.locator('.tab.active:has-text("Changes") .tab-actions .action-label').last().click();
+	await dialog.getByRole('button', { name: 'Discard comments' }).click();
+	await diff.waitFor({ state: 'hidden' });
+	ok('confirmed discard closes the review without publishing', !existsSync(pending));
 	await command('Agents: Plan');
 	await button('Check build').click();
 	await until('revised candidate', async () => (await plan.locator('code').innerText()).includes(sha));
@@ -1050,6 +1065,10 @@ async function backgroundMonitoring() {
 	hook('builder', 'stop');
 	await until('builder rests with a command', () => agent('builder')?.state === 'idle');
 	await until('command detected without Monitor', () => history().includes('"executing"'));
+	quit();
+	const warning = page.locator('.monaco-dialog-box:visible').filter({ hasText: /Builder is still working/i });
+	await warning.getByRole('button', { name: 'Cancel' }).click({ timeout: 10000 });
+	ok('quit warns while an idle agent has a running command', agent('builder')?.state === 'idle');
 	await sleep(32000);
 	ok('background work prevents a false idle warning and wake', !history().includes('"stopped"') && !history().includes('"queued"') && !existsSync(join(sessions().at(-1), 'briefs/builder.now')));
 	await until('command ended', () => history().includes('"clear"'), 35);

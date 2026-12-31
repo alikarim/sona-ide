@@ -191,13 +191,30 @@ export class MeetingsEditor extends EditorPane {
 		for (const m of service.history) {
 			const live = m === service.active;
 			const box = append(this.log, $(live ? '.event-form' : 'details.entry'));
-			append(box, $(live ? 'h3' : 'summary', undefined, [m.name, new Date(m.at).toLocaleString(), 'Round ' + m.round, m.stage].join(' · ')));
+			append(box, $(live ? 'h3' : 'summary', undefined, [m.name, new Date(m.at).toLocaleString(), 'Round ' + m.round, m.stage].join(' · ') + (!live && m.unsaved ? ' · Unsent edits' : '')));
 			append(box, $('p', undefined, m.agenda + ' · via ' + m.spec.sender + ' · ' + m.spec.facilitator));
 			if (m.note) { append(box, $('p', undefined, m.note)); }
 			for (const s of m.seats) {
 				append(box, $('p', undefined, s.name + ' · ' + (s.absent ? 'Absent · ' + s.absent : [s.notice, s.decision, ...(live ? s.answers : []), s.received !== undefined && s.received + '/' + s.questions.length + ' replies'].filter(Boolean).join(' · ') || 'Awaiting reply')));
 			}
 			if (!live) {
+				if (m.unsaved) {
+					append(box, $('p', undefined, 'Unsent edits saved on this Mac. Copy them before discarding. Only the last 30 meetings are kept.'));
+					const recovered = (title: string, value: string) => {
+						const field = append(append(box, $('label', undefined, title)), $('textarea', { rows: 3 })) as HTMLTextAreaElement;
+						field.readOnly = true;
+						field.value = value;
+					};
+					for (const key of ['decisions', 'blockers', 'actions'] as const) {
+						if (m.unsaved[key] !== undefined) { recovered('Unsent ' + key, m.unsaved[key]); }
+					}
+					for (const [name, value] of Object.entries(m.unsaved.scoped ?? {})) { recovered('Unsent decision for ' + name, value); }
+					button(box, 'Discard unsent edits', async () => {
+						if ((await this.dialogs.confirm({ message: 'Discard the unsent edits for ' + m.name + '?', primaryButton: 'Discard' })).confirmed) {
+							service.discard(m);
+						}
+					});
+				}
 				for (const line of ['Decisions · ' + m.decisions, 'Blockers · ' + m.blockers, 'Proposed actions · ' + m.actions]) { append(box, $('p', undefined, line)); }
 				continue;
 			}
@@ -206,9 +223,9 @@ export class MeetingsEditor extends EditorPane {
 				button(box, 'End early', () => service.end(m, { decisions: '', blockers: '', actions: '' }, new Map()));
 			}
 			if (m.stage !== 'Review') { continue; }
-			append(box, $('p', undefined, 'Auto-adjourn at ' + new Date(m.deadline).toLocaleTimeString() + '. Save before then. Proposals require separate approval in Plan.'));
+			append(box, $('p', undefined, 'Auto-adjourn at ' + new Date(m.deadline).toLocaleTimeString() + '. Unsent edits stay on this Mac. Proposals require separate approval in Plan.'));
 			if (m.round === 1 && m.spec.rounds === 2 && m.seats.some(s => s.answers.length)) {
-				append(box, $('p', undefined, 'Ask a follow-up before editing minutes. Round two replaces this draft.'));
+				append(box, $('p', undefined, 'Round two keeps your edits. Review them again after the replies.'));
 				const row = append(box, $('.fields'));
 				const who = append(row, $('select', { 'aria-label': 'Follow-up attendee' })) as HTMLSelectElement;
 				for (const s of m.seats.filter(s => s.answers.length)) { append(who, $('option', { value: s.name }, s.name)); }
@@ -219,17 +236,21 @@ export class MeetingsEditor extends EditorPane {
 				});
 			}
 			const fields = append(box, $('.fields'));
-			const field = (title: string, text = '', maxlength = 1000, parent = fields) => {
+			const field = (title: string, key: 'decisions' | 'blockers' | 'actions' | 'scoped', name = '') => {
+				const parent = key === 'scoped' ? recipients : fields;
+				const maxlength = key === 'scoped' ? 500 : 1000;
 				const el = append(append(parent, $('label', undefined, title)), $('textarea', { maxlength, rows: 3 })) as HTMLTextAreaElement;
-				el.value = text;
+				const scopedEdits = m.unsaved?.scoped;
+				el.value = key === 'scoped' ? (scopedEdits && Object.hasOwn(scopedEdits, name) ? scopedEdits[name] : '') : m.unsaved?.[key] ?? m[key];
+				el.oninput = () => service.edit(m, key, el.value, name);
 				return el;
 			};
-			const decisions = field('Decisions', m.decisions);
-			const blockers = field('Blockers', m.blockers);
-			const actions = field('Proposed action items', m.actions);
+			const decisions = field('Decisions', 'decisions');
+			const blockers = field('Blockers', 'blockers');
+			const actions = field('Proposed action items', 'actions');
 			append(box, $('p', undefined, 'Only the individual decision below accompanies each return-to-work message.'));
 			const recipients = append(box, $('.fields'));
-			const scoped = new Map(m.seats.filter(s => s.questions.length).map(s => [s.name, field('Decision for ' + s.name, '', 500, recipients)]));
+			const scoped = new Map(m.seats.filter(s => s.questions.length).map(s => [s.name, field('Decision for ' + s.name, 'scoped', s.name)]));
 			button(box, 'Save minutes and adjourn', () => service.end(m, { decisions: decisions.value, blockers: blockers.value, actions: actions.value },
 				new Map([...scoped].map(([name, el]) => [name, el.value]))), true);
 		}

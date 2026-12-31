@@ -2,13 +2,16 @@
 import { SESSION_ID } from '../common/sessionId.js';
 import { realpath, lstat } from 'node:fs/promises';
 import { checkFilters, localGit } from './gitSafety.js';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 
 const active = new Set<string>();
+const agentName = /^[a-z][a-z0-9-]{0,31}$/;
+const common = async (cwd: string) => realpath((await localGit(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir')).trimEnd());
+const checkoutPath = (root: string, session: string, name: string) => join(dirname(root), basename(root) + '-sona-' + session + '-' + name);
 
 /** EM stays in the original project. Only the host working directory changes. */
 export async function agentWorktree(folder: string, session: string, name: string, create: boolean): Promise<string> {
-	if (!SESSION_ID.test(session) || !/^[a-z][a-z0-9-]{0,31}$/.test(name)) {
+	if (!SESSION_ID.test(session) || !agentName.test(name)) {
 		throw new Error('Invalid worktree identity.');
 	}
 	const root = await realpath(folder);
@@ -28,7 +31,7 @@ async function checkout(root: string, session: string, name: string, create: boo
 		throw new Error('Select the root of the Git repository for an isolated checkout.');
 	}
 	const branch = 'sona/' + session + '/' + name;
-	const path = join(dirname(root), basename(root) + '-sona-' + session + '-' + name);
+	const path = checkoutPath(root, session, name);
 	if (path.includes('${')) { throw new Error('Unsupported worktree path.'); }
 	if (create) {
 		if (await lstat(path).catch(error => { if (error.code !== 'ENOENT') { throw error; } return undefined; })) {
@@ -37,10 +40,42 @@ async function checkout(root: string, session: string, name: string, create: boo
 		checkFilters(await git(root, 'config', '--null', '--name-only', '--list'));
 		await git(root, 'worktree', 'add', '-b', branch, '--', path, 'HEAD');
 	}
-	const common = async (cwd: string) => realpath(await git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
 	if (await realpath(path) !== path || await realpath(await git(path, 'rev-parse', '--show-toplevel')) !== path ||
 		await common(path) !== await common(root) || await git(path, 'symbolic-ref', 'HEAD') !== 'refs/heads/' + branch) {
 		throw new Error('Restore the original worktree and branch before resuming ' + name + '.');
 	}
 	return path;
+}
+
+/** Only consider a session sibling when a listener actually uses it. A directory
+ * match remains an inference, even when Git confirms the checkout and branch. */
+export async function listenerWorktrees(session: string, folders: readonly string[], agents: readonly { name: string; project: string }[], dirs?: ReadonlyMap<number, string>): Promise<string[]> {
+	if (!SESSION_ID.test(session) || !dirs?.size || !agents.length) { return []; }
+	const paths = [...dirs.values()].filter(dir => dir.includes('-sona-' + session + '-'));
+	if (!paths.length) { return []; }
+	const trees: string[] = [];
+	for (const folder of new Set(folders)) {
+		try {
+			const root = await realpath(folder);
+			const candidates = agents.filter(a => a.project === root && agentName.test(a.name)).filter(a => {
+				const tree = checkoutPath(root, session, a.name);
+				return paths.some(dir => dir === tree || dir.startsWith(tree + sep));
+			});
+			if (!candidates.length) { continue; }
+			const repository = await common(root);
+			const records = (await localGit(root, 'worktree', 'list', '--porcelain', '-z')).split('\0\0').map(record => record.split('\0'));
+			for (const { name } of candidates) {
+				const path = checkoutPath(root, session, name);
+				const branch = 'branch refs/heads/sona/' + session + '/' + name;
+				if (!records.some(fields => fields[0] === 'worktree ' + path && fields.includes(branch))) { continue; }
+				// Git can still list a deleted or replaced checkout until the next prune.
+				if (await realpath(path).catch(() => undefined) === path &&
+					(await lstat(join(path, '.git')).catch(() => undefined))?.isFile() &&
+					await common(path).catch(() => undefined) === repository) {
+					trees.push(path);
+				}
+			}
+		} catch { /* A missing project or unavailable Git must not suppress the ordinary process scan. */ }
+	}
+	return trees;
 }
