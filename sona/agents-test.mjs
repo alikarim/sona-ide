@@ -126,7 +126,11 @@ async function startingAndReopening() {
 }
 async function conversationsAndSizes() {
 	await open(); await start('Architect'); await start('Reviewer', 'Architect'); await twoTerminals(); await giveTask(); quit(); await page.click('.monaco-dialog-box .monaco-button:has-text("Interrupt")'); await ended(); await reopen(); await both(); await twoTerminals(); await sleep(2000);
-	await page.click('.statusbar-item:has-text("Needs You")'); await row('Conversations', 'Review the parser.').click(); await page.locator('.part.panel .elastic-message-page .message').first().waitFor();
+	await command('Focus on Conversations View');
+	await page.click('.statusbar-item:has-text("Needs You")');
+	await page.locator('.part.panel .decision:visible').waitFor();
+	ok('status opens the decision and keeps Agents visible', await row('Conversations', 'Review the parser.').isVisible());
+	await row('Conversations', 'Review the parser.').click(); await page.locator('.part.panel .elastic-message-page .message').first().waitFor();
 	ok('a conversation opens below, and both terminals stay', await page.locator('.part.editor .terminal-wrapper:visible').count() === 2 && await page.locator('.part.panel .elastic-message-page .message').count() === 4); await picture('6-conversation'); // the task, that it was accepted, and what the engine told each of them
 	// For some milliseconds after the command palette closes, upstream still gives it the Enter key; nobody types that fast.
 	await page.click('.part.panel [aria-label^="Hide Panel"]'); await command('Focus on Conversations View'); await page.locator('.pane:has(.pane-header[aria-label^="Conversations"]) .monaco-list:focus').waitFor(); await sleep(300); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter'); await page.locator('.part.panel .elastic-message-page .message:visible').first().waitFor({ timeout: 8000 }); ok('the keyboard opens it too', true);
@@ -588,7 +592,32 @@ async function tasks() {
 	await person('Reviewer').locator('.monaco-button').click(); const form = page.locator('.sona-start-agent'); await form.waitFor(); await form.locator('input[aria-label="Objective"]').fill('Review all of it.'); await form.locator('select[aria-label="Role"]').selectOption('Reviewer'); await form.locator('.monaco-button:has-text("Save")').click(); await until('its objective', async () => (await person('Reviewer').innerText()).includes('Review all of it.')); ok('the objective is set from here', await tile('Objectives Reached') === '0 of 1');
 	await card('Finished', 'No faults found.').click(); await page.locator('.part.panel .elastic-message-page .message:has-text("Half of the files are read.")').waitFor(); ok('a card opens the conversation', true); await page.click('.part.panel [aria-label^="Hide Panel"]');
 	const three = await give('Fix the names.'); hook('reviewer', 'stop'); answer(three, 'accepted', 'Starting.'); await card('In Progress', 'Fix the names.').waitFor(); await on('select[aria-label="Agent"]').selectOption('Architect'); await until('only its own', async () => await on('.card').count() === 0 && await on('tbody tr').count() === 1); ok('only one agent can be shown', await tile('Open') === '0'); await on('select[aria-label="Agent"]').selectOption('All Agents'); await on('select[aria-label="Time"]').selectOption('Last 30 Days'); await until('30 days', async () => await on('.period').count() === 30); await on('.chart').scrollIntoViewIfNeeded(); await on('.period').last().hover(); await sleep(1200); await picture('23-month');
-	await row('Agents', 'Reviewer').click({ button: 'right' }); await page.locator('.monaco-menu .action-label:text-is("Stop and Remove...")').click(); await page.locator('.monaco-dialog-box .monaco-button:has-text("Stop & Remove")').click(); await card('Needs You', 'Fix the names.').waitFor({ timeout: 60000 }); ok('an interrupted task waits for the person', await tile('Needs You') === '1'); await picture('24-needs-you'); await card('Needs You', 'Fix the names.').click(); await page.locator('.part.panel .decision:visible').waitFor(); ok('and leads to the decision', true); ok('no agent was asked anything for this', status().requests.length === 3);
+	await row('Agents', 'Reviewer').click({ button: 'right' }); await page.locator('.monaco-menu .action-label:text-is("Stop and Remove...")').click(); await page.locator('.monaco-dialog-box .monaco-button:has-text("Stop & Remove")').click(); await card('Needs You', 'Fix the names.').waitFor({ timeout: 60000 }); ok('an interrupted task waits for the person', await tile('Needs You') === '1'); await picture('24-needs-you');
+	const decision = page.locator('.part.panel .decision:visible').filter({ hasText: 'Fix the names.' });
+	const hide = () => page.click('.part.panel [aria-label^="Hide Panel"]');
+	await on('button.tile.attention').click(); await decision.waitFor();
+	ok('the task count opens the matching decision', true);
+	await hide(); await card('Needs You', 'Fix the names.').click(); await page.locator('.part.panel .decision:visible').waitFor(); ok('and leads to the decision', true); ok('no agent was asked anything for this', status().requests.length === 3);
+	await hide(); await command('Agents: Monitor');
+	const look = on('button.look').filter({ hasText: 'Fix the names.' });
+	await look.waitFor();
+	ok('a decision is separate from terminal waits and live debts', await tile('Needs You') === '1' && await tile('Waits for You') === '0' && !/waits for Reviewer|owes Architect/.test(await on('.strips').innerText()));
+	await on('button.tile.attention').press('Enter'); await decision.waitFor();
+	ok('keyboard opens Needs You from Monitor', true);
+	await hide();
+	// Hold down on the label while a new observation arrives, then release slightly to one side.
+	await look.locator('.title').hover();
+	const box = await look.locator('.title').boundingBox();
+	await page.mouse.down();
+	try {
+		hook('architect', 'tool');
+		await until('agent works during the click', () => agent('architect').state === 'working');
+		await sleep(350);
+		await page.mouse.move(box.x + box.width / 2 + 2, box.y + box.height / 2);
+	} finally { await page.mouse.up(); }
+	await decision.waitFor();
+	ok('a pointer click across a live refresh opens the decision', (await page.evaluate(() => window.getSelection().toString())) === '');
+	hook('architect', 'stop');
 }
 // Who works, who rests, who waits for the person, and how it was before.
 async function monitor() {
@@ -601,6 +630,17 @@ async function monitor() {
 	await says('Architect', 'sleep still runs'); const runs = await on('.commands tbody tr').allInnerTexts(); ok('what an idle agent still runs, without its helpers', runs.length === 1 && /Architect\s+sleep\s+\d+ sec\s+0 %/.test(runs[0])); ok('inventory attributes a child by ancestry', (await on('.inventory tbody tr').allInnerTexts()).some(text => /Architect.*sleep.*confirmed/s.test(text)));
 	ok('terminal PID is attached without displaying its text', (await on('.terminal-activity').allInnerTexts()).some(text => /Architect.*PID/.test(text)));
 	await picture('25-monitor'); const pid = +readFileSync(join(H, 'command'), 'utf8'); if (!(pid > 1)) { throw new Error('no process'); } process.kill(-pid); await on('p:has-text("No commands observed for five seconds or longer")').waitFor(); ok('until it ends', true);
+	await on('.strips').scrollIntoViewIfNeeded();
+	ok('the time selector stays visible while scrolling', await on('.monitor-tabs').evaluate(tabs => {
+		const root = tabs.closest('.sona-live'), filters = tabs.parentElement;
+		root.scrollTop = root.scrollHeight;
+		const top = filters.getBoundingClientRect().top;
+		return Math.abs(top - root.getBoundingClientRect().top) < 2 && tabs.clientWidth > 170;
+	}));
+	await on('button.tile:has-text("Waits for You")').click();
+	await page.locator('.part.editor .tab.active:has-text("Reviewer")').waitFor();
+	ok('the terminal wait count opens its agent', true);
+	await command('Agents: Monitor');
 	await look('Reviewer waits for you').click(); await page.locator('.part.editor .tab.active:has-text("Reviewer")').waitFor(); ok('and leads to its terminal', true); hook('reviewer', 'tool'); await command('Agents: Monitor'); await look('Reviewer waits for you').waitFor({ state: 'detached' });
 	await sleep(3000); const written = readFileSync(file(), 'utf8'); ok('states are written down, and nothing that was said', written.includes('"blocked"') && !written.includes('parser')); ok('the strip shows also a short wait for the person', await agentRow('Reviewer').locator('.part.blocked').count() === 1); await on('select[aria-label="Time"]').selectOption('Last Hour'); await until('the work', () => agentRow('Reviewer').locator('.part.working').count()); ok('in an hour, short work too', true);
 	answerDone(); await until('done', () => status().requests[0].state === 'answered'); hook('reviewer', 'stop'); await says('Reviewer', 'Idle for'); await says('Architect', 'Idle for'); quit(); await ended();
@@ -640,7 +680,7 @@ async function monitor() {
 	ok('hover follows the painted wait marker', (await strip.locator('.tip').innerText()).includes('Waits for You'));
 	await tip(0.05, 'in range');
 	const values = agentRow('Reviewer').locator('.sum-value');
-	ok('idle total and last completed interval have separate values', await values.count() === 4 && !['', '–'].includes(await values.nth(3).innerText()));
+	ok('idle total and latest interval have separate values', await values.count() === 4 && !['', '–'].includes(await values.nth(3).innerText()));
 	await strip.focus();
 	await page.keyboard.press('ArrowLeft');
 	ok('keyboard reveals a recorded interval', (await strip.locator('.tip').innerText()).includes(' to '));

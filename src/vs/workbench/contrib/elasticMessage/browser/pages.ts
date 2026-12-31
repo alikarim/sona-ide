@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/elasticMessage.css';
-import { $, addDisposableListener, append, Dimension, reset } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, Dimension, getWindow, reset } from '../../../../base/browser/dom.js';
 import { SelectBox } from '../../../../base/browser/ui/selectBox/selectBox.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -78,6 +78,7 @@ export abstract class LivePage extends EditorPane {
 	private page!: HTMLElement;
 	private content!: HTMLElement;
 	private shown = '';
+	private pressed = false;
 	/** What can have the focus, to give it back after drawing. */
 	private readonly keyed = new Map<string, HTMLElement>();
 	/** Until the page is drawn again. */
@@ -107,6 +108,22 @@ export abstract class LivePage extends EditorPane {
 		append(this.page, $('h2', undefined, this.name));
 		this.createFilters(append(this.page, $('.filters')));
 		this.content = append(this.page, $('.content'));
+		// Keep the original button through click dispatch even if a sample arrives between down and up.
+		const window = getWindow(this.content);
+		const release = () => {
+			if (this.pressed) {
+				this.pressed = false;
+				this.changed();
+			}
+		};
+		this._register(addDisposableListener(this.content, 'pointerdown', event => {
+			if (event.isPrimary && event.button === 0 && event.target instanceof window.Element && event.target.closest('button')) {
+				this.pressed = true;
+			}
+		}));
+		this._register(addDisposableListener(window, 'pointerup', release, true));
+		this._register(addDisposableListener(window, 'pointercancel', release, true));
+		this._register(addDisposableListener(window, 'blur', release));
 	}
 
 	protected select(container: HTMLElement, label: string, choices: readonly string[], change: (index: number) => void, selected = 0): SelectBox {
@@ -126,9 +143,14 @@ export abstract class LivePage extends EditorPane {
 		return $('section', undefined, $('h3', undefined, title), ...content);
 	}
 
-	protected tile(label: string, value: string, detail: string, attention = false): HTMLElement {
-		return $(attention ? '.tile.attention' : '.tile', undefined,
-			$('.label', undefined, ...attention ? [$(ThemeIcon.asCSSSelector(Codicon.warning))] : [], label), $('.value', undefined, value), $('.detail', undefined, detail));
+	protected tile(label: string, value: string, detail: string, open?: () => void): HTMLElement {
+		const tile = $(open ? 'button.tile.attention' : '.tile', open ? { type: 'button' } : undefined,
+			$('span.label', undefined, ...open ? [$(ThemeIcon.asCSSSelector(Codicon.warning))] : [], label), $('span.value', undefined, value), $('span.detail', undefined, detail));
+		if (open) {
+			this.key('tile ' + label, tile);
+			this.inContent.add(addDisposableListener(tile, 'click', open));
+		}
+		return tile;
 	}
 
 	protected changed(): void {
@@ -159,7 +181,7 @@ export abstract class LivePage extends EditorPane {
 	}
 
 	protected update(): void {
-		if (!this.isVisible()) {
+		if (!this.isVisible() || this.pressed) {
 			return;
 		}
 		// What is so now is not known without the broker, so what was seen last stays.

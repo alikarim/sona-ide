@@ -127,24 +127,34 @@ export interface IWindowSegment extends ISegment {
 	readonly knownEnd: boolean;
 }
 
-/** Clip only the bars and totals. Preserve observed transitions for the last idle period and the inspector. */
+/** Startup gives no evidence of what the agent was doing before the first observation. */
+function observedChange(before: ISpan, after: ISpan, agent: string): boolean {
+	const a = stateOf(before, agent);
+	const b = stateOf(after, agent);
+	return before.to === after.from && a !== b && a !== 'starting' && b !== 'starting';
+}
+
+/** Clip the bars and totals. Preserve original times for the inspector. */
 export function activityWindow(spans: readonly ISpan[], agent: string, from: number, now: number) {
 	const boundaries = new Set<number>();
 	for (let i = 1; i < spans.length; i++) {
-		if (spans[i - 1].to === spans[i].from && stateOf(spans[i - 1], agent) !== stateOf(spans[i], agent)) {
+		if (observedChange(spans[i - 1], spans[i], agent)) {
 			boundaries.add(spans[i].from);
 		}
 	}
 	const segments: IWindowSegment[] = [];
 	let lastIdle: IWindowSegment | undefined;
 	for (const part of segmentsOf(spans, agent, -Infinity, now)) {
-		if (part.to <= from) { continue; }
+		if (part.to <= from || part.state === 'starting') { continue; }
 		const segment = { ...part, started: part.from, from: Math.max(from, part.from),
 			knownStart: boundaries.has(part.from), knownEnd: boundaries.has(part.to) };
 		segments.push(segment);
 		if (part.state === 'idle' && segment.knownEnd) { lastIdle = segment; }
 	}
-	return { segments, lastIdle };
+	// A gap has no observed end. Only a live idle span reaching now can supersede the last completed one.
+	const tail = segments.at(-1);
+	const currentIdle = tail?.state === 'idle' && tail.to === now && !tail.knownEnd && stateOf(spans[spans.length - 1], agent) === 'idle' ? tail : undefined;
+	return { segments, lastIdle, currentIdle };
 }
 
 /** Since when the agent is in its present state. `exact` if the change was seen; else it may be longer. */
@@ -158,7 +168,7 @@ export function sinceWhen(spans: readonly ISpan[], agent: string): { readonly at
 	while (i > 0 && stateOf(spans[i - 1], agent) === state && spans[i - 1].to === spans[i].from) {
 		i--;
 	}
-	return { at: spans[i].from, exact: i > 0 && spans[i - 1].to === spans[i].from };
+	return { at: spans[i].from, exact: i > 0 && observedChange(spans[i - 1], spans[i], agent) };
 }
 
 export function totalOf(segments: readonly ISegment[], state: string): number {

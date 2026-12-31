@@ -301,7 +301,7 @@ class ElasticMessageStatus extends Disposable implements IWorkbenchContribution 
 			text: `$(agent) ${text}`,
 			ariaLabel: localize('status.aria', "Agents: {0}", text),
 			tooltip: this.model.state.problem,
-			command: CONTAINER,
+			command: waiting ? DecisionsView.ID + '.focus' : CONTAINER,
 			kind: waiting ? 'warning' as const : undefined,
 		};
 		if (this.entry.value) {

@@ -153,7 +153,9 @@ Choose **Save minutes and adjourn** to send each attendee their own decisions an
 
 ### Monitor: what is going on
 
-Who works, who rests, and who has been waiting for you, now and over the last hour up to 7 days. **Worth a Look** names what is stuck. No model is asked. States are recorded while the window is open.
+**Waits for You** opens an agent waiting in its terminal. **Needs You** opens requests for your decision. You can also open a decision from the status bar, **Worth a Look** or **Plan → Agent delegations**.
+
+Choose a range from the last hour to seven days. **Time Working** uses recorded working, idle and terminal wait time. **Latest idle** shows the part of the current or most recently completed idle period within the range. **Now** marks an ongoing period. Hover over an interval for its full recorded length. Startup and gaps are excluded. A ≥ means Sona only saw part of the period. No model is asked.
 
 **Commands Running Now** shows builds and tests observed for at least five seconds. **Processes** shows terminal input and output times, exit status, process ancestry, CPU, memory and listening TCP ports. A detached listener in a verified agent worktree can appear as a folder match. This is an inference. Recent terminal input postpones idle reminders. Terminal output can be a spinner and does not count as progress. Input detection filters Sona’s programmatic terminal sends, but other terminal events can look like typing.
 
