@@ -23,7 +23,8 @@ const dev = process.argv[2] === 'dev', app = dev ? join(root, '.build/electron/S
 const H = realpathSync(mkdtempSync('/tmp/sona-t')), shop = join(H, 'shop'), home = join(H, 'em'); for (const d of ['shop', 'bin', 'data/User']) { mkdirSync(join(H, d), { recursive: true }); }
 // Case 1 needs two 480px groups plus the sidebar, including after a reload.
 // Cases 9 and 15 click Activity Bar buttons that overflow on short displays.
-const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '15'].includes(process.env.PART);
+// Case 24 keeps the sidebar and the expanded conversation visible together.
+const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '15', '24'].includes(process.env.PART);
 writeFileSync(join(shop, 'README.md'), '# shop\n'); writeFileSync(join(H, 'data/User/settings.json'), JSON.stringify({ ...wide ? { 'window.zoomLevel': -3, 'window.newWindowDimensions': 'maximized' } : {}, 'files.simpleDialog.enable': process.env.PART === '15', 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom' }));
 // Stands in for Claude Code: notes how it was started, reports its conversation, then runs what the test writes into its file.
 writeFileSync(join(H, 'bin/claude'), `#!/bin/sh
@@ -1408,8 +1409,24 @@ async function directMessages() {
 	await page.keyboard.press('Meta+Alt+b');
 	await direct.waitFor({ state: 'hidden', timeout: 5000 });
 	await row('Agents', 'Architect').click({ button: 'right' });
-	await page.locator('.monaco-menu .action-label:text-is("Message...")').click();
-	await text.waitFor({ timeout: 8000 });
+	try {
+		// BaseMenuActionViewItem ignores mouse-up for its first 100 ms to prevent accidental selection.
+		await page.locator('.monaco-menu .action-label:text-is("Message...")').click({ delay: 150 });
+		await text.waitFor({ timeout: 8000 });
+	} catch (error) {
+		// Report layout and menu state without printing any conversation or workspace text.
+		const state = await page.evaluate(() => {
+			const sidebar = document.querySelector('.part.auxiliarybar');
+			return {
+				viewport: [innerWidth, innerHeight], menuOpen: !!document.querySelector('.monaco-menu')?.getClientRects().length,
+				sidebar: sidebar && [sidebar.clientWidth, sidebar.clientHeight],
+				contacts: sidebar?.querySelectorAll('.dm-contact').length, room: !!sidebar?.querySelector('.dm-room'),
+				composerHidden: sidebar?.querySelector('.dm-compose')?.hidden, textarea: !!sidebar?.querySelector('.sona-dm textarea')
+			};
+		}).catch(() => 'window unavailable');
+		console.error('Chat after Message...', state);
+		throw error;
+	}
 	ok('right-click opens read-only conversation', await button('Send').isDisabled() && !client());
 	await picture('direct-read');
 	const question = 'Which test covers this?\nPlease quote its name.';
