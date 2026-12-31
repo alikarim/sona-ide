@@ -14,6 +14,7 @@ export type ClientCommand =
 
 export type ClientResult = { name: string; project: string; pid: number } & (
 	| { state: 'readonly' | 'unsupported'; reason: string }
+	| { state: 'refused'; reason: string }
 	| { state: 'pending'; ticket: string; request: string; expires: number }
 	| { state: 'open'; ticket: string }
 	| { state: 'sent'; id: string; repeat: boolean; note: string }

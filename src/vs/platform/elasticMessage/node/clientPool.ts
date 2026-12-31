@@ -196,7 +196,9 @@ export class ClientPool {
 					return { ...info, state: 'uncertain', id };
 				}
 			} catch (error) {
-				if (error instanceof BrokerRefusal && !error.unsupported && command.kind === 'send' && error.reason !== 'denied') { throw error; }
+				if (error instanceof BrokerRefusal && !error.unsupported && command.kind === 'send' && error.reason !== 'denied') {
+					return { ...info, state: 'refused', reason: error.message };
+				}
 				if (link) { this.forget(key, link); }
 				if (error instanceof BrokerRefusal && error.unsupported) { return { ...info, state: 'unsupported', reason: upgrade }; }
 				if (error instanceof BrokerRefusal && error.message.includes('already belongs to an agent')) {

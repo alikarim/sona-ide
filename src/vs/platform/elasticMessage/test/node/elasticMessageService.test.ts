@@ -323,6 +323,17 @@ suite('ElasticMessageService', () => {
 		assert.deepStrictEqual(states, [false, true, false]);
 	});
 
+	test('pairing waits for a binding socket, without issuing broker calls or creating another session', async () => {
+		store.add(service.onDidChangeState(() => { }));
+		await Event.toPromise(service.onDidChangeState);
+		const ready = service.readyForPairing();
+		await new Promise(resolve => setTimeout(resolve, 110));
+		await broker.start();
+		await ready;
+		assert.strictEqual(broker.asked.includes('client.open'), false);
+		assert.deepStrictEqual((await service.getMessages()).messages, []);
+	});
+
 	test('rejects a symlink or forged store even while the socket is listening', async () => {
 		await broker.start();
 		const db = join(home, 'em.db');

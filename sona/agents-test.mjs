@@ -11,11 +11,11 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23').split(',');
+	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24').split(',');
 	const run = part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); });
-	const parts = await Promise.all(requested.filter(p => p !== '23').map(run));
-	// Pairing is intentionally cancelled when the operator window loses focus.
-	if (requested.includes('23')) { parts.push(await run('23')); }
+	const parts = await Promise.all(requested.filter(p => p !== '23' && p !== '24').map(run));
+	// Keep visible operator terminal scenarios in the foreground.
+	for (const part of ['23', '24']) { if (requested.includes(part)) { parts.push(await run(part)); } }
 	process.exit(parts.every(code => code === 0) ? 0 : 1);
 }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), { chromium } = createRequire(join(root, 'package.json'))('playwright-core');
@@ -1325,6 +1325,20 @@ async function navigation() {
 	}
 }
 
+async function operatorReply(own, action, reply, pause = 0) {
+	const running = () => execFileSync('ps', ['-axww', '-o', 'command='], { encoding: 'utf8' }).split('\n')
+		.some(line => line.includes('--home ' + own + ' client ' + action));
+	await until('operator process ' + action, running, 10);
+	const focus = page.locator('.part.panel .terminal-wrapper:visible .xterm-helper-textarea:focus');
+	await focus.waitFor({ timeout: 6000 });
+	await sleep(pause + 400);
+	if (!running() || !await focus.count()) { throw new Error('Operator terminal changed'); }
+	await page.keyboard.type(reply);
+	await page.keyboard.press('Enter');
+	await until('operator exit', () => !running(), 12);
+	await page.locator('.part.panel .terminal-wrapper:visible').first().waitFor({ state: 'hidden', timeout: 8000 });
+}
+
 // Exercise the real visible terminal on our own disposable home only. No approval is sent by Sona.
 async function messagingAccess() {
 	execFileSync('git', ['init', '-q', shop]);
@@ -1343,28 +1357,15 @@ async function messagingAccess() {
 		await input.press('Enter');
 		await page.locator('.quick-input-list .monaco-list-row:visible').filter({ hasText: label }).first().click({ timeout: 10000 });
 	};
-	const operator = async (action, reply, pause = 0) => {
-		const running = () => execFileSync('ps', ['-axww', '-o', 'command='], { encoding: 'utf8' }).split('\n')
-			.some(line => line.includes('--home ' + own + ' client ' + action));
-		await until('operator process ' + action, running, 10);
-		const focus = page.locator('.part.panel .terminal-wrapper:visible .xterm-helper-textarea:focus');
-		await focus.waitFor({ timeout: 6000 });
-		await sleep(pause + 400);
-		if (!running() || !await focus.count()) { throw new Error('Operator terminal changed'); }
-		await page.keyboard.type(reply);
-		await page.keyboard.press('Enter');
-		await until('operator exit', () => !running(), 12);
-		await page.locator('.part.panel .terminal-wrapper:visible').first().waitFor({ state: 'hidden', timeout: 8000 });
-	};
 	await menu('Connect as architect', 'architect');
 	await page.getByText(/A worker already owns architect/).first().waitFor({ timeout: 6000 });
 	ok('worker name collision leaves the agent alone', !client() && agent('architect').state === 'idle');
 	await menu('Connect as sona');
-	await operator('allow pair_', 'no');
+	await operatorReply(own, 'allow pair_', 'no');
 	await page.getByText('The operator did not confirm this request.', { exact: true }).first().waitFor({ timeout: 6000 });
 	ok('decline creates no route', !client());
 	await menu('Connect as sona');
-	await operator('allow pair_', 'yes', 32000);
+	await operatorReply(own, 'allow pair_', 'yes', 32000);
 	await until('process approved', () => client()?.pid > 1);
 	await page.getByText(/Connected as sona in/).first().waitFor({ timeout: 6000 });
 	ok('pending socket survives the idle cutoff and a subfolder pairs at its Git root', client().project === shop && client().pid !== agent('architect').pid);
@@ -1375,13 +1376,125 @@ async function messagingAccess() {
 	const connected = page.locator('.notifications-toasts').getByText(/Connected as sona in/).first();
 	await connected.waitFor({ state: 'hidden', timeout: 15000 });
 	await menu('Connect as sona');
-	await operator('allow pair_', 'yes');
+	await operatorReply(own, 'allow pair_', 'yes');
 	await connected.waitFor({ timeout: 6000 });
 	await until('second approval', () => client()?.pid > 1);
 	await menu('Revoke route');
-	await operator('revoke --exact sona ' + shop, 'revoke');
+	await operatorReply(own, 'revoke --exact sona ' + shop, 'revoke');
 	await until('route removed', () => !client());
 	ok('operator revokes the exact route', !client());
+}
+
+async function directMessages() {
+	execFileSync('git', ['init', '-q', shop]);
+	const sub = join(shop, 'src');
+	mkdirSync(sub);
+	await open(undefined, [sub]);
+	await start('Architect');
+	const own = sessions().at(-1);
+	const direct = page.locator('.part.auxiliarybar .sona-dm:visible');
+	const expanded = page.locator('.part.editor .sona-dm:visible');
+	const list = direct.locator('.dm-contact');
+	const button = (name, area = direct) => area.getByRole('button', { name, exact: true });
+	const text = direct.locator('textarea');
+	const questions = () => status(own).requests.filter(r => r.kind === 'ask' && r.from === 'sona');
+	const client = () => status(own).clients?.find(c => c.name === 'sona' && c.project === shop);
+	ok('Chat starts hidden', !await direct.count());
+	await page.keyboard.press('Meta+Alt+b');
+	await list.waitFor({ timeout: 8000 });
+	ok('secondary sidebar opens one worker in a repository subfolder', await list.count() === 1 && (await list.innerText()).includes('Architect'));
+	await page.keyboard.press('Meta+Alt+b');
+	await direct.waitFor({ state: 'hidden', timeout: 5000 });
+	await row('Agents', 'Architect').click({ button: 'right' });
+	await page.locator('.monaco-menu .action-label:text-is("Message...")').click();
+	await text.waitFor({ timeout: 8000 });
+	ok('right-click opens read-only conversation', await button('Send').isDisabled() && !client());
+	await picture('direct-read');
+	const question = 'Which test covers this?\nPlease quote its name.';
+	await text.fill(question);
+	await button('Expand chat in editor').click();
+	const edit = expanded.locator('textarea');
+	await edit.waitFor();
+	ok('expand shares a multiline draft', await edit.inputValue() === question);
+	await edit.fill(question + ' Thanks.');
+	await until('same draft in sidebar', async () => await text.inputValue() === question + ' Thanks.');
+	await button('Connect as sona…').click();
+	await operatorReply(own, 'allow pair_', 'yes');
+	await until('approved in both views', async () => client()?.pid && await button('Send').isEnabled() && await button('Send', expanded).isEnabled());
+	ok('approved as sona with just one worker', status(own).agents.length === 1 && client().project === shop);
+	await button('Send', expanded).click();
+	const first = await until('one question', () => questions()[0]);
+	await button('Cancel question').waitFor({ timeout: 6000 });
+	ok('one pending question and both composers clear', questions().length === 1 && first.to === 'architect' && first.parts[0].text === question + ' Thanks.' && !await text.inputValue() && !await edit.inputValue());
+	await button('Back to conversations').click();
+	await list.focus();
+	hook('architect', 'tool');
+	tool('architect', 'answer', { id: first.id, outcome: 'reply', text: 'test_empty_price <b>plain</b>' });
+	await until('worker has answered', () => questions()[0]?.state === 'answered', 8);
+	await direct.locator('.dm-unread').waitFor({ timeout: 10000 });
+	ok('a visible but unfocused editor leaves the answer unread', await direct.locator('.dm-unread').innerText() === '1');
+	await list.click();
+	await direct.locator('.dm-content').filter({ hasText: 'test_empty_price <b>plain</b>' }).waitFor();
+	ok('answer renders as plain text and settles the question', !await direct.locator('.dm-content b').count() && !await button('Cancel question').count());
+	await picture('direct-answer');
+	await sleep(350);
+	await button('Back to conversations').click();
+	ok('focused visible answer clears unread', !await direct.locator('.dm-unread').count());
+	await list.click();
+	await button('Note').click();
+	await direct.locator('article[data-incoming] button').first().click();
+	await text.fill('Thanks, noted.');
+	await text.press('Meta+Enter');
+	await direct.locator('.dm-content:text-is("Thanks, noted.")').waitFor({ timeout: 7000 });
+	ok('threaded note quotes the answer without creating an obligation', questions().length === 1 && !await button('Cancel question').count() &&
+		(await direct.locator('article.dm-out').last().locator('.dm-quote').innerText()).includes('test_empty_price'));
+	await button('Question').click();
+	await text.fill('Can we postpone this?');
+	await button('Send').click();
+	await button('Cancel question').click();
+	await until('cancel reflected in EM', () => questions().some(q => q.state === 'cancelled'));
+	ok('cancel targets only the open question', questions()[0].state === 'answered');
+	await button('Show live agent').click();
+	await page.locator('.editor-group-container.active .tab.active:has-text("architect")').waitFor();
+	await command('Agents: Chat');
+	await button('Manage access').click();
+	await page.locator('.quick-input-list .monaco-list-row:visible').filter({ hasText: 'Disconnect' }).first().click();
+	await until('disconnect', async () => client()?.pid === null && await button('Send').isDisabled() && !!await button('Connect as sona…').count());
+	ok('disconnect preserves history and worker', await direct.locator('.dm-content').count() >= 5 && starts().length === 1);
+	const draft = 'After restarting\ncheck the second branch.';
+	await text.fill(draft);
+	await button('Back to conversations').click();
+	await button('As sona').click();
+	const input = page.locator('.quick-input-widget input:visible').first();
+	await input.fill('other');
+	await input.press('Enter');
+	await button('As other').waitFor();
+	await list.click();
+	ok('a different participant has separate history, approval and draft', !await text.inputValue() && !await direct.locator('article').count() && !!await button('Connect as other…').count());
+	await button('Back to conversations').click();
+	await button('As other').click();
+	await input.fill('sona');
+	await input.press('Enter');
+	await button('As sona').waitFor();
+	await list.click();
+	hook('architect', 'tool'); // Take the note before ending this turn.
+	hook('architect', 'stop');
+	await until('agent rests', () => agent('architect').state === 'idle', 8);
+	await command('Developer: Reload Window');
+	await sleep(3000);
+	await window();
+	await row('Agents', 'Architect').waitFor({ timeout: 15000 });
+	await command('Agents: Chat');
+	await list.click();
+	await until('restored history', async () => await direct.locator('article').count() >= 5);
+	ok('reload restores draft and history without enabling Send', await text.inputValue() === draft && await button('Send').isDisabled());
+	tool('architect', 'tell', { to: 'sona', text: 'A note while disconnected.' });
+	await direct.locator('.dm-content:text-is("A note while disconnected.")').waitFor({ timeout: 8000 });
+	ok('the disconnected route still receives notes', client().pid === null);
+	process.kill(agent('architect').pid);
+	await direct.locator('.dm-title:has-text("Offline")').waitFor({ timeout: 10000 });
+	ok('offline history cannot restart a worker', await button('Show live agent').isDisabled() && await text.inputValue() === draft && starts().length === 1);
+	await picture('direct-offline');
 }
 
 async function composer() {
@@ -1576,6 +1689,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode && process.env.KEEP_TMP !== '1') { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

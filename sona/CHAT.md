@@ -1,28 +1,42 @@
 # Sona Chat and meeting design
 
-The connection layer and **Agents: Direct Messaging Access...** are implemented.
-The right sidebar, conversation recovery and groups below are planned. The
-current Meetings page and Composer use worker identities. Direct messages
+Direct messages, the secondary sidebar, expanded conversation editors and
+participant access are implemented. Automatic recovery of uncertain sends,
+groups and live meetings are planned. The current Meetings page and the
+worker Composer still use worker identities. Direct messages
 require a local server with client pairing and history receipt. Sona owns the conversation, membership, read positions,
 speaking order and meeting minutes. Elastic Message (EM) delivers individual
 messages and tracks questions through their outcomes.
 
 ## Where conversations happen
 
-Put Chat in the secondary sidebar. In a narrow sidebar, show the conversation
-list or one thread. Back restores the previous selection and scroll position.
-Expand opens the same thread in an editor using a `sona-room` resource.
-A wide editor can put the agenda and participants beside the transcript.
-Both surfaces share a draft, subscription and send action. Opening either
-surface leaves the current terminal and file layout intact.
+**Agents: Chat** opens the secondary sidebar. The sidebar starts hidden.
+The standard toggle and **Message...** on a worker also open it. Back returns
+to the list and restores its position. Expand opens a matching `sona-room`
+editor. Both use the same state, subscription and send guard. A terminal
+button looks up the current terminal or model chat on each click. Viewing a
+conversation does not restart an offline worker.
 
-Direct messages open a short conversation with one worker. Provide a link
-to its current terminal or model chat. Resolve the launch on each click.
-An offline worker stays offline until the person starts it. Keep the existing
-Composer for messages intentionally sent as a worker.
+Messages are plain text. Each direct conversation requires the exact
+session, canonical project, participant and permanently bound worker. Only
+single-recipient messages in that pair and broker notices linked to an
+outbound message appear. A shared thread ID on its own proves nothing.
+Use **Load earlier messages** to page back through history. Unread counts
+cover loaded incoming messages. Only visible rows in the focused conversation
+advance read positions. Scrolling past a gap leaves unseen rows unread.
+
+The sidebar and editor share multiline drafts, a question or note choice,
+an optional reply target and a stable message ID. Sona saves these and
+read positions in machine-local workspace storage. Sending locks the draft
+in both views. A definite refusal leaves it editable. An uncertain outcome
+preserves its ID and prevents replay across reloads. Check history before
+clearing the record. Automatic matching of uncertain results against broker
+history and requests is a later step.
 
 ## Approval and session ownership
 
+For a cold session, Connect waits up to 1.5 seconds for the existing broker
+watch to bind a socket before requesting approval. Sends are not retried.
 The shared process maintains a private broker connection per session home,
 participant name and canonical project. Bind every operation to the right window
 and session. On a new socket call `client.open` before sending. An older
@@ -40,8 +54,9 @@ Sona launches the bundled `em --home HOME client allow REQUEST` directly in
 a visible transient operator terminal. Compare the reference and shared process
 PID above the prompt with EM’s inspection. Check the executable, participant,
 project and session before typing `yes`. EM flushes pending input before asking.
-Sona does not enter an answer. Closing the prompt, changing windows or changing
-sessions cancels pending approval. An external home must be administered from
+Sona does not enter an answer. Closing the prompt or changing Sona
+windows, sessions, workspace folders or trust cancels pending approval.
+Switching to another app does not extend or cancel the deadline. An external home must be administered from
 the operator’s own terminal.
 
 Keep the original pending socket open by repeating `client.open` every 15
@@ -78,7 +93,7 @@ Offline routes still accept notes. Explain this distinction before offering
 operator revocation, which runs `em client revoke --exact NAME PROJECT` after a separate visible confirmation and removes the route too. Ending a meeting is
 independent of withdrawing access.
 
-## Groups and turn-taking
+## Planned groups and turn-taking
 
 - Let a person create a group of selected agents in one project and post
   without scheduling a meeting. Store casual messages in Sona. Broadcasting
@@ -102,7 +117,7 @@ independent of withdrawing access.
   message sequence separately. Refresh on reconnect. A user sees a post
   only when the focused transcript actually displays it.
 
-## Meetings in a group
+## Planned meetings in a group
 
 Keep scheduling and attendance on the Meetings page. Start Now opens the
 group conversation with the agenda and speaker order. A scheduled start
@@ -115,7 +130,7 @@ human confirmation before changing assignments or the Plan. Send only
 relevant takeaways to each participant, release holds and resume the usual
 checks. Adjournment leaves the conversation available for casual discussion.
 
-## Checks before enabling Chat
+## Qualification through the group and meeting milestones
 
 1. Switch windows, projects and sessions during confirmation. Reject stale
    requests, expired references and external-home managed approval.

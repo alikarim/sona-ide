@@ -20,6 +20,8 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { ILocalizedString, localize, localize2 } from '../../../../nls.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
+import { ChatViewContainerId, ChatViewId } from '../../chat/browser/chat.js';
 import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
@@ -40,6 +42,8 @@ import { AgentGoals, IAgentGoals } from './agentGoals.js';
 import { AgentRoles, IAgentRoles } from './agentRoles.js';
 import { AgentSessions, IAgentSessions } from './agentSessions.js';
 import { AskBeforeAgentsStop, ContinueAgents, OneTerminalWhenNarrow, StartAgentAction, WorktreesAction } from './agentTerminals.js';
+import { DirectMessages, IDirectMessages } from './directMessages.js';
+import { ChatAction, DirectChatView, RoomEditor, RoomInput } from './directChat.js';
 import { ClientAccessAction } from './clientAccess.js';
 import { SendMessageAction } from './sendMessage.js';
 import { AgentsContainer } from './agentsContainer.js';
@@ -71,7 +75,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 	overrides: {
 		// Sona's agents are programs in terminals. The built-in assistant needs a service that Sona does not use.
 		[ChatAIDisabledSettingId]: true,
-		// Its place, empty without it
+		// Keep the full terminal area until the person opens Sona Chat.
 		'workbench.secondarySideBar.defaultVisibility': 'hidden',
 		// Upstream's welcome page introduces VS Code
 		'workbench.startupEditor': 'none',
@@ -91,6 +95,8 @@ registerAction2(StartAgentAction);
 registerAction2(WorktreesAction);
 registerAction2(SendMessageAction);
 registerAction2(ClientAccessAction);
+registerAction2(ChatAction);
+registerSingleton(IDirectMessages, DirectMessages, InstantiationType.Delayed);
 registerAction2(NewSessionAction);
 registerAction2(ContinueSessionAction);
 registerAction2(RolesAction);
@@ -129,10 +135,30 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(EventsEditor, EventsEditor.ID, localize('events', "Events")), [new SyncDescriptor(EventsInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(MeetingsEditor, MeetingsEditor.ID, localize('meetings', "Meetings")), [new SyncDescriptor(MeetingsInput)]);
 
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(RoomEditor, RoomEditor.ID, localize('room', "Direct messages")), [new SyncDescriptor(RoomInput)]);
+
 const containers = Registry.as<IViewContainersRegistry>(Extensions.ViewContainersRegistry);
 const views = Registry.as<IViewsRegistry>(Extensions.ViewsRegistry);
 
 const hasProject = WorkspaceFolderCountContext.notEqualsTo(0);
+
+// Reuse the default secondary sidebar. A second default loses to the first
+// registered Chat, even in a build with the built-in assistant disabled.
+const chatId = ChatViewContainerId;
+const chatTitle = localize2('sonaChat', "Chat");
+const chat = containers.get(chatId) ?? containers.registerViewContainer({
+	id: chatId, title: chatTitle, icon: Codicon.commentDiscussion, order: -1, storageId: chatId,
+	ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [chatId, { mergeViewWithContainerWhenSingleView: true }]),
+}, ViewContainerLocation.AuxiliaryBar, { isDefault: true, doNotRegisterOpenCommand: true });
+const assistant = views.getViews(chat).find(view => view.id === ChatViewId);
+if (assistant) {
+	views.deregisterViews([assistant], chat);
+	views.registerViews([{ ...assistant, when: ContextKeyExpr.and(assistant.when, ContextKeyExpr.not('config.' + ChatAIDisabledSettingId)) }], chat);
+}
+views.registerViews([{
+	id: DirectChatView.ID, name: localize2('directMessages', "Direct Messages"), singleViewPaneContainerTitle: chatTitle.value, order: -1, ctorDescriptor: new SyncDescriptor(DirectChatView),
+	canToggleVisibility: false, canMoveView: true, containerIcon: Codicon.commentDiscussion
+}], chat);
 
 // Left: who is working?
 const agents = containers.registerViewContainer({

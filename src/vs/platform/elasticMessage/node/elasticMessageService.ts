@@ -18,7 +18,7 @@ import { BrokerConnection, BrokerRefusal, TIMEOUT } from './brokerConnection.js'
 import { ClientPool, ClientWindow } from './clientPool.js';
 import { ClientCommand } from '../common/clientAccess.js';
 import { homedir } from 'os';
-import { RunOnceScheduler } from '../../../base/common/async.js';
+import { RunOnceScheduler, timeout } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
 import { FileAccess } from '../../../base/common/network.js';
@@ -114,6 +114,25 @@ export class BrokerWatch extends Disposable {
 			this.seq = page.messages.at(-1)?.seq ?? 0;
 		}
 		return page;
+	}
+
+	/** Wait only for a cold socket. Starting and observing stay with the watch.
+	 * No pairing RPC or send has been issued at this point. */
+	async readyForPairing(): Promise<void> {
+		const generation = this.generation;
+		const until = performance.now() + 1500;
+		while (this.watched && this.generation === generation && !this._store.isDisposed) {
+			try {
+				await this.connect();
+				return;
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code !== 'ENOENT' && code !== 'ECONNREFUSED') { throw error; }
+				if (performance.now() >= until || !await promises.access(this.home).then(() => true, () => false)) { return; }
+				await timeout(50);
+			}
+		}
+		throw new Error('The session changed while waiting for the broker.');
 	}
 
 	private connect(): Promise<BrokerConnection> {
@@ -310,6 +329,7 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 	async clientAccess(session: string, folder: string, name: string, command: ClientCommand, window?: ClientWindow) {
 		const watch = this.watch(session);
 		if (!window || !watch.watched) { throw new Error('Subscribe to the active session first.'); }
+		if (command.kind === 'connect') { await watch.readyForPairing(); }
 		return watch.clients.run(folder, name, command, window);
 	}
 

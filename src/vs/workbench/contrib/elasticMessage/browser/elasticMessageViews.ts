@@ -28,6 +28,7 @@ import { IThemeService } from '../../../../platform/theme/common/themeService.js
 import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPane.js';
 import { IViewDescriptorService } from '../../../common/views.js';
 import { IAgentGoals } from './agentGoals.js';
+import { openChat } from './directChat.js';
 import { removeAgent, revealAgent, startAgent } from './agentTerminals.js';
 import { IAgentRoles } from './agentRoles.js';
 import { IAgentSessions } from './agentSessions.js';
@@ -355,6 +356,7 @@ export class AgentsView extends ElasticMessageView {
 		const work = this.goals.workOf(agent);
 		return [
 			new Action('elasticMessage.showAgent', running ? localize('showAgent', "Show") : localize('startAgain', "Start Again..."), undefined, true, () => this.instantiationService.invokeFunction(revealAgent, agent)),
+			new Action('elasticMessage.messageAgent', localize('messageAgent', "Message..."), undefined, true, () => this.instantiationService.invokeFunction(openChat, agent)),
 			...this.changes.has(agent) ? [new Action('elasticMessage.refreshInstructions', localize('agent.refresh', "Refresh Brief..."), undefined, true, () => this.instantiationService.invokeFunction(refreshInstructions, agent))] : [],
 			new Action('elasticMessage.goal', localize('goal', "Goal..."), undefined, true, () => this.instantiationService.invokeFunction(editGoal, agent)),
 			...work?.objective ? [new Action('elasticMessage.goalReached', work.reached ? localize('goalOpen', "Goal Not Reached") : localize('goalReached', "Goal Reached"), undefined, true, () => this.goals.setReached(agent, !work.reached))] : [],

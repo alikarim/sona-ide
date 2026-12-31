@@ -68,11 +68,17 @@ Local servers listen on loopback. Other processes on your Mac may access those s
 
 **Add server** accepts an OpenAI-compatible chat base URL such as `http://127.0.0.1:8080/v1` or an HTTPS URL, a model ID and an optional environment variable name such as `SONA_KEY_API`. Set the key in Sona's environment before launch. A selected server receives the system prompt, conversation and tool output, which may contain project files. External agents and their tools still have their usual access to the computer and network.
 
-### Direct messaging access
+### Chat with one agent
 
-In a trusted local project with a running session, choose **Agents: Direct Messaging Access...**. Select the project, accept the participant name **sona** or enter another name, then choose **Connect**. In the visible operator terminal, compare the request, process ID, name and project before typing **yes**. Changing windows during approval cancels the request.
+Open **Agents: Chat**, toggle the secondary sidebar with **⌘⌥B**, or right-click an agent and choose **Message...**. One agent is enough. Pick a project’s worker to read your history. **As sona** changes your participant name for that project. **Expand chat in editor** opens the same conversation and draft beside your code.
 
-The command manages Sona’s own messaging access. **Disconnect** leaves a route for new notes. **Revoke route...** removes that route after confirmation in the terminal. The sidebar for writing direct messages is still planned. The envelope below continues to send through a worker.
+In a trusted local session, choose **Connect as sona…**. Compare the request, process ID, name and project in the visible operator terminal before typing **yes**. Switching to another Sona window cancels approval. Looking at another app leaves the 60-second deadline in place.
+
+- **Question** tracks an answer. **Cancel question** withdraws your open question. Work already underway may continue.
+- **Note** leaves a message without requesting a reply. Neither action assigns work.
+- Use **Send** or **⌘Enter**. Enter adds a line. Unsent drafts and read positions are saved locally. If delivery is unknown, check history before clearing the local record. Sona does not retry automatically.
+
+**Manage access** or **Agents: Direct Messaging Access...** lets you disconnect and keep receiving notes, or revoke the exact route. Offline agents stay offline until started. The envelope below is for sending as a worker.
 
 ### Send a message from any agent
 
