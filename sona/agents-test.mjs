@@ -247,10 +247,11 @@ async function orchestrator() {
 			await click(item, 'Run Now');
 		};
 		await configure('observe');
+		if (process.env.PART === '22') { await start('Tester'); }
+		// Broker idle alone doesn't establish that the first process sample is available.
+		await command('Agents: Monitor');
+		await page.getByText('No commands observed for five seconds or longer.', { exact: true }).waitFor({ timeout: 30000 });
 		if (process.env.PART === '22') {
-			await start('Tester');
-			await command('Agents: Monitor');
-			await page.getByText('No commands observed for five seconds or longer.', { exact: true }).waitFor({ timeout: 30000 });
 			await command('Agents: Meetings');
 			const panel = page.locator('.sona-meetings:visible');
 			await click(panel, 'New Meeting');
@@ -304,6 +305,7 @@ async function orchestrator() {
 			ok('no assignment mutation', !assigned());
 			return;
 		}
+		await command('Agents: Events');
 		await rule('Dry', true);
 		await view.getByText('Log Only · Would review').waitFor();
 		ok('dry runs spend no tokens', !calls.length);

@@ -5,7 +5,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ClientCommand, ClientResult } from '../../../../../platform/elasticMessage/common/clientAccess.js';
+import { ClientCommand, ClientResult, ReceiptQuery } from '../../../../../platform/elasticMessage/common/clientAccess.js';
 import { IElasticMessageService, IEmMessage, IEmRequest, IEmState } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
@@ -64,15 +64,19 @@ suite('Direct messages', () => {
 		assert.ok(!next.unread(1) && !next.unread(9) && next.unread(10));
 	});
 
-	async function setupChat() {
-		const storage = store.add(new InMemoryStorageService());
+	async function setupChat(storage = store.add(new InMemoryStorageService()), connected = true) {
+		const checks: ReceiptQuery[] = [];
+		const receipt = new DeferredPromise<ClientResult>();
+		const started = new DeferredPromise<void>();
 		const calls: ClientCommand[] = [];
 		const sent = new DeferredPromise<ClientResult>();
 		const engine = new class extends mock<IElasticMessageService>() {
 			override async clientAccess(session: string, folder: string, name: string, command: ClientCommand): Promise<ClientResult> {
 				assert.strictEqual(session, room.session);
 				if (command.kind === 'status') { return { ...scope, name, state: 'open', ticket: 'ticket' }; }
+				if (command.kind === 'receipt') { checks.push(command); return receipt.p; }
 				calls.push(command);
+				started.complete();
 				return sent.p;
 			}
 		};
@@ -84,11 +88,12 @@ suite('Direct messages', () => {
 		const changed = store.add(new Emitter<void>());
 		const model = new class extends mock<IElasticMessageModel>() {
 			override onDidChange = changed.event;
-			override state: IEmState = { connected: true, agents: [
+			override state: IEmState = { connected, agents: [
 				{ name: 'alpha', project: '/p', state: 'idle', host: 'claude' },
 				{ name: 'beta', project: '/q', state: 'gone', host: '' }
 			], requests: [request('sona', 'alpha')] };
 			override get allAgents() { return this.state.agents; }
+			override hasOlder = false;
 			override threads = [{ id: 'same', partial: false, messages: [message(1), message(2, 'beta')] }];
 		};
 		const trust = new class extends mock<IWorkspaceTrustManagementService>() {
@@ -100,7 +105,7 @@ suite('Direct messages', () => {
 		const chat = store.add(new DirectMessages(model, sessions, engine, new TestContextService(testWorkspace(URI.file('/p/sub'))), trust, storage, host));
 		await chat.ready;
 		chat.edit(room, { text: 'A question' });
-		return { chat, calls, sent, storage, sessions, model, changed, trust };
+		return { chat, calls, sent, storage, sessions, model, changed, trust, checks, receipt, started };
 	}
 
 	test('canonical worker binding, session, collision and trust are checked at use', async () => {
@@ -125,12 +130,13 @@ suite('Direct messages', () => {
 	});
 
 	test('a second surface cannot submit twice and a repeat reports the original question ID', async () => {
-		const { chat, calls, sent } = await setupChat();
+		const { chat, calls, sent, started } = await setupChat();
 		const id = chat.state(room).draft.id;
 		const first = chat.send(room);
 		await chat.send(room);
 		chat.edit(room, { text: 'change in flight' });
 		assert.strictEqual(chat.state(room).draft.text, 'A question');
+		await started.p;
 		assert.deepStrictEqual(calls, [{ kind: 'send', ticket: 'ticket', message: 'ask', to: 'alpha', id, text: 'A question', replyTo: undefined }]);
 		await sent.complete({ ...scope, state: 'sent', id: message(1).id, repeat: true, note: '' });
 		await first;
@@ -140,10 +146,11 @@ suite('Direct messages', () => {
 	});
 
 	test('an ambiguous receipt survives reload and blocks replay', async () => {
-		const { chat, sent, calls, storage } = await setupChat();
+		const { chat, sent, calls, storage, receipt } = await setupChat();
 		const id = chat.state(room).draft.id;
 		const first = chat.send(room);
 		assert.strictEqual(new RoomState(room, storage).pending?.id, id);
+		await receipt.complete({ ...scope, state: 'unsupported', reason: 'Legacy' });
 		await sent.complete({ ...scope, state: 'uncertain', id });
 		await first;
 		await chat.send(room);
@@ -157,6 +164,152 @@ suite('Direct messages', () => {
 		assert.ok(!chat.state(room).pending);
 	});
 
+	function recorded(id: string, kind = 'ask', text = 'A question'): IEmMessage {
+		return { ...message(3, 'sona', ['alpha']), id, kind, parts: [{ type: 'text', text }] };
+	}
+
+	test('a lost acknowledgement confirms an exact send or the broker alias, even outside the loaded page', async () => {
+		for (const kind of ['ask', 'inform'] as const) {
+			const { chat, sent, calls, receipt, checks, model, changed } = await setupChat();
+			chat.edit(room, { kind, reply: message(1).id });
+			const state = chat.state(room);
+			const id = state.draft.id;
+			const original = kind === 'ask' ? message(4).id : id;
+			const underway = chat.send(room);
+			model.threads[0].messages = Array.from({ length: 200 }, (_, i) => message(i + 226));
+			model.hasOlder = true;
+			changed.fire();
+			await receipt.complete({ ...scope, state: 'stored', id, message: { ...recorded(original, kind), reply_to: message(1).id } });
+			await sent.complete({ ...scope, state: 'uncertain', id });
+			await underway;
+			assert.strictEqual(state.pending, undefined);
+			assert.strictEqual(state.draft.text, '');
+			assert.notStrictEqual(state.draft.id, id);
+			assert.strictEqual(state.feedback, kind === 'ask' ? 'Already asked · ' + original : 'Confirmed in history');
+			assert.deepStrictEqual(checks.map(q => q.id), [id]);
+			assert.strictEqual(calls.length, 1);
+		}
+	});
+
+	test('an unsettled socket stays locked and only the lookup is retried', async () => {
+		const { chat, calls, sent, receipt, checks } = await setupChat();
+		const state = chat.state(room);
+		const id = state.draft.id;
+		const first = chat.send(room);
+		await sent.complete({ ...scope, state: 'uncertain', id });
+		await receipt.complete({ ...scope, state: 'unsettled', id });
+		await first;
+		assert.strictEqual(checks.length, 4);
+		assert.strictEqual(state.pending?.id, id);
+		await chat.send(room);
+		assert.strictEqual(calls.length, 1);
+	}).timeout(10000);
+
+	test('a definite absence preserves the exact editable draft and only a manual retry sends', async () => {
+		const { chat, sent, calls, receipt } = await setupChat();
+		const state = chat.state(room);
+		const draft = state.draft;
+		await receipt.complete({ ...scope, state: 'absent', id: draft.id });
+		const send = chat.send(room);
+		await sent.error(new Error('IPC response lost'));
+		await send;
+		assert.strictEqual(state.pending, undefined);
+		assert.strictEqual(state.draft, draft);
+		assert.strictEqual(calls.length, 1);
+		await chat.send(room);
+		assert.strictEqual(calls.length, 2);
+		assert.deepStrictEqual(calls[0], calls[1]);
+	});
+
+	test('reload automatically settles saved intents on reconnect, without relying on an older page', async () => {
+		for (const stored of [true, false]) {
+			const { chat, storage } = await setupChat();
+			const state = chat.state(room);
+			const id = state.draft.id;
+			state.pending = { id };
+			state.save();
+			chat.dispose();
+			const next = await setupChat(storage, false);
+			const recovered = next.chat.state(room);
+			assert.strictEqual(recovered.pending?.id, id);
+			await next.receipt.complete(stored ? { ...scope, state: 'stored', id, message: recorded(id) } : { ...scope, state: 'absent', id });
+			assert.strictEqual(next.checks.length, 0);
+			const done = Event.toPromise(Event.filter(next.chat.onDidChange, () => !recovered.pending));
+			next.model.state = { ...next.model.state, connected: true };
+			next.changed.fire();
+			await done;
+			assert.strictEqual(next.checks.length, 1);
+			assert.strictEqual(next.calls.length, 0);
+			assert.strictEqual(recovered.draft.text, stored ? '' : 'A question');
+			assert.strictEqual(recovered.draft.id === id, !stored);
+			assert.strictEqual(new RoomState(room, storage).pending, undefined);
+		}
+	});
+
+	test('same text, wrong parent, recipient or room, and a mismatched receipt cannot clear a draft', async () => {
+		for (const issue of ['parent', 'agent', 'project', 'id', 'content']) {
+			const { chat, model, changed, sent, receipt } = await setupChat();
+			const state = chat.state(room);
+			const { id } = state.draft;
+			const other = recorded(message(4).id);
+			model.threads[0].messages.push(other);
+			changed.fire();
+			const actual = { ...recorded(id), ...issue === 'parent' ? { reply_to: other.id } :
+				issue === 'agent' ? { to: ['beta'] } : issue === 'content' ? { parts: other.parts.concat(other.parts) } : {} };
+			await receipt.complete({ ...scope, project: issue === 'project' ? '/q' : '/p', state: 'stored', id: issue === 'id' ? other.id : id, message: actual });
+			await sent.complete({ ...scope, state: 'uncertain', id });
+			await chat.send(room);
+			assert.strictEqual(state.pending?.id, id);
+			assert.strictEqual(state.draft.text, 'A question');
+			model.threads[0].messages.push(recorded(id));
+			changed.fire();
+			assert.strictEqual(state.pending, undefined);
+			assert.strictEqual(state.feedback, 'Confirmed in history');
+		}
+	});
+
+	test('a late lookup cannot clear a replacement draft or a different session', async () => {
+		for (const switchSession of [false, true]) {
+			const { chat, sent, sessions, receipt, started } = await setupChat();
+			const state = chat.state(room);
+			const { id } = state.draft;
+			const sending = chat.send(room);
+			await started.p;
+			const lost = Event.toPromise(Event.filter(chat.onDidChange, () => !state.sending));
+			await sent.complete({ ...scope, state: 'uncertain', id });
+			await lost;
+			if (switchSession) { sessions.id = 'elsewhere'; }
+			else { chat.clearUncertain(room, id); chat.edit(room, { text: 'replacement' }); }
+			await receipt.complete({ ...scope, state: 'stored', id, message: recorded(id) });
+			await sending;
+			assert.strictEqual(state.draft.text, switchSession ? 'A question' : 'replacement');
+			assert.strictEqual(!!state.pending, switchSession);
+		}
+	});
+
+	test('uncertain cancellation distinguishes committed, otherwise closed, and still open, preserving the unsent draft', async () => {
+		for (const status of ['cancelled', 'answered', 'open']) {
+			const { chat, sent, calls, started, receipt, checks } = await setupChat();
+			const state = chat.state(room);
+			const draft = state.draft;
+			const cancel = message(1).id;
+			const action = chat.send(room, cancel);
+			await started.p;
+			const id = state.pending!.id;
+			await receipt.complete(status === 'cancelled' ? {
+				...scope, state: 'stored', id, message: { ...recorded(id, 'cancel', 'Question cancelled.'), reply_to: cancel }
+			} : { ...scope, state: 'absent', id, questionOpen: status === 'open' });
+			await sent.complete({ ...scope, state: 'uncertain', id });
+			await action;
+			assert.strictEqual(state.pending, undefined);
+			assert.strictEqual(state.draft, draft);
+			assert.strictEqual(state.feedback, status === 'cancelled' ? 'Question cancelled' : status === 'answered' ?
+				'Question already closed' : 'Question still open · cancel again if needed');
+			assert.deepStrictEqual(checks, [{ kind: 'receipt', id, cancel }]);
+			assert.strictEqual(calls.length, 1);
+		}
+	});
+
 	test('a definite refusal preserves the editable draft', async () => {
 		const { chat, sent } = await setupChat();
 		await sent.complete({ ...scope, state: 'refused', reason: 'question limit' });
@@ -167,11 +320,12 @@ suite('Direct messages', () => {
 	});
 
 	test('cancel can target only this open question and preserves another draft', async () => {
-		const { chat, calls, sent } = await setupChat();
+		const { chat, calls, sent, started } = await setupChat();
 		const draft = chat.state(room).draft;
 		await chat.send(room, message(2).id);
 		assert.strictEqual(calls.length, 0);
 		const cancel = chat.send(room, message(1).id);
+		await started.p;
 		const command = calls.at(0);
 		assert.ok(command?.kind === 'send' && command.message === 'cancel' && command.replyTo === message(1).id);
 		await sent.complete({ ...scope, state: 'sent', id: command.id, repeat: false, note: '' });

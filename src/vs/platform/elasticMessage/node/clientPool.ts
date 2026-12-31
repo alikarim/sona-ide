@@ -3,7 +3,8 @@ import { promises } from 'fs';
 import { Sequencer } from '../../../base/common/async.js';
 import { dirname, join } from '../../../base/common/path.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import { ClientCommand, ClientResult, isClientCommand, messageId, participant } from '../common/clientAccess.js';
+import { ClientCommand, ClientResult, isClientCommand, messageId, participant, Receipt, ReceiptQuery } from '../common/clientAccess.js';
+import { IEmRequest } from '../common/elasticMessage.js';
 import { BrokerConnection, BrokerRefusal } from './brokerConnection.js';
 
 /** Supplied inside the shared process by the session-bound IPC channel. */
@@ -100,6 +101,27 @@ export class ClientPool {
 		}, Math.max(1, Math.min(15_000, pending.deadline - performance.now())));
 	}
 
+	/** Run behind any in-flight send, including when a renderer reloads. A lookup
+	 * can use an unapproved socket and must not create a pairing or replay a send. */
+	private async receipt(scope: Scope, query: ReceiptQuery, link?: Link): Promise<Receipt> {
+		const socket = link && !link.socket.ended ? link.socket : await BrokerConnection.open(this.path);
+		try {
+			const { id, cancel } = query;
+			const reply = await socket.call<Receipt>('client.receipt', { scope, id });
+			if (reply?.id !== id) { throw new Error('Mismatched receipt ID.'); }
+			if (reply.state === 'stored' && messageId(reply.message?.id) && reply.message.from === scope.name) { return reply; }
+			if (reply.state === 'unsettled') { return { state: 'unsettled', id }; }
+			if (reply.state !== 'absent') { throw new Error('Invalid broker receipt.'); }
+			if (!cancel) { return { state: 'absent', id }; }
+			// Only a fresh list after the ordered lookup can settle a missing cancel.
+			const open = await socket.call<IEmRequest[]>('requests.list', {});
+			if (!Array.isArray(open) || open.some(r => !messageId(r?.id))) { throw new Error('Invalid request list.'); }
+			return { state: 'absent', id, questionOpen: open.some(r => r.id === cancel) };
+		} finally {
+			if (socket !== link?.socket) { socket.dispose(); }
+		}
+	}
+
 	run(folder: string, name: string, command: ClientCommand, window: ClientWindow): Promise<ClientResult> {
 		const generation = this.generation;
 		return this.queue.queue(async () => {
@@ -122,6 +144,18 @@ export class ClientPool {
 			const current = async () => generation === this.generation && await window(folder) &&
 				await clientProject(folder) === project && generation === this.generation;
 			if (!await current()) { throw new Error(changed); }
+			if (command.kind === 'receipt') {
+				try {
+					const result = await this.receipt(scope, command, link);
+					if (!await current()) { throw new Error(changed); }
+					return { ...result, ...info };
+				} catch (error) {
+					if (error instanceof BrokerRefusal && error.unsupported) {
+						return { ...info, state: 'unsupported', reason: 'This broker lacks receipt lookup. Check history before clearing.' };
+					}
+					throw error;
+				}
+			}
 			if (command.kind !== 'status' && command.kind !== 'connect' && command.ticket !== link?.ticket) { return readonly(again); }
 			if (!link && command.kind !== 'connect') { return readonly('Connect to send as ' + name + '. History is available without approval.'); }
 			if (link && command.kind === 'disconnect') {

@@ -209,7 +209,10 @@ export class Orchestrator extends Disposable {
 			if (decision.action === 'observe' || !config.investigate) { return entry.status = 'Observed'; }
 			entry.target = decision.agent;
 			const pid = snapshot.state.agents.find(a => a.name === decision.agent)?.pid;
-			if (!pid || !this.freshTarget(decision, record, pid)) { return entry.status = 'Skipped · stale or unavailable target'; }
+			if (!pid || !this.freshTarget(decision, record, pid)) {
+				const reason = unavailable(this.project.snapshot, decision.agent) ?? 'stale or unavailable target';
+				return entry.status = 'Skipped · ' + reason;
+			}
 			this.proposal = { decision, entry, record, pid };
 			this.notifications.info('Orchestrator has a proposal. Review it in Events.');
 			return entry.status = 'Proposed';

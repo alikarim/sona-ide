@@ -1,8 +1,8 @@
 # Sona Chat and meeting design
 
-Direct messages, the secondary sidebar, expanded conversation editors and
-participant access are implemented. Automatic recovery of uncertain sends,
-groups and live meetings are planned. The current Meetings page and the
+Direct messages, the secondary sidebar, expanded conversation editors,
+participant access and lost-response recovery are implemented. Groups and
+live meetings are planned. The current Meetings page and the
 worker Composer still use worker identities. Direct messages
 require a local server with client pairing and history receipt. Sona owns the conversation, membership, read positions,
 speaking order and meeting minutes. Elastic Message (EM) delivers individual
@@ -28,10 +28,33 @@ advance read positions. Scrolling past a gap leaves unseen rows unread.
 The sidebar and editor share multiline drafts, a question or note choice,
 an optional reply target and a stable message ID. Sona saves these and
 read positions in machine-local workspace storage. Sending locks the draft
-in both views. A definite refusal leaves it editable. An uncertain outcome
-preserves its ID and prevents replay across reloads. Check history before
-clearing the record. Automatic matching of uncertain results against broker
-history and requests is a later step.
+in both views. A definite refusal leaves it editable. Sona flushes the
+draft and pending ID before issuing the send.
+
+## Recovering a lost send response
+
+Check for the exact sent message in the scoped conversation. The local
+server's read-only `client.receipt` lookup resolves the supplied ID even
+if a repeated question has another ID, has closed, or is outside the loaded
+history. The shared process orders the lookup behind sends. It uses the
+current socket when available and can read after disconnect without opening
+a pairing. It does not resubmit the message.
+
+- For a stored message, verify the participant, worker, kind, text, parent
+  and saved ID. Only the broker can establish an alias for a repeated
+  question. Clear only the matching draft.
+- An absent ID lets the person review and retry the same draft with the
+  same ID. For an absent cancellation, read `requests.list` again to
+  distinguish a question still open from one that closed independently.
+  Preserve any other draft.
+- Another bound socket can still have a send in flight. Retry an unsettled
+  lookup up to three times. While disconnected, on a mismatched receipt,
+  or with an older server, keep the record until positive evidence arrives
+  or the person clears it. **Check again** repeats only the lookup.
+
+Loading a saved conversation or reconnecting triggers a fresh check.
+History gaps, matching text and the disappearance of an open question
+alone cannot establish that a particular ID was accepted.
 
 ## Approval and session ownership
 

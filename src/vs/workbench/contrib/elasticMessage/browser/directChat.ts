@@ -466,7 +466,8 @@ class ThreadPane extends Disposable {
 		}
 		this.feedback.textContent = sending ? 'Sending…' : feedback;
 		if (pending && !sending) {
-			this.feedback.append($('p', undefined, 'Delivery unknown · ' + pending.id + '. Check history before trying again.'),
+			this.feedback.append($('p', undefined, 'Delivery unknown · waiting for broker history · ' + pending.id),
+				controls.button('Check again', () => this.chat.checkReceipt(this.room)),
 				controls.button('Clear uncertain send…', async () => {
 					const choice = await this.dialogs.confirm({ message: 'Clear this local send record?', detail: 'The broker may already have received it. This clears the local copy without sending or cancelling anything.', primaryButton: 'Clear' });
 					if (choice.confirmed) { this.chat.clearUncertain(this.room, pending.id); }

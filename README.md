@@ -76,7 +76,7 @@ In a trusted local session, choose **Connect as sona…**. Compare the request, 
 
 - **Question** tracks an answer. **Cancel question** withdraws your open question. Work already underway may continue.
 - **Note** leaves a message without requesting a reply. Neither action assigns work.
-- Use **Send** or **⌘Enter**. Enter adds a line. Unsent drafts and read positions are saved locally. If delivery is unknown, check history before clearing the local record. Sona does not retry automatically.
+- Use **Send** or **⌘Enter**. Enter adds a line. Unsent drafts and read positions are saved locally. If a response is lost, Sona checks the send ID without resending. A confirmed message clears its draft. If the broker confirms the ID is absent, review the draft and press **Send** to retry. If the outcome remains unknown, use **Check again** or inspect history before clearing the record.
 
 **Manage access** or **Agents: Direct Messaging Access...** lets you disconnect and keep receiving notes, or revoke the exact route. Offline agents stay offline until started. The envelope below is for sending as a worker.
 

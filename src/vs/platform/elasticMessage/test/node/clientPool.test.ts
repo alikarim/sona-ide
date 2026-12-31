@@ -23,6 +23,10 @@ suite('Direct messaging access', () => {
 	let legacy: boolean;
 	let wrongScope: boolean;
 	let loseReceipt: boolean;
+	let commit: boolean;
+	let stored: Map<string, object>;
+	let requests: unknown;
+	let wrongReceipt: boolean;
 	let calls: { method: string; params: Record<string, unknown>; socket: Socket }[];
 	const window = async () => true;
 	const run = (cmd: ClientCommand, folder = root, name = 'sona') => pool.run(folder, name, cmd, window);
@@ -37,6 +41,9 @@ suite('Direct messaging access', () => {
 		epoch = 'one';
 		pairing = 'pair_0123456789AB';
 		approved = legacy = wrongScope = loseReceipt = false;
+		commit = wrongReceipt = false;
+		stored = new Map();
+		requests = [];
 		calls = [];
 		sockets = [];
 		server = createServer(socket => {
@@ -58,7 +65,15 @@ suite('Direct messaging access', () => {
 							else if (!approved) { reply({ state: 'pending', request: pairing, expires_in_s: 60 }); }
 							else { reply({ state: 'open', ...params, project: wrongScope ? '/other' : params.project }); }
 							break;
+						case 'client.receipt': {
+							if (legacy) { socket.write(JSON.stringify({ id, error: { code: -32601, message: 'unsupported' } }) + '\n'); break; }
+							const message = stored.get(params.id);
+							reply({ id: wrongReceipt ? 'bad' : params.id, state: message ? 'stored' : 'absent', message });
+							break;
+						}
+						case 'requests.list': reply(requests); break;
 						case 'message.send':
+							if (commit) { stored.set(params.id, { ...params, from: 'sona' }); }
 							if (loseReceipt) { socket.destroy(); }
 							else { reply({ id: params.id, note: 'Sent', repeat: false }); }
 							break;
@@ -178,6 +193,54 @@ suite('Direct messaging access', () => {
 		approved = false;
 		assert.strictEqual((await run({ ...draft, ticket: b.ticket, id: clientMessageId() })).state, 'readonly');
 		assert.strictEqual(sent().length, 1);
+	});
+
+	test('a queued lookup after socket loss distinguishes the two sides of commit without another send or pairing', async () => {
+		approved = true;
+		const access = await connect();
+		assert.ok(access.state === 'open');
+		loseReceipt = true;
+		for (const committed of [false, true]) {
+			commit = committed;
+			const id = clientMessageId();
+			const start = calls.length;
+			const send = run({ kind: 'send', ticket: access.ticket, id, message: 'inform', text: 'Hello', to: 'reader' });
+			const check = run({ kind: 'receipt', id });
+			assert.strictEqual((await send).state, 'uncertain');
+			const result = await check;
+			assert.strictEqual(result.state, commit ? 'stored' : 'absent');
+			if (result.state === 'stored') { assert.strictEqual(result.message.id, id); }
+			assert.deepStrictEqual(calls.slice(start).map(c => c.method), ['changes.wait', 'client.open', 'message.send', 'client.receipt']);
+			assert.deepStrictEqual(calls.at(-1)?.params, { scope: { name: 'sona', project: root }, id });
+		}
+		assert.strictEqual(sent().length, 2);
+	});
+
+	test('an absent cancellation needs an ordered, successful open request read', async () => {
+		const q = { kind: 'receipt', id: clientMessageId(), cancel: clientMessageId() } as const;
+		for (const open of [false, true]) {
+			requests = open ? [{ id: q.cancel }] : [];
+			const result = await run(q);
+			assert.ok(result.state === 'absent' && result.questionOpen === open);
+			assert.strictEqual(calls.at(-1)?.socket, calls.at(-2)?.socket);
+		}
+		requests = [{}];
+		await assert.rejects(run(q), /Invalid request list/);
+		wrongReceipt = true;
+		await assert.rejects(run(q), /Mismatched receipt ID/);
+		legacy = true;
+		assert.strictEqual((await run(q)).state, 'unsupported');
+		assert.ok(calls.every(c => c.method === 'client.receipt' || c.method === 'requests.list'));
+	});
+
+	test('receipt lookup checks the window and accepts only message IDs', async () => {
+		const q = { kind: 'receipt', id: clientMessageId() } as const;
+		assert.ok(isClientCommand(q));
+		for (const extra of [{ id: 'invalid' }, { cancel: 'bad' }, { project: '/other' }, { ticket: generateUuid() }, { method: 'message.send' }]) {
+			assert.ok(!isClientCommand({ ...q, ...extra }));
+		}
+		await assert.rejects(pool.run(root, 'sona', q, async () => false));
+		assert.strictEqual(calls.length, 0);
 	});
 
 	test('legacy servers remain read-only and never select a worker as sender', async () => {

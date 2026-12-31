@@ -1,4 +1,5 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
+import { timeout } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { ClientResult, clientMessageId, messageId, participant } from '../../../../platform/elasticMessage/common/clientAccess.js';
@@ -71,7 +72,7 @@ export class RoomState {
 	sending = false;
 	feedback = '';
 
-	constructor(room: Room, private readonly storage: IStorageService) {
+	constructor(readonly room: Room, private readonly storage: IStorageService) {
 		this.key = 'sona.direct.' + roomKey(room);
 		const saved = storage.getObject<{ draft?: Draft; pending?: Pending; seen?: number[]; through?: number }>(this.key, StorageScope.WORKSPACE);
 		const draft = saved?.draft;
@@ -79,7 +80,9 @@ export class RoomState {
 			typeof draft.text === 'string' && draft.text.length <= 4000 && (!draft.reply || messageId(draft.reply))) {
 			this.draft = draft;
 		}
-		if (saved?.pending && messageId(saved.pending.id)) { this.pending = saved.pending; }
+		if (saved?.pending && messageId(saved.pending.id) && (saved.pending.cancel === undefined || messageId(saved.pending.cancel))) {
+			this.pending = { id: saved.pending.id, cancel: saved.pending.cancel };
+		}
 		if (saved?.through && Number.isSafeInteger(saved.through)) { this.through = saved.through; }
 		if (Array.isArray(saved?.seen)) {
 			for (const seq of saved.seen) { if (Number.isSafeInteger(seq)) { this.seen.add(seq); } }
@@ -90,6 +93,29 @@ export class RoomState {
 		this.storage.store(this.key, JSON.stringify({
 			draft: this.draft, pending: this.pending, seen: [...this.seen], through: this.through
 		}), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+	}
+
+	/** Receipt IDs can alias a different question. History alone can only prove
+	 * an exact ID match. Neither path may clear a different draft. */
+	confirm(message: IEmMessage, receipt = false): boolean {
+		const { pending, room, draft } = this;
+		if (!pending || this.sending || !messageId(message?.id) || message.from !== room.name ||
+			!Array.isArray(message.to) || message.to.length !== 1 || message.to[0] !== room.agent ||
+			!Array.isArray(message.parts) || message.parts.length !== 1 || message.parts[0]?.type !== 'text') { return false; }
+		const repeat = message.id !== pending.id;
+		if (repeat && (!receipt || message.kind !== 'ask')) { return false; }
+		if (pending.cancel) {
+			if (message.kind !== 'cancel' || message.reply_to !== pending.cancel || message.parts[0].text !== 'Question cancelled.') { return false; }
+			this.feedback = 'Question cancelled';
+		} else {
+			if (pending.id !== draft.id || message.kind !== draft.kind || message.reply_to !== draft.reply ||
+				message.parts[0].text !== draft.text) { return false; }
+			this.draft = newDraft(draft.kind);
+			this.feedback = repeat ? 'Already asked · ' + message.id : 'Confirmed in history';
+		}
+		this.pending = undefined;
+		this.save();
+		return true;
 	}
 
 	unread(seq: number): boolean { return seq > this.through && !this.seen.has(seq); }
@@ -120,6 +146,7 @@ export class DirectMessages extends Disposable {
 	private readonly changed = this._register(new Emitter<void>());
 	readonly onDidChange = this.changed.event;
 	private readonly rooms = new Map<string, RoomState>();
+	private readonly checking = new Set<Pending>();
 	private messages: IEmMessage[] = [];
 	private readonly history = new Map<string, IEmMessage[]>();
 	projects: DirectProject[] = [];
@@ -151,6 +178,9 @@ export class DirectMessages extends Disposable {
 		const update = () => {
 			this.messages = this.model.threads.flatMap(t => t.messages);
 			this.history.clear();
+			for (const state of this.rooms.values()) {
+				if (state.pending && !state.sending && this.agent(state.room)) { this.confirmLoaded(state); }
+			}
 			this.changed.fire();
 			if (connected !== model.state.connected) {
 				connected = model.state.connected;
@@ -209,6 +239,9 @@ export class DirectMessages extends Disposable {
 		}
 		this.history.clear();
 		this.changed.fire();
+		for (const state of this.rooms.values()) {
+			if (state.pending) { void this.checkReceipt(state.room); }
+		}
 	}
 
 	project(room: Room): DirectProject | undefined {
@@ -227,7 +260,10 @@ export class DirectMessages extends Disposable {
 	state(room: Room): RoomState {
 		const key = roomKey(room);
 		let state = this.rooms.get(key);
-		if (!state) { this.rooms.set(key, state = new RoomState(room, this.storage)); }
+		if (!state) {
+			this.rooms.set(key, state = new RoomState(room, this.storage));
+			if (state.pending) { queueMicrotask(() => this.checkReceipt(room)); }
+		}
 		return state;
 	}
 
@@ -257,10 +293,61 @@ export class DirectMessages extends Disposable {
 		if (this.state(room).read(ids, incoming, this.model.hasOlder)) { this.changed.fire(); }
 	}
 
+	private confirmLoaded(state: RoomState): boolean {
+		const message = this.thread(state.room).find(m => m.id === state.pending?.id);
+		return !!message && state.confirm(message);
+	}
+
+	/** The model can be stale, project-filtered or paged. A missing row is
+	 * inconclusive. Query the supplied ID after the send queue drains. */
+	async checkReceipt(room: Room): Promise<void> {
+		const state = this.state(room);
+		const { pending } = state;
+		const scope = this.project(room);
+		if (!pending || !scope || this.checking.has(pending)) { return; }
+		const current = () => !this._store.isDisposed && state.pending === pending && !state.sending &&
+			this.model.state.connected && this.project(room)?.folder === scope.folder && this.agent(room) &&
+			!this.model.allAgents.some(a => a.name === room.name);
+		if (!current()) { return; }
+		if (this.confirmLoaded(state)) { this.changed.fire(); return; }
+		this.checking.add(pending);
+		try {
+			for (const wait of [0, 250, 1000, 3000]) {
+				if (wait) { await timeout(wait); }
+				if (!current()) { return; }
+				const result = await this.engine.clientAccess(room.session, scope.folder, room.name, { kind: 'receipt', ...pending });
+				if (!current() || result.project !== room.project || result.name !== room.name) { return; }
+				if (result.state === 'unsupported') { state.feedback = result.reason; return; }
+				if (result.state !== 'stored' && result.state !== 'absent' && result.state !== 'unsettled') { return; }
+				if (result.id !== pending.id) { return; }
+				if (result.state === 'unsettled') { continue; }
+				if (result.state === 'stored') {
+					if (!state.confirm(result.message, true)) { state.feedback = 'Stored message differs from this draft.'; }
+				} else if (result.state === 'absent') {
+					if (pending.cancel) {
+						if (typeof result.questionOpen !== 'boolean') { return; }
+						state.feedback = result.questionOpen ? 'Question still open · cancel again if needed' : 'Question already closed';
+					} else {
+						if (state.draft.id !== pending.id) { return; }
+						state.feedback = 'Not sent · review and press Send to retry';
+					}
+					state.pending = undefined;
+					state.save();
+				}
+				return;
+			}
+		} catch {
+			// A missing broker, lost lookup or unsupported reply proves nothing.
+		} finally {
+			this.checking.delete(pending);
+			if (!this._store.isDisposed) { this.changed.fire(); }
+		}
+	}
+
 	clearUncertain(room: Room, id: string): void {
 		const state = this.state(room);
 		if (state.sending || state.pending?.id !== id) { return; }
-		if (!state.pending.cancel) { state.draft = newDraft(state.draft.kind); }
+		if (!state.pending.cancel && state.draft.id === id) { state.draft = newDraft(state.draft.kind); }
 		state.pending = undefined;
 		state.save();
 		this.changed.fire();
@@ -286,6 +373,19 @@ export class DirectMessages extends Disposable {
 		state.save();
 		this.changed.fire();
 		try {
+			// Persist the intent before a reload can lose the response.
+			try { await this.storage.flush(); }
+			catch {
+				state.pending = undefined;
+				state.feedback = 'Could not save the draft. Nothing sent.';
+				return;
+			}
+			const live = this.project(room);
+			if (this._store.isDisposed || !this.trusted || !this.agent(room) || !this.model.state.connected || live?.access.state !== 'open' || live.access.ticket !== ticket) {
+				state.pending = undefined;
+				state.feedback = 'Messaging access changed. Review before sending.';
+				return;
+			}
 			const result = await this.engine.clientAccess(room.session, scope.folder, room.name, cancel ?
 				{ kind: 'send', ticket, id, message: 'cancel', replyTo: cancel } :
 				{ kind: 'send', ticket, id, message: draft.kind, to: room.agent, text: draft.text, replyTo: draft.reply });
@@ -307,6 +407,7 @@ export class DirectMessages extends Disposable {
 			state.sending = false;
 			state.save();
 			this.changed.fire();
+			if (state.pending) { await this.checkReceipt(room); }
 		}
 	}
 }
