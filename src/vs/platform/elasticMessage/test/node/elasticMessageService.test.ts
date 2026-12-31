@@ -281,6 +281,8 @@ suite('ElasticMessageService', () => {
 		await assert.rejects(channel.call('window:1', 'stopTelemetry', ['efgh']));
 		await assert.rejects(channel.call('window:1', 'getMessages', ['abcd', -1]));
 		await assert.rejects(channel.call('window:1', 'agentWorktree', ['/other', 'abcd', 'test', true]));
+		await assert.rejects(channel.call('window:1', 'getCandidateDiff', ['/other', 'a', 'b', 'a'.repeat(40)]));
+		await assert.rejects(channel.call('window:1', 'getCandidateDiff', ['/shop', 'a', 'b', 'HEAD']));
 		await assert.rejects(channel.call('window:1', 'getCandidateDesign', ['/other', 'a'.repeat(40)]));
 		await assert.rejects(channel.call('window:1', 'dispose', []));
 		await assert.rejects(channel.call('main', 'getHome', []));

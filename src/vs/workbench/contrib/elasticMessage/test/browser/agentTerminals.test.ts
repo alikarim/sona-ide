@@ -41,6 +41,7 @@ suite('Agent terminals', () => {
 		assert.strictEqual(createCheckout(a, [{ ...a, isolated: false }]), true);
 		assert.throws(() => createCheckout({ ...a, folder: 'file:///other' }, [a]));
 		assert.throws(() => createCheckout({ ...a, isolated: false }, [a]));
+		assert.throws(() => createCheckout({ ...a, host: 'pi' }, [a]));
 	});
 
 	const agent = (name: string, state = 'idle', project = '/work/shop'): IEmAgent => ({ name, host: 'claude', state, project });
@@ -49,7 +50,13 @@ suite('Agent terminals', () => {
 		const reach = { via: 'sona', target: 'aaaa/dev' };
 		const model = ['--config', '/path with spaces/model.json'];
 		const codex = startArguments('/s', 'codex', 'dev', ['reviewer'], '/work/tree', undefined, reach);
-		assert.deepStrictEqual(codex.slice(-8), ['--tasks-from', 'reviewer', '--reach', JSON.stringify(reach), '--resume-or-new', '--', '--cd', '/work/tree']);
+		assert.deepStrictEqual(codex.slice(-7), ['--tasks-from', 'reviewer', '--reach', JSON.stringify(reach), '--resume-or-new', '--worktree', '/work/tree']);
+		for (const host of ['claude', 'agy', 'pi']) {
+			assert.deepStrictEqual(startArguments('/s', host, 'dev', [], '/work/other tree').slice(-3), ['--resume-or-new', '--worktree', '/work/other tree']);
+		}
+		for (const host of ['model', 'server', 'other']) {
+			assert.throws(() => startArguments('/s', host, 'dev', [], '/work/tree'));
+		}
 		const server = startArguments('/s', 'server', 'dev', [], undefined, model, reach);
 		assert.deepStrictEqual(server.slice(-6), ['--reach', JSON.stringify(reach), '--resume-or-new', '--', ...model]);
 	});

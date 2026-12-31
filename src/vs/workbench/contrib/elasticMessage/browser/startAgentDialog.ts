@@ -15,7 +15,7 @@ import { IEmAgent } from '../../../../platform/elasticMessage/common/elasticMess
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { defaultCheckboxStyles, defaultInputBoxStyles, defaultSelectBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
-import { freeName, HOSTS, inProject, nameFrom, nameProblem } from './agentNames.js';
+import { freeName, HOSTS, inProject, nameFrom, nameProblem, supportsWorktree } from './agentNames.js';
 import { projectBlocks } from './roleContext.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IAgentRoles, IRole } from './agentRoles.js';
@@ -108,7 +108,7 @@ export async function askHowToStart(accessor: ServicesAccessor, form: IStartAgen
 
 		select(localize('provider', "Provider"), HOSTS.map(host => host.label), host, index => {
 			host = index;
-			checkout.hidden = HOSTS[host].id !== 'codex';
+			checkout.hidden = !supportsWorktree(HOSTS[host].id);
 			selectModel();
 			check();
 			if (!ownName) {
@@ -131,7 +131,7 @@ export async function askHowToStart(accessor: ServicesAccessor, form: IStartAgen
 		selectModel();
 		store.add(choice.onDidSelect(({ index }) => { inference = models?.[index - 1]?.id; check(); }));
 		const checkout = append(body, $('div'));
-		checkout.hidden = HOSTS[host].id !== 'codex';
+		checkout.hidden = !supportsWorktree(HOSTS[host].id);
 		const label = append(checkout, $('label'));
 		const box = append(label, $<HTMLInputElement>('input', { type: 'checkbox' }));
 		box.checked = isolated;
@@ -219,7 +219,7 @@ export async function askHowToStart(accessor: ServicesAccessor, form: IStartAgen
 		launchDraft = undefined;
 		if (session !== sessions.id) { throw new Error('Session changed. Start the agent again.'); }
 		const name = started ? form.name ?? nameFrom(typed) : undefined;
-		return name && !nameProblem(name, form.allAgents) ? { ...read(), inference: ['model', 'server'].includes(HOSTS[host].id) ? inference : undefined, isolated: HOSTS[host].id === 'codex' && isolated, host: HOSTS[host].id, name, tasksFrom: [...tasksFrom], folder: form.folders[folder].folder } : undefined;
+		return name && !nameProblem(name, form.allAgents) ? { ...read(), inference: ['model', 'server'].includes(HOSTS[host].id) ? inference : undefined, isolated: supportsWorktree(HOSTS[host].id) && isolated, host: HOSTS[host].id, name, tasksFrom: [...tasksFrom], folder: form.folders[folder].folder } : undefined;
 	} finally {
 		store.dispose();
 	}

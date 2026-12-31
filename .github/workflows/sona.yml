@@ -73,6 +73,7 @@ jobs:
           mkdir -p bin
           cp ../em/target/release/em sona/model-agent.mjs bin/
           node sona/chat/build.mjs
+          pnpm exec oxlint -c oxlint.sona.config.ts src/vs/platform/elasticMessage src/vs/workbench/contrib/elasticMessage
           pnpm run typecheck-client
           pnpm run valid-layers-check
           pnpm run transpile-client
@@ -88,3 +89,4 @@ jobs:
           PARTS=1 node sona/agents-test.mjs "$app"
           PARTS=15 node sona/agents-test.mjs "$app"
           PARTS=9,16 node sona/agents-test.mjs "$app"
+          PARTS=11,14 node sona/agents-test.mjs "$app"

@@ -22,7 +22,7 @@ import { IWorkspaceTrustManagementService } from '../../../../platform/workspace
 import { IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IPlan, checkPlan, emptyPlan, validPlan } from './plan.js';
-import { HOSTS, isAgentName } from './agentNames.js';
+import { HOSTS, isAgentName, supportsWorktree } from './agentNames.js';
 import { ILifecycleService, StartupKind } from '../../../services/lifecycle/common/lifecycle.js';
 
 export const IAgentSessions = createDecorator<IAgentSessions>('sonaSessions');
@@ -126,7 +126,7 @@ export function isRecord(record: unknown): record is ISessionRecord {
 	return all(folders, folder) && !!folders?.length && typeof used === 'number' && all(running, isAgentName) && all(removed, isAgentName) && text(goal ?? '') && (plan === undefined || validPlan(plan))
 		&& Array.isArray(agents) && new Set(agents.map(agent => agent?.name)).size === agents.length
 		// It works in a folder of the session, which the list shows, and nowhere else.
-		&& all<IKnownAgent>(agents, agent => !!agent && (agent.isolated === undefined || agent.isolated === false || agent.isolated === true && agent.host === 'codex') && (agent.inference === undefined || ['model', 'server', 'pi'].includes(agent.host) && typeof agent.inference === 'string' && /^[a-f0-9]{24}$/.test(agent.inference)) && isAgentName(agent.name) && HOSTS.some(({ id }) => id === agent.host) && all(agent.tasksFrom, isAgentName) && folders.includes(agent.folder) && isPlainFolder(URI.parse(agent.folder)) && work(agent.work));
+		&& all<IKnownAgent>(agents, agent => !!agent && (agent.isolated === undefined || agent.isolated === false || agent.isolated === true && supportsWorktree(agent.host)) && (agent.inference === undefined || ['model', 'server', 'pi'].includes(agent.host) && typeof agent.inference === 'string' && /^[a-f0-9]{24}$/.test(agent.inference)) && isAgentName(agent.name) && HOSTS.some(({ id }) => id === agent.host) && all(agent.tasksFrom, isAgentName) && folders.includes(agent.folder) && isPlainFolder(URI.parse(agent.folder)) && work(agent.work));
 }
 
 /** A terminal puts something else in place of `${...}` in its folder, so an agent would not work where Sona says. */

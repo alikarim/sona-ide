@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Composer } from './composer.js';
-import type { IEmDraft } from '../common/elasticMessage.js';
+import { candidateDiff } from './candidateDiff.js';
 import { candidateDesign } from './candidateDesign.js';
 import { agentWorktree } from './agentWorktree.js';
 import { measureReview } from './telemetryMetrics.js';
@@ -23,7 +23,7 @@ import { equals } from '../../../base/common/objects.js';
 import { join } from '../../../base/common/path.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
-import { IElasticMessageService, IEmAgent, IProcessReport, IEmMessage, IEmPage, IEmRequest, IEmState, SESSION_ID } from '../common/elasticMessage.js';
+import { IElasticMessageService, IEmAgent, IEmDraft, IProcessReport, IEmMessage, IEmPage, IEmRequest, IEmState, SESSION_ID } from '../common/elasticMessage.js';
 import { TelemetryCollector } from './telemetryCollector.js';
 import { ListenerDirectories, ProcessInventory, scanProcesses } from './processInventory.js';
 
@@ -451,6 +451,10 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 			? [{ name: a.name, pid: a.pid }] : []);
 		const scan = await (this.scanning ??= scanProcesses(this.directories).finally(() => this.scanning = undefined));
 		return inventory.update(scan, roots, folders);
+	}
+
+	getCandidateDiff(folder: string, source: string, target: string, commit: string) {
+		return candidateDiff(folder, source, target, commit);
 	}
 
 	getCandidateDesign(folder: string, commit: string) {

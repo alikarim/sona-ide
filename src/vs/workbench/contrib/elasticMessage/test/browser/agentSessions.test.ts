@@ -309,6 +309,9 @@ suite('Agent sessions', () => {
 
 	test('uses only a record as Sona writes it, because names become files and arguments', () => {
 		const record = { folders: [shop.toString()], used: 1, agents: [agent('a')], running: ['a'], removed: [] };
+		for (const host of ['claude', 'codex', 'agy', 'pi', 'model', 'server', 'unknown']) {
+			assert.strictEqual(isRecord({ ...record, agents: [{ ...agent('a'), host, isolated: true }] }), ['claude', 'codex', 'agy', 'pi'].includes(host));
+		}
 		const work = { role: '', objective: 'x', doneWhen: '', remind: false };
 		assert.deepStrictEqual([record, { ...record, goal: 'g', agents: [{ ...agent('a'), tasksFrom: ['b'], work }] }].map(isRecord), [true, true]);
 		assert.deepStrictEqual([

@@ -21,6 +21,11 @@ export const HOSTS = [
 	{ id: 'server', label: 'OpenAI-Compatible Server' },
 ];
 
+/** Hosts with a working directory managed by the EM launcher. */
+export function supportsWorktree(host: string): boolean {
+	return ['claude', 'codex', 'agy', 'pi'].includes(host);
+}
+
 /** The engine that comes with Sona. */
 export function engineProgram(): string {
 	return join(FileAccess.asFileUri('').fsPath, '..', 'bin', 'em');

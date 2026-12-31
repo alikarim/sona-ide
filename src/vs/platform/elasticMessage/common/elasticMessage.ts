@@ -121,6 +121,16 @@ export interface IProcessReport {
 	readonly limited?: boolean;
 }
 
+export interface ICandidateFile {
+	readonly path: string;
+	readonly status: string;
+	readonly beforeMode: string;
+	readonly afterMode: string;
+	readonly before?: string;
+	readonly after?: string;
+	readonly skipped?: string;
+}
+
 export interface IProcessSample {
 	readonly pid: number;
 	readonly commands: readonly IEmCommand[];
@@ -156,6 +166,7 @@ export interface IElasticMessageService {
 	getCommands(session: string): Promise<IProcessReport>;
 	/** The committed design files for a local candidate. */
 	getCandidateDesign(folder: string, commit: string): Promise<Record<string, string>>;
+	getCandidateDiff(folder: string, source: string, target: string, commit: string): Promise<readonly ICandidateFile[]>;
 	agentWorktree(folder: string, session: string, name: string, create: boolean): Promise<string>;
 	getMergeBuild(folder: string, source: string, target: string): Promise<{ candidate: string; merged: boolean }>;
 	/** The folder with a folder for each session. */

@@ -32,7 +32,7 @@ import { ILifecycleService, ShutdownReason, StartupKind } from '../../../service
 import { TerminalExitReason } from '../../../../platform/terminal/common/terminal.js';
 import { ITerminalInstance, ITerminalService } from '../../terminal/browser/terminal.js';
 import { TerminalEditorInput } from '../../terminal/browser/terminalEditorInput.js';
-import { engineProgram, projectOf } from './agentNames.js';
+import { engineProgram, projectOf, supportsWorktree } from './agentNames.js';
 import { displayName, IElasticMessageModel } from './elasticMessageModel.js';
 import { IAgentGoals } from './agentGoals.js';
 import { IAgentSessions, IKnownAgent, isPlainFolder } from './agentSessions.js';
@@ -53,8 +53,10 @@ export function startArguments(home: string, host: string, name: string, tasksFr
 	if (tasksFrom.length) { args.push('--tasks-from', tasksFrom.join(',')); }
 	if (reach) { args.push('--reach', JSON.stringify(reach)); }
 	args.push('--resume-or-new');
-	if (checkout) { args.push('--', '--cd', checkout); }
-	else if ((host === 'model' || host === 'server') && inference) { args.push('--', ...inference); }
+	if (checkout) {
+		if (!supportsWorktree(host) || inference) { throw new Error('Unsupported worktree host.'); }
+		args.push('--worktree', checkout);
+	} else if ((host === 'model' || host === 'server') && inference) { args.push('--', ...inference); }
 	return args;
 }
 
@@ -208,14 +210,15 @@ export function createCheckout(agent: IKnownAgent, known: readonly IKnownAgent[]
 	if (!previous?.isolated) {
 		return true;
 	}
-	if (!agent.isolated || agent.folder !== previous.folder) {
-		throw new Error(localize('checkout.resume', "Use Codex with a separate Git worktree in the original project to resume this agent, or choose a new name."));
+	if (!agent.isolated || agent.folder !== previous.folder || agent.host !== previous.host) {
+		throw new Error(localize('checkout.resume', "Use the original provider, project and separate Git worktree to resume this agent, or choose a new name."));
 	}
 	return false;
 }
 
 async function checkoutFor(agent: IKnownAgent, session: string, create: boolean, engine: IElasticMessageService, trust: IWorkspaceTrustManagementService): Promise<string | undefined> {
 	if (!agent.isolated) { return undefined; }
+	if (!supportsWorktree(agent.host)) { throw new Error('Unsupported worktree host.'); }
 	if (!trust.isWorkspaceTrusted()) { throw new Error('An isolated checkout requires a trusted workspace.'); }
 	return engine.agentWorktree(URI.parse(agent.folder).fsPath, session, agent.name, create);
 }

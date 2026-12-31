@@ -21,6 +21,7 @@ import { briefOf, IAgentGoals, LONGEST_BRIEF } from './agentGoals.js';
 import { IAgentSessions } from './agentSessions.js';
 import { IProjectState } from './projectState.js';
 import { displayName } from './elasticMessageModel.js';
+import { ReviewInput } from './reviewEditor.js';
 import { CandidateInput } from './designEditor.js';
 import { PageInput } from './pages.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -397,6 +398,14 @@ export class PlanEditor extends EditorPane {
 		append(card, $('p', undefined, mr.source + ' → ' + mr.target + ' · ' + mr.reviewers.join(', ')));
 		const snapshot = mr.round;
 		if (snapshot) {
+			this.button(card, 'Review changes', async () => {
+				const session = this.sessions.id;
+				const folder = this.project(t);
+				const files = await this.service.getCandidateDiff(folder, mr.source, mr.target, snapshot.candidate);
+				if (session !== this.sessions.id || !this.plan.tasks.includes(t) || this.project(t) !== folder) { throw new Error('Review changed. Reopen the current round.'); }
+				const review = { session, folder, task: t.id, owner: t.owner, source: mr.source, target: mr.target, round: snapshot.id, commit: snapshot.candidate };
+				await this.editors.openEditor(new ReviewInput(review, files), { pinned: true, revealIfOpened: true });
+			});
 			this.button(card, 'Preview candidate', async () => {
 				const session = this.sessions.id;
 				const blobs = await this.service.getCandidateDesign(this.project(t), snapshot.candidate);

@@ -1,0 +1,47 @@
+/* Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE. */
+.sona-review {
+	display: flex;
+	flex-direction: column;
+	color: var(--vscode-foreground);
+	background: var(--vscode-editor-background);
+	overflow: auto;
+}
+.sona-review > .heading { order: -1; border-bottom: 1px solid var(--vscode-panel-border); }
+.sona-review > .comparison { flex: 1; min-height: 130px; min-width: 0; }
+.sona-review > .feedback { border-top: 1px solid var(--vscode-panel-border); }
+.sona-review > :is(.heading, .feedback) { padding: 12px 16px; overflow-wrap: anywhere; }
+.sona-review .heading code { display: block; margin-top: 4px; font-size: 12px; }
+.sona-review .summary, .sona-review .tools span, .sona-review .heading code { color: var(--vscode-descriptionForeground); }
+.sona-review .tools, .sona-review .note { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.sona-review .tools select, .sona-review .tools span, .sona-review .note span { flex: 1; min-width: 120px; }
+.sona-review .note span { white-space: pre-wrap; }
+.sona-review .notes { max-height: 135px; overflow: auto; }
+.sona-review :is(.heading, .feedback) :is(button, select, textarea) {
+	color: var(--vscode-input-foreground);
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, transparent);
+	padding: 5px 9px;
+	border-radius: 4px;
+	max-width: 100%;
+}
+.sona-review .compose textarea { width: 100%; resize: vertical; box-sizing: border-box; }
+.sona-review :is(.heading, .feedback) button {
+	cursor: pointer;
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	overflow-wrap: anywhere;
+}
+.sona-review .feedback .tools button:first-of-type { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+.sona-review :is(.heading, .feedback) button:disabled { opacity: .55; cursor: default; }
+.sona-review :is(.heading, .feedback) button:enabled:hover { background: var(--vscode-button-hoverBackground); color: var(--vscode-button-foreground); }
+.sona-review .sona-line-note {
+	box-sizing: border-box;
+	padding: 4px 10px;
+	border-inline-start: 3px solid var(--vscode-focusBorder);
+	background: var(--vscode-textBlockQuote-background);
+	color: var(--vscode-foreground);
+	overflow: hidden;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	line-height: 18px;
+}

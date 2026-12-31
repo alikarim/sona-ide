@@ -659,6 +659,38 @@ async function reviews() {
 	const brief = readFileSync(join(sessions().at(-1), 'briefs/author'), 'utf8');
 	await until('owner knows submission is already open', () => readFileSync(join(sessions().at(-1), 'briefs/author'), 'utf8').includes('Sona review already open for ' + sha));
 	ok('sprint and review criteria reach owner', ['Ship parser', 'All checks pass', 'alice, bob', 'SPEC-001 v1 REQ-001', 'Then the result is zero'].every(x => brief.includes(x)));
+	await button('Review changes').click();
+	const diff = page.locator('.sona-review:visible');
+	const action = name => diff.getByRole('button', { name, exact: true });
+	const pick = diff.getByLabel('Changed file');
+	const note = async (side, text) => {
+		await action('Comment on ' + side).click();
+		await diff.getByLabel('Review comment').fill(text);
+		await action('Add comment').click();
+	};
+	await pick.waitFor({ timeout: 10000 });
+	ok('code review pins both sides to the tested merge', (await diff.locator('.heading').innerText()).includes(sha) && await pick.locator('option').count() === 2);
+	await pick.selectOption({ index: 0 });
+	ok('additions have no original line', await action('Comment on base').isDisabled());
+	await diff.locator('.modified .line-numbers').first().click();
+	await diff.getByLabel('Review comment').fill('Explain why this is ready.');
+	await action('Add comment').click();
+	await diff.locator('.sona-line-note').first().waitFor();
+	await pick.selectOption({ index: 1 });
+	await note('base', 'Preserve the original invoice.');
+	if (pictures) { await diff.screenshot({ path: join(pictures, 'candidate-review.png'), scale: 'css' }); }
+	const send = action('Send feedback & resume');
+	const pending = join(sessions().at(-1), 'briefs/author.now');
+	const dialog = page.locator('.monaco-dialog-box:visible');
+	await send.click(); await dialog.getByRole('button', { name: 'Cancel' }).click();
+	ok('cancel keeps both comments without waking the owner', !existsSync(pending) && await diff.locator('.note').count() === 2);
+	await send.click(); await dialog.getByRole('button', { name: /Send & resume/ }).click();
+	await until('one review batch', () => existsSync(pending), 6);
+	const batch = readFileSync(pending, 'utf8');
+	ok('feedback reaches the current owner with both line anchors and no file content', [sha, text.split(' ')[1], '"change" · candidate L1', '"sona.data.json" · base L1', 'Preserve the original invoice.', 'Explain why this is ready.'].every(x => batch.includes(x)) && !batch.includes('Candidate row'));
+	rmSync(pending);
+	await note('candidate', 'Review this again.');
+	await command('Agents: Plan');
 	await button('Brief Alice').click();
 	const alice = () => readFileSync(join(sessions().at(-1), 'briefs/alice'), 'utf8');
 	await until('review brief', () => alice().includes(sha));
@@ -677,6 +709,11 @@ async function reviews() {
 	ok('changed head rejected', git('rev-parse', 'main') !== sha);
 	build("require('assert').equal(require('fs').readFileSync('change','utf8'),'ready')");
 	sha = git('rev-parse', 'refs/sona/builds/+/feature/+');
+	await page.locator('.tab').filter({ hasText: 'Changes · ' }).first().click();
+	await send.click(); await dialog.getByRole('button', { name: /Send & resume/ }).click();
+	await diff.locator('.notice').filter({ hasText: /Build changed/ }).waitFor({ timeout: 5000 });
+	ok('rebuild blocks stale feedback without discarding the draft', !existsSync(pending) && await diff.locator('.note').count() === 1);
+	await command('Agents: Plan');
 	await button('Check build').click();
 	await until('revised candidate', async () => (await plan.locator('code').innerText()).includes(sha));
 	text = await plan.locator('code').innerText();
@@ -861,30 +898,33 @@ async function isolatedCheckout() {
 	const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: shop, encoding: 'utf8' }).trim();
 	git('init', '-q', '-b', 'main'); git('add', '.');
 	git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-qm', 'base');
-	// Record the working directory and the one argument of interest. No model or real Codex configuration.
-	const stub = join(H, 'bin/codex');
-	writeFileSync(stub, `#!/bin/sh
+	// Every selected host is a local fixture, including the Codex companion.
+	const hosts = [['Claude Code', 'claude'], ['Codex', 'codex'], ['Antigravity', 'agy'], ['Pi', 'pi']];
+	for (const [, host] of hosts) {
+		const stub = join(H, 'bin', host);
+		writeFileSync(stub, `#!/bin/sh
 if [ "$1" = app-server ]; then
+  pwd -P > ${H}/companion
   touch "\${3#unix://}"
-  sleep 15
-  exit
+  exec sleep 15
 fi
-while [ "$#" -gt 1 ]; do
-  if [ "$1" = --cd ]; then printf '%s\\n' "$PWD" "$2" > ${H}/checkout; exit; fi
-  shift
-done
-`); chmodSync(stub, 0o755);
+pwd -P > ${H}/${host}.checkout
+`);
+		chmodSync(stub, 0o755);
+	}
 	await open();
-	await command('Agents: Start Agent');
-	const form = page.locator('.sona-start-agent:visible');
-	await form.locator('select[aria-label="Provider"]').selectOption('Codex');
-	await form.locator('input[aria-label="Name"]').fill('Builder');
-	await form.getByRole('checkbox', { name: /separate Git worktree/ }).check();
-	await form.locator('.monaco-button:has-text("Start Agent")').click();
-	await until('Codex checkout argument', () => existsSync(join(H, 'checkout')));
-	const [cwd, dir] = readFileSync(join(H, 'checkout'), 'utf8').trim().split('\n');
-	ok('EM runs in the shared project', realpathSync(cwd) === shop);
-	ok('Codex gets a separate checkout', dir !== shop && git('-C', dir, 'branch', '--show-current').match(/^sona\/[a-f0-9]{8}\/builder$/));
+	for (const [label, host] of hosts) {
+		await command('Agents: Start Agent');
+		const form = page.locator('.sona-start-agent:visible');
+		await form.locator('select[aria-label="Provider"]').selectOption(label);
+		await form.locator('input[aria-label="Name"]').fill('dev-' + host);
+		await form.getByRole('checkbox', { name: /separate Git worktree/ }).check();
+		await form.locator('.monaco-button:has-text("Start Agent")').click();
+		const dir = await until(host + ' working directory', () => readFileSync(join(H, host + '.checkout'), 'utf8').trim());
+		const branch = git('-C', dir, 'branch', '--show-current');
+		ok(label + ' gets the assigned worktree', dir !== shop && branch.startsWith('sona/') && branch.endsWith('/dev-' + host));
+		if (host === 'codex') { ok('Codex companion shares the checkout', readFileSync(join(H, 'companion'), 'utf8').trim() === dir); }
+	}
 	ok('original checkout untouched', git('status', '--porcelain') === '' && git('branch', '--show-current') === 'main');
 }
 

@@ -94,7 +94,7 @@ Opening a Sona page gives it the full editor area. Select an agent to return to 
 
 **Assign** puts one objective in the owner's brief for its next turn. **Assign & start** also asks the idle agent to begin. **Send feedback & resume** sends the owner the specific failed check or new evidence. You choose when to assign it and when to mark it complete. The plan stays with the session.
 
-Use **Plan sprint** to set a sprint goal and shared Definition of Done. **Sprint** includes dependencies. For code changes, choose local branches and one or more agents with the **Merge Request Reviewer** role. **Plan → Merge Requests** tracks their votes on a tested commit. Everyone selected must agree. You run the checks, merge locally and verify completion. See the [local review walkthrough](sona/README.md#local-merge-requests).
+Use **Plan sprint** to set a sprint goal and shared Definition of Done. **Sprint** includes dependencies. For code changes, choose local branches and one or more agents with the **Merge Request Reviewer** role. **Plan → Merge Requests** tracks their votes on a tested commit. Choose **Review changes** to inspect the tested diff, comment on lines and send one confirmed batch to the assigned owner. Everyone selected must agree. You run the checks, merge locally and verify completion. See the [local review walkthrough](sona/README.md#local-merge-requests).
 
 ### Tasks: who is responsible for what
 
@@ -226,7 +226,7 @@ These are choices, and each has a price.
 ## What it does not do
 
 - **It does not confine agents.** They run as you, with the permissions that you give them in their own programs. A role is advice, not a lock. One that may write to `~/.sona` can also change Sona's records.
-- Agents share project files by default. For a new Codex agent, choose **Use a separate Git worktree** to give it a sibling checkout. The checkouts share Git history and are [kept after the session](sona/README.md#local-merge-requests).
+- Agents share project files by default. For a new Claude Code, Codex, Antigravity or Pi agent, choose **Use a separate Git worktree** to give it a sibling checkout. The checkouts share Git history and are [kept after the session](sona/README.md#local-merge-requests).
 - When Sona quits, its agents end.
 - Subagents that an agent starts inside itself are not shown.
 - Only the built-in extensions run at first. One that you allow could type into an agent's terminal.

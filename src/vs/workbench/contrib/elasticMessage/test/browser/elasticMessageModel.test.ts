@@ -67,6 +67,7 @@ suite('ElasticMessageModel', () => {
 			_serviceBrand: undefined,
 			onDynamicDidChangeState: () => state.event,
 			onDynamicDidReceiveMessages: () => messages.event,
+			getCandidateDiff: async () => [],
 			getCandidateDesign: async () => ({}),
 			getInferenceCatalog: async () => { throw new Error('Unavailable'); },
 			saveInferenceSettings: async () => {},

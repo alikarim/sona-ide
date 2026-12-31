@@ -6,7 +6,7 @@ import { basename, dirname, join } from 'node:path';
 
 const active = new Set<string>();
 
-/** EM stays in the original project. Only the Codex working directory changes. */
+/** EM stays in the original project. Only the host working directory changes. */
 export async function agentWorktree(folder: string, session: string, name: string, create: boolean): Promise<string> {
 	if (!SESSION_ID.test(session) || !/^[a-z][a-z0-9-]{0,31}$/.test(name)) {
 		throw new Error('Invalid worktree identity.');
