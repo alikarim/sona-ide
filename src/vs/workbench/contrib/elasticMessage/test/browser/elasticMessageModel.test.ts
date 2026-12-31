@@ -17,7 +17,7 @@ import { testWorkspace } from '../../../../../platform/workspace/test/common/tes
 import { IAgentGoals } from '../../browser/agentGoals.js';
 import { navigationCounts } from '../../browser/navigation.js';
 import { IAgentSessions, ISessionRecord } from '../../browser/agentSessions.js';
-import { ElasticMessageModel, decisionArguments, deliveryLabel, displayName, firstLine, hostLabel, plainText, shellWord, whatWasFound, whyStopped } from '../../browser/elasticMessageModel.js';
+import { ElasticMessageModel, decisionArguments, deliveryLabel, displayName, firstLine, hostLabel, plainText, retryDescription, shellWord, whatWasFound, whyStopped } from '../../browser/elasticMessageModel.js';
 
 function message(seq: number, thread: string, reply_to?: string): IEmMessage {
 	return { id: `msg_${seq}`, seq, thread, from: 'a', to: ['b'], kind: 'inform', parts: [{ type: 'text', text: `${seq}` }], reply_to, created_at: '' };
@@ -174,6 +174,15 @@ suite('ElasticMessageModel', () => {
 		const task = request('r', 'uncertain', 0, 'architect');
 		assert.strictEqual(whyStopped({ ...task, kind: 'ask' }), 'Architect switched conversations before answering.');
 		assert.match(whyStopped(task), /Some changes may already have been made/);
+	});
+
+	test('retry asks for a check before further task work and only a reply for questions', () => {
+		const task = request('r', 'uncertain', 0, 'architect');
+		assert.deepStrictEqual([task, { ...task, kind: 'ask' }, { ...task, state: 'escalated' }].map(retryDescription), [
+			'Ask Architect to check what changed and continue only if needed.',
+			'Ask Architect the same question again.',
+			'Architect gets it again.',
+		]);
 	});
 
 	test('a decision names the attempt and the findings that were shown', () => {

@@ -326,6 +326,16 @@ export function stopTitle(request: IEmRequest): string {
 	}
 }
 
+export function retryDescription(request: IEmRequest): string {
+	const name = displayName(request.to);
+	if (request.kind === 'ask') {
+		return localize('retry.ask', "Ask {0} the same question again.", name);
+	}
+	return request.state === 'uncertain'
+		? localize('retry.uncertain', "Ask {0} to check what changed and continue only if needed.", name)
+		: localize('retry.escalated', "{0} gets it again.", name);
+}
+
 /** Why a request stopped. */
 export function whyStopped(request: IEmRequest): string {
 	const may = localize('why.may', "Some changes may already have been made.");
