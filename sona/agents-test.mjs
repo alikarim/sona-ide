@@ -50,7 +50,10 @@ const window = async (shows = '.elastic-message-view:visible') => { const from =
 const command = async name => { await page.keyboard.press('F1'); await page.waitForSelector('.quick-input-widget input'); await page.keyboard.type(name); await page.waitForSelector(`.quick-input-list .monaco-list-row.focused:has-text("${name}")`, { timeout: 15000 }); await page.keyboard.press('Enter'); };
 const navigate = async (section, pageName) => {
 	await page.locator('.part.activitybar .action-label[aria-label^="' + section + '"]').first().click();
-	await page.locator('.quick-input-list .monaco-list-row').getByText(pageName, { exact: true }).first().click();
+	const primary = { Project: 'Project Context', Design: 'Specs', Plan: 'Plan and merge requests', Automation: 'Events and Orchestrator' }[section];
+	const bar = page.locator('.sona-section:visible').filter({ has: page.getByText(primary, { exact: true }) }).first();
+	await bar.locator('[aria-pressed="true"]').filter({ hasText: primary }).waitFor();
+	if (primary !== pageName) { await bar.getByText(pageName, { exact: true }).click(); }
 };
 const picture = async n => pictures && page.screenshot({ path: join(pictures, `${n}.png`) });
 const row = (section, text) => page.locator(`.pane:has(.pane-header[aria-label^="${section}"]) .elastic-message-view .monaco-list-row:has-text("${text}")`);
@@ -364,6 +367,10 @@ async function eventRules() {
 	await view.getByLabel('Agent or plan task').selectOption('architect');
 	await view.getByLabel('Action', { exact: true }).selectOption('instruct_agent');
 	await view.locator('textarea').fill('Check {{objective}} for {{agent}}');
+	await navigate('Automation', 'Meetings');
+	await navigate('Automation', 'Events and Orchestrator');
+	await view.getByLabel('Rule name').waitFor();
+	ok('automation restores the rule text, trigger and target', await view.locator('textarea').inputValue() === 'Check {{objective}} for {{agent}}' && await view.getByLabel('When', { exact: true }).inputValue() === 'interval' && await view.getByLabel('Agent or plan task').inputValue() === 'architect');
 	ok('rules start in Log Only', await view.getByLabel(/Log Only/).isChecked());
 	await picture('events');
 	await click('Save Rule');
@@ -433,7 +440,12 @@ async function roles() {
 	await shown('input[type=search]').fill('');
 	await item('Reviewer').click(); await until('its text', async () => (await field('Instructions').inputValue()).includes('Do not change files')); await picture('20-roles'); await field('Instructions').click(); await page.keyboard.press('Meta+ArrowDown'); await page.keyboard.press('Enter'); await page.keyboard.type('- Answer in Azerbaijani.');
 	await item('Reviewer (changed)').waitFor(); await until('it is saved', () => own()[0]?.instructions.endsWith('- Answer in Azerbaijani.')); ok('what is typed is saved by itself, and the cursor stays', await field('Instructions').evaluate(e => e === e.ownerDocument.activeElement));
-	await button('New Role').click(); await until('a new one', async () => await field('Name').inputValue() === 'New Role'); await field('Name').fill('Tester'); await shown('.hint.problem').waitFor(); await sleep(1000); ok('a name that is taken is not saved', own().at(-1).name === 'New Role'); await field('Name').fill('Release Manager'); await field('What It Is For').fill('Prepares a release'); await field('Instructions').fill('- Check the version twice.'); await item('Release Manager').waitFor(); await until('all of it', () => own().at(-1).instructions === '- Check the version twice.');
+	await button('New Role').click(); await until('a new one', async () => await field('Name').inputValue() === 'New Role'); await field('Name').fill('Tester'); await shown('.hint.problem').waitFor(); await sleep(1000); ok('a name that is taken is not saved', own().at(-1).name === 'New Role');
+	await navigate('Project', 'Project Context');
+	await navigate('Project', 'Roles');
+	await until('invalid role restored', async () => await field('Name').inputValue() === 'Tester');
+	ok('unsaved role kept without overwriting its template', own().at(-1).name === 'New Role');
+	await field('Name').fill('Release Manager'); await field('What It Is For').fill('Prepares a release'); await field('Instructions').fill('- Check the version twice.'); await item('Release Manager').waitFor(); await until('all of it', () => own().at(-1).instructions === '- Check the version twice.');
 	await button('Copy').click(); await item('Release Manager Copy').waitFor(); await until('the copy', async () => await field('Name').inputValue() === 'Release Manager Copy'); await button('Delete').click(); await page.locator('.monaco-dialog-box .monaco-button:text-is("Delete")').click(); await until('it is gone', async () => await item('Release Manager Copy').count() === 0); ok('a role is copied and deleted', own().length === 2);
 	await item('Release Manager').click();
 	await until('selected role', async () => await field('Name').inputValue() === 'Release Manager');
@@ -538,6 +550,20 @@ async function roles() {
 	ok('the role itself stays a template', own().at(-1).instructions === template);
 	await command('Agents: Roles'); await item('Release Manager').click(); await until('its text', async () => await field('Name').inputValue() === 'Release Manager'); await field('Instructions').fill('- Something else.'); await until('it is saved', () => own().at(-1).instructions === '- Something else.');
 	await row('Agents', 'Boss').click({ button: 'right' }); await page.locator('.monaco-menu .action-label:text-is("Goal...")').click(); await form().waitFor(); ok('an agent keeps what it was given', await text().inputValue() === both); await form().locator('input[aria-label="Objective"]').press('Escape'); await form().waitFor({ state: 'detached' }); ok('Escape closes the form', true);
+	const boss = row('Agents', 'Boss');
+	const refresh = async () => {
+		await boss.click({ button: 'right' });
+		await page.locator('.monaco-menu .action-label:text-is("Refresh Brief...")').click();
+	};
+	const brief = () => readFileSync(join(sessions().at(-1), 'briefs/boss'), 'utf8');
+	await until('changed role indicated', async () => (await boss.innerText()).includes('Instructions differ'));
+	await refresh();
+	await page.locator('.monaco-dialog-box .monaco-button:text-is("Cancel")').click();
+	ok('cancel keeps the assigned text', brief().includes(both));
+	await refresh();
+	await page.locator('.monaco-dialog-box .monaco-button:text-is("Refresh Brief")').click();
+	await until('refresh applied', async () => brief().includes('- Something else.') && !(await boss.innerText()).includes('Instructions differ'));
+	ok('manual refresh preserves the objective and does not request a turn', brief().includes('Check release notes') && !existsSync(join(sessions().at(-1), 'briefs/boss.now')));
 	await item('Reviewer (changed)').click(); await until('its text', async () => await field('Name').inputValue() === 'Reviewer'); await button('Restore').click(); await page.locator('.monaco-dialog-box .monaco-button:text-is("Restore")').click(); await item('Reviewer').waitFor(); await until('the first text', async () => !(await field('Instructions').inputValue()).includes('Azerbaijani')); ok('a standard role is restored', own().length === 1);
 }
 // Who is responsible for what, how far it is, and what it came to.
@@ -655,6 +681,10 @@ async function reviews() {
 	await showSpecs();
 	const specs = page.locator('.sona-specs:visible'), choose = name => specs.getByRole('button', { name, exact: true });
 	await choose('+ New spec').click();
+	await specs.getByLabel('Title', { exact: true }).fill('Discard me');
+	await command('File: Revert File');
+	await choose('+ New spec').click();
+	ok('Revert File clears the open spec form', await specs.getByLabel('Title', { exact: true }).inputValue() === '');
 	for (const [label, value] of [['Title', 'Parsing'], ['Objective', 'Handle empty input'], ['EARS requirement', 'When input is empty, the parser shall return zero.'], ['Given', 'a parser'], ['When', 'input is empty'], ['Then', 'the result is zero'], ['Test reference (optional)', 'test-empty']]) {
 		await specs.getByLabel(label, { exact: true }).fill(value);
 	}
@@ -1129,6 +1159,9 @@ async function backgroundMonitoring() {
 	const save = context.getByText('Save Monitoring', { exact: true });
 	await field('Active sampling').fill('0');
 	ok('invalid sampling cannot be applied', await save.getAttribute('aria-disabled') === 'true');
+	await context.getByText('Instruction Blocks', { exact: true }).click();
+	await context.getByText('Monitoring', { exact: true }).click();
+	ok('pending intervals survive switching panels', await field('Active sampling').inputValue() === '0' && await save.getAttribute('aria-disabled') === 'true');
 	await field('Active sampling').fill('3');
 	await field('Background sampling').fill('6');
 	await field('Idle warning').fill('30');
@@ -1340,6 +1373,11 @@ exit 1
 	await view.getByText('Add server', { exact: true }).click();
 	await view.getByLabel('Base URL').last().fill('http://127.0.0.1:' + server.address().port + '/v1');
 	await view.getByLabel('Model ID').last().fill('z-second');
+	await view.getByText('Refresh', { exact: true }).click();
+	await navigate('Project', 'Roles');
+	await navigate('Project', 'Models');
+	await view.getByLabel('Model ID').last().waitFor();
+	ok('model drafts survive refresh and tab changes', await view.locator('textarea').inputValue() === 'Keep answers brief.' && await view.getByLabel('Model ID').last().inputValue() === 'z-second');
 	await view.getByText('Save settings', { exact: true }).click();
 	await view.getByText('test-api', { exact: true }).waitFor();
 	ok('system prompt persisted', JSON.parse(readFileSync(join(home, 'inference/settings.json'), 'utf8')).prompt === 'Keep answers brief.');

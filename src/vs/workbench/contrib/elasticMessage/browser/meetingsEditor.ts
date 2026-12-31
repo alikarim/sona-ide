@@ -7,17 +7,20 @@ import { localize2 } from '../../../../nls.js';
 import { Action2 } from '../../../../platform/actions/common/actions.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
+import { DraftInput, FormDraft, FormPane } from './formDraft.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { PageInput } from './pages.js';
+import { pageHeight, sectionBar } from './pages.js';
 import { Rule, Schedule, validate } from './eventRules.js';
 import { IProjectEvents, ProjectEvents } from './projectEvents.js';
 
-export class MeetingsInput extends PageInput {
+interface MeetingsEdit { session: string; old?: Schedule }
+
+export class MeetingsInput extends DraftInput<FormDraft<MeetingsEdit>> {
 	override get typeId() { return 'sona.input.meetings'; }
 	override getName() { return 'Meetings'; }
 	override getIcon() { return Codicon.commentDiscussion; }
@@ -28,7 +31,7 @@ export class MeetingsAction extends Action2 {
 		super({ id: 'elasticMessage.meetings', title: localize2('meetings', "Meetings"), category: localize2('agents', "Agents"), icon: Codicon.commentDiscussion, f1: true });
 	}
 	async run(accessor: ServicesAccessor) {
-		await accessor.get(IEditorService).openEditor(new MeetingsInput(), { pinned: true, revealIfOpened: true });
+		await accessor.get(IEditorService).openEditor(new MeetingsInput(accessor.get(IDialogService)), { pinned: true, revealIfOpened: true });
 	}
 }
 
@@ -42,7 +45,7 @@ function localTime(at: number) {
 	return new Date(at - new Date(at).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
-export class MeetingsEditor extends EditorPane {
+export class MeetingsEditor extends FormPane<MeetingsEdit> {
 	static readonly ID = 'sona.editor.meetings';
 	private page!: HTMLElement;
 	private form!: HTMLElement;
@@ -52,6 +55,7 @@ export class MeetingsEditor extends EditorPane {
 	constructor(group: IEditorGroup,
 		@ITelemetryService telemetry: ITelemetryService,
 		@IThemeService theme: IThemeService,
+		@ICommandService private readonly commands: ICommandService,
 		@IStorageService storage: IStorageService,
 		@IProjectEvents private readonly events: ProjectEvents,
 		@IDialogService private readonly dialogs: IDialogService
@@ -60,6 +64,7 @@ export class MeetingsEditor extends EditorPane {
 	}
 
 	protected createEditor(parent: HTMLElement) {
+		this._register(sectionBar(parent, this.getId(), this.commands));
 		this.page = append(parent, $('.sona-events.sona-meetings'));
 		const header = append(this.page, $('.event-row'));
 		append(header, $('h2', undefined, 'Meetings'));
@@ -69,7 +74,7 @@ export class MeetingsEditor extends EditorPane {
 		this.log = append(this.page, $('div'));
 		this.list = append(this.page, $('div'));
 		const refresh = () => {
-			if (this.session !== this.events.id) { this.session = this.events.id; clearNode(this.form); }
+			if (this.session !== this.events.id) { this.session = this.events.id; this.showForm(this.editor?.draft); }
 			add.disabled = !this.session;
 			this.schedule();
 		};
@@ -79,7 +84,30 @@ export class MeetingsEditor extends EditorPane {
 		this.minutes();
 	}
 
-	layout(size: Dimension) { this.page.style.height = size.height + 'px'; }
+	private keepDraft(): boolean {
+		if (this.editor?.busy) { return true; }
+		if (!this.editor?.isDirty()) { return false; }
+		void this.dialogs.info('Save or cancel the current draft before starting another edit.');
+		return true;
+	}
+
+	private clearForm(): void {
+		this.finishForm();
+		clearNode(this.form);
+	}
+
+	protected showForm(draft?: FormDraft<MeetingsEdit>): void {
+		clearNode(this.form);
+		if (!draft) { return; }
+		const data = draft.data;
+		if (data.session !== this.session || (data.old && !this.events.rules.includes(data.old))) {
+			this.unavailable(this.form, draft);
+			return;
+		}
+		this.edit(data.old, draft);
+	}
+
+	layout(size: Dimension) { this.page.style.height = pageHeight(this.page, size); }
 
 	private schedule() {
 		clearNode(this.list);
@@ -102,6 +130,7 @@ export class MeetingsEditor extends EditorPane {
 			}
 			button(row, r.logOnly ? 'Review draft' : 'Edit', () => this.edit(r), r.logOnly);
 			button(row, 'Delete', async () => {
+				if (this.keepDraft()) { return; }
 				if ((await this.dialogs.confirm({ message: 'Delete this schedule?', primaryButton: 'Delete' })).confirmed) { this.events.remove(r); }
 			});
 		}
@@ -109,7 +138,8 @@ export class MeetingsEditor extends EditorPane {
 		if (latest) { append(this.list, $('p', { role: 'status' }, 'Last run · ' + new Date(latest.at).toLocaleString() + ' · ' + latest.rule + ' · ' + (latest.result === 'Log Only · Would start meeting' ? 'No invitations sent' : latest.result))); }
 	}
 
-	private edit(old?: Schedule) {
+	private edit(old?: Schedule, draft?: FormDraft<MeetingsEdit>) {
+		if (!draft && this.keepDraft()) { return; }
 		clearNode(this.form);
 		const session = this.session;
 		append(this.form, $('h3', undefined, old ? 'Edit meeting' : 'New meeting'));
@@ -152,7 +182,10 @@ export class MeetingsEditor extends EditorPane {
 		});
 		sender.onchange = () => checks.forEach((b, i) => { b.disabled = names[i] === sender.value; if (b.disabled) { b.checked = false; } });
 		sender.dispatchEvent(new Event('change'));
-		button(group, 'Select all', () => checks.forEach(b => b.checked = !b.disabled));
+		button(group, 'Select all', () => {
+			checks.forEach(b => b.checked = !b.disabled);
+			group.dispatchEvent(new Event('input', { bubbles: true }));
+		});
 		append(this.form, $('p', undefined, 'Invitations ask attendees to report progress without editing files. Orchestrator drafts use the configured review model, including external endpoints, and share its budget.'));
 		const error = append(this.form, $('.error'));
 		const row = append(this.form, $('.event-row'));
@@ -170,19 +203,20 @@ export class MeetingsEditor extends EditorPane {
 					now ? '' : 'First invitations at ' + new Date(r.next!).toLocaleString() + (r.when === 'interval' ? ', then every ' + r.minutes + ' minutes' : ''),
 					r.meeting!.facilitator === 'orchestrator' ? 'Sends agenda and replies to the configured review model.' : 'Human minutes'].filter(Boolean).join('\n'),
 				primaryButton: now ? 'Send Invitations' : 'Schedule Meeting' })).confirmed) { return; }
-			if (session !== this.session || old && !this.events.rules.includes(old)) { return; }
+			if (!this.form.contains(name) || session !== this.session || old && !this.events.rules.includes(old)) { return; }
 			try {
-				const saved = await this.events.save(r, reset?.checked);
-				if (session !== this.session) { return; }
-				clearNode(this.form);
+				const saved = await this.submit(this.form, () => this.events.save(r, reset?.checked));
+				if (session !== this.session || !this.form.contains(name)) { return; }
+				this.clearForm();
 				if (now) { this.events.run(saved); }
 			} catch (e) { error.textContent = String(e); }
 		}, true);
 		const update = () => { submit.textContent = when.value === 'manual' ? 'Start Now' : 'Schedule Meeting'; };
 		when.addEventListener('change', update);
 		update();
-		button(row, 'Cancel', () => clearNode(this.form));
-		name.focus();
+		button(row, 'Cancel', () => this.clearForm());
+		this.track(this.form, { session, old }, draft);
+		if (!draft) { name.focus(); }
 	}
 
 	private minutes() {

@@ -46,6 +46,8 @@ What it shows and why: `specs/13-view.md` of Elastic Message.
 |---|---|---|
 | `README.md`, `CONTRIBUTING.md`, `SECURITY.md` | Ours | Upstream's speak for Microsoft, and send reports there |
 | `.github/copilot-instructions.md` | Removes a reference to the upstream design skill | The public snapshot omits those skill files |
+| `build/lib/i18n.resources.json` | Register the Sona workbench contribution | Keeps its localized strings in the extraction manifest |
+| `pnpm-workspace.yaml`, `pnpm-lock.yaml` | Pin `sona/policy-watcher.patch` for `@vscode/policy-watcher@1.7.0` | The native macOS watcher otherwise waits for FSEvents registration on the main thread |
 | `build/lib/electron.ts` | Names us in the application's own data, beside Microsoft | The build has no option for it |
 | `build/npm/postinstall.ts` | Does not change the Git settings of the clone | They name commits that are not here |
 | `.gitignore` | Leaves out the tools that `build.sh` downloads | |
@@ -131,7 +133,9 @@ Upstream would run the command of each terminal again when the window opens; tha
 
 Sona sees only that an agent rests, not whether it has finished or gone the wrong way. An agent that is done and says so in its terminal is shown as stopped, too, until the person says that the goal is reached. A step shorter than a second may go unseen. The texts are files in the session's folder (`briefs`), handed over by the engine (`em run --brief`); an agent that can write the person's files can change them. With Antigravity, a change made since the start can get lost when the conversation is made shorter.
 
-**Roles.** An agent can be given one role from a list: Architect, Developer, Reviewer, Tester, Researcher, Writer, Product Owner, Scrum Master, Build Engineer, Merge Request Reviewer, Specification Writer, UI/UX Designer, Wireframe Designer, Data Modeler, Mock Data Generator, or one that the person wrote. Open **Roles** from the Activity Bar or choose **Edit Roles** beside the picker in Start Agent. Search, create, copy or edit roles. Restore a standard role or delete a custom role. Role edits save automatically. Use **Goal** to change the copy held by one agent.
+**Roles.** An agent can be given one role from a list: Architect, Developer, Reviewer, Tester, Researcher, Writer, Product Owner, Scrum Master, Build Engineer, Merge Request Reviewer, Specification Writer, UI/UX Designer, Wireframe Designer, Data Modeler, Mock Data Generator, or one that the person wrote. Open **Project → Roles** or choose **Edit Roles** beside the picker in Start Agent. Search, create, copy or edit roles. Restore a standard role or delete a custom role. Role edits save automatically. Use **Goal** to change the copy held by one agent.
+
+**Instructions differ** compares the assigned role name and expanded text with the saved template and the blocks it references in the agent’s project. It can also indicate a deliberate individual edit. Right-click the agent and choose **Refresh Brief…** to preview the replacement. Confirmation updates the assignment without waking the agent or changing its objective, reminders or review round. If the agent shows **Check role and context**, check for a missing role or block. Choose another role with **Goal** if the original was removed.
 
 ### Project Context
 
@@ -160,7 +164,9 @@ Insert blocks wherever you need them in a role, for example `{{policies}}` and `
 
 **Process attribution.** Monitor includes listening processes under registered sibling worktrees for the session’s agents. A folder match is an estimate and confers no ownership. On close or quit, Sona checks attached agents for child commands, matching the launcher PID. If a fresh scan takes over 2.5 seconds or fails, Sona uses the latest valid monitor sample. Processes which escaped observation may still be running.
 
-**Activity Bar.** Open a project for six destinations. **Agents** includes **Needs You**. **Project** groups Project Context, Roles and Models. **Design** groups Specs, Data Models and Preview. **Plan** offers Plan and merge requests or Agent delegations. **Automation** groups Events and Orchestrator with Meetings. **Monitor** opens the session dashboard. Plan counts unfinished delegations and Monitor counts items worth a look. Zero counts stay hidden. Without a project, Roles and Models remain available. You can also open pages by name in the command palette.
+**Activity Bar.** Open a project for six destinations. **Agents** includes **Needs You**. **Project** groups Project Context, Roles and Models. **Design** groups Specs, Data Models and Preview. **Plan** offers Plan and merge requests or Agent delegations. **Automation** groups Events and Orchestrator with Meetings. **Monitor** opens the session dashboard. Plan counts unfinished delegations and Monitor counts items worth a look. Zero counts stay hidden. Without a project, Roles and Models remain available. Project, Design, Plan and Automation open their first page directly. Switch pages using the row above the content or open a page by name in the command palette.
+
+**Unsaved edits.** The tab keeps pending changes to Roles, Project Context, Monitoring, Specs, Plan, Events, Orchestrator settings, meeting schedules and Models when you switch pages or move the tab. Save with the form’s action. Valid role edits save automatically. Use **File: Revert File** to discard a tab’s drafts, including edits on related panels such as Monitoring. If a session or available fields changed, copy the values from the recovery view before reverting. These tab drafts live in memory. Save before reloading the window. Review comments and meeting minutes have their own recovery storage.
 
 **Needs You.** In a trusted project choose **Open in Operator Terminal** under Retry or Close. A visible shell displays the decision and command, including any attempt and findings numbers. Check them before pressing Enter. Type a word and press Enter to cancel. Keep extensions you do not trust disabled. An extension that can type into a terminal can also confirm the command. Copy is still available for an external terminal.
 
@@ -285,6 +291,8 @@ The ten-minute idle measurement was taken on an earlier build. It has not been r
 
 With processor time to spare, the window and every process are gone 0.1 to 0.2 s after the request. The broker stays when Sona started it, so that agents keep their connection.
 
+On macOS the native policy addon reads managed preferences before the window opens. One directory stream serves both policy domains. Registration and teardown use a separate queue. The addon checks preferences once a second during registration or after a registration failure, reads again on attachment, then responds to directory events. Adding policy definitions reads the new set without replacing a shared stream. When updating the pinned dependency, recheck `sona/policy-watcher.patch` and run `node --test sona/policy-test.mjs` with the build’s Node and headers. The fixture simulates a blocked registration, policy changes and removal, and failed registration without changing device settings.
+
 A slow quit can have several causes. On macOS, a sample showed Electron’s main thread waiting for a file watcher to close during an FSEvents registration. Sona uses the existing watcher process for these watches so the main thread can continue. A separate CPU load test with Electron 43.8.13 saw font enumeration take 0.08 s alone and over 14 s with 20 busy programs.
 
 Four rounds, one version after the other, 18 processors under a load of 47 to 76; seconds until the window and all processes are gone:
@@ -336,7 +344,7 @@ The engine does not open the store of another version, and Sona says so in the v
 | Size of `Sona.app` | 598 MB, of which Electron 278 MB |
 | Window until the workbench is ready | 1.0 s the first time, 0.6 s after (2 runs) |
 | Memory | 1,141 MB in 10 processes. Not compared with unchanged Code - OSS |
-| Changed upstream files | 26 modified on 2026-12-30 against Code - OSS 1.151.1. `sona/divergence.sh` counts the 206 deletions separately |
+| Changed upstream files | 29 modified on 2026-12-30 against Code - OSS 1.151.1. `sona/divergence.sh` counts the 206 deletions separately |
 
 ## Signing
 

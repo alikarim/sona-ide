@@ -1285,3 +1285,28 @@
 	color: var(--vscode-button-foreground);
 }
 .sona-live .stop-leftover { margin-inline-start: 8px; }
+
+/* One row even in a narrow editor. The paired pageHeight reserves 36px. */
+.sona-section {
+	display: flex;
+	height: 36px;
+	box-sizing: border-box;
+	overflow-x: auto;
+	gap: 12px;
+	padding: 0 16px;
+	border-bottom: 1px solid var(--vscode-panel-border);
+}
+.sona-section button {
+	flex: none;
+	background: transparent;
+	border: 0;
+	border-bottom: 2px solid transparent;
+	color: var(--vscode-descriptionForeground);
+	cursor: pointer;
+	font: inherit;
+}
+.sona-section button:hover, .sona-section button[aria-pressed="true"] {
+	color: var(--vscode-foreground);
+	border-bottom-color: var(--vscode-focusBorder);
+}
+.sona-section button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -3px; }

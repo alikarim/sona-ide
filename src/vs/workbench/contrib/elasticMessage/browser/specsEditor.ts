@@ -9,13 +9,14 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize2 } from '../../../../nls.js';
 import { Action2 } from '../../../../platform/actions/common/actions.js';
-import { ConfirmResult, IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
-import { IEditorCloseHandler } from '../../../common/editor/editorInput.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { DraftInput } from './formDraft.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -23,28 +24,12 @@ import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAgentSessions } from './agentSessions.js';
-import { PageInput } from './pages.js';
+import { pageHeight, sectionBar } from './pages.js';
 import { emptyPlan, IPlan } from './plan.js';
 import { approveDraft, IRequirement, ISpec, linked, markdown, reqId, specId } from './specs.js';
 
 interface Draft { session: string; index: number; original: string; spec: ISpec }
-export class SpecsInput extends PageInput {
-	override readonly closeHandler: IEditorCloseHandler;
-	constructor(dialogs: IDialogService) {
-		super();
-		this.closeHandler = {
-			showConfirm: () => this.isDirty(),
-			confirm: async () => (await dialogs.confirm({ message: 'Discard the unsaved specification?', primaryButton: 'Discard' })).confirmed ? ConfirmResult.DONT_SAVE : ConfirmResult.CANCEL
-		};
-	}
-	draft?: Draft;
-	override isDirty(): boolean { return !!this.draft; }
-	update(draft: Draft | undefined): void {
-		const previous = this.isDirty();
-		this.draft = draft;
-		if (previous !== this.isDirty()) { this._onDidChangeDirty.fire(); }
-	}
-	override async revert(): Promise<void> { this.update(undefined); }
+export class SpecsInput extends DraftInput<Draft> {
 	override get typeId(): string { return 'sona.input.specs'; }
 	override getName(): string { return 'Specs'; }
 	override getIcon(): ThemeIcon { return Codicon.book; }
@@ -74,6 +59,7 @@ export class SpecsEditor extends EditorPane {
 		group: IEditorGroup,
 		@ITelemetryService telemetry: ITelemetryService,
 		@IThemeService theme: IThemeService,
+		@ICommandService private readonly commands: ICommandService,
 		@IStorageService storage: IStorageService,
 		@IAgentSessions private readonly sessions: IAgentSessions,
 	) {
@@ -86,22 +72,35 @@ export class SpecsEditor extends EditorPane {
 		}));
 	}
 
+	private readonly discard = this._register(new MutableDisposable());
+
+	override clearInput(): void {
+		this.discard.clear();
+		super.clearInput();
+	}
+
 	override async setInput(input: SpecsInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
 		await super.setInput(input, options, context, token);
 		await this.sessions.ready;
 		if (token.isCancellationRequested || this.input !== input) { return; }
-		this.editing = false;
-		this.refresh();
+		const render = () => {
+			this.editing = false;
+			this.notice.textContent = '';
+			this.refresh();
+		};
+		this.discard.value = input.onDidDiscard(render);
+		render();
 	}
 
 	protected createEditor(parent: HTMLElement): void {
+		this._register(sectionBar(parent, this.getId(), this.commands));
 		this.page = append(parent, $('.elastic-message-page.sona-plan.sona-specs', { tabindex: -1 }));
 		this.notice = append(this.page, $('.notice', { role: 'status' }));
 		this.content = append(this.page, $('div'));
 		this.sessions.ready.then(() => { this.ready = true; this.refresh(); }, error => this.notice.textContent = error.message);
 	}
 
-	layout(size: Dimension): void { this.page.style.height = size.height + 'px'; }
+	layout(size: Dimension): void { this.page.style.height = pageHeight(this.page, size); }
 	override focus(): void { super.focus(); this.page.focus(); }
 
 	private get plan(): IPlan { return this.sessions.record?.plan ?? emptyPlan; }
@@ -112,7 +111,8 @@ export class SpecsEditor extends EditorPane {
 		this.controls.add(addDisposableListener(button, 'click', async () => {
 			if (this.busy) { return; }
 			const session = this.sessions.id;
-			this.busy = true;
+			const input = this.input as SpecsInput;
+			input.busy = this.busy = true;
 			this.notice.textContent = '';
 			this.content.inert = true;
 			try {
@@ -123,7 +123,7 @@ export class SpecsEditor extends EditorPane {
 					this.page.scrollTop = 0;
 				}
 			} finally {
-				this.busy = false;
+				input.busy = this.busy = false;
 				this.content.inert = false;
 				this.refresh();
 				if (this.editing && !this.notice.textContent && label !== '+ Requirement') {

@@ -7,7 +7,8 @@ import { displayName } from './elasticMessageModel.js';
 import { IHealthHistory, reasons } from './healthHistory.js';
 import { defaults, IMonitoringSettings, IProjectState, validSettings } from './projectState.js';
 
-export function renderMonitoring(page: HTMLElement, store: DisposableStore, project: IProjectState, history: IHealthHistory): void {
+export function renderMonitoring(page: HTMLElement, store: DisposableStore, project: IProjectState, history: IHealthHistory, draft: IMonitoringSettings | undefined, edit: (value?: IMonitoringSettings) => void): void {
+	const initial = draft ?? project.settings;
 	const body = append(page, $('.monitoring-settings'));
 	const form = append(body, $('section'));
 	append(form, $('h3', undefined, 'Monitoring intervals'));
@@ -17,7 +18,7 @@ export function renderMonitoring(page: HTMLElement, store: DisposableStore, proj
 		const label = append(form, $('label.interval'));
 		append(label, $('strong', undefined, name));
 		const input = append(label, $<HTMLInputElement>('input', { type: 'number', min, max, step: 1, 'aria-label': name + ' in seconds' }));
-		input.value = String(project.settings[key]);
+		input.value = String(initial[key]);
 		fields.set(key, input);
 		append(label, $('span', undefined, 'sec'));
 		append(label, $('span.detail', undefined, hint));
@@ -29,13 +30,13 @@ export function renderMonitoring(page: HTMLElement, store: DisposableStore, proj
 	append(form, $('h3', undefined, 'OpenTelemetry'));
 	const option = append(form, $('label'));
 	const enabled = append(option, $<HTMLInputElement>('input', { type: 'checkbox', 'aria-label': 'Enable OpenTelemetry' }));
-	enabled.checked = project.settings.telemetry;
+	enabled.checked = initial.telemetry;
 	append(option, $('span', undefined, ' Enable for newly started agents'));
 	append(form, $('p.detail', undefined, 'Collect local usage, timing and provider warnings from Claude Code, Codex and model agents. Warnings pause automatic idle reminders. No prompts, tool arguments or responses are saved in telemetry. Disable to stop collection. Restart agents to change their exporters.'));
 	const historyLabel = append(form, $('label.interval'));
 	append(historyLabel, $('strong', undefined, 'History limit'));
 	const retention = append(historyLabel, $<HTMLInputElement>('input', { type: 'number', min: 10, max: 500, step: 1, 'aria-label': 'Telemetry history limit' }));
-	retention.value = String(project.settings.retention);
+	retention.value = String(initial.retention);
 	append(historyLabel, $('span', undefined, 'rows'));
 	append(historyLabel, $('span.detail', undefined, 'Keep 10–500 summaries per session. Entries older than 14 days are pruned on write.'));
 	const receiver = append(form, $('p.detail.telemetry-status'));
@@ -53,18 +54,20 @@ export function renderMonitoring(page: HTMLElement, store: DisposableStore, proj
 		notice.textContent = !retention.value || !retention.validity.valid ? 'Enter a history limit of 10 to 500 rows.' : invalid ? 'Enter a whole number from ' + invalid.min + ' to ' + invalid.max + ' for ' + invalid.getAttribute('aria-label') + '.' : !save.enabled ? 'Background sampling must be at least the active interval.' : '';
 		return value;
 	};
-	for (const input of [...fields.values(), retention, enabled]) { store.add(addDisposableListener(input, 'input', validate)); }
+	validate();
+	for (const input of [...fields.values(), retention, enabled]) { store.add(addDisposableListener(input, 'input', () => edit(validate()))); }
 	store.add(reset.onDidClick(() => {
 		enabled.checked = false;
 		retention.value = String(defaults.retention);
 		for (const [key, input] of fields) { input.value = String(defaults[key]); }
-		validate();
+		edit(validate());
 		notice.textContent = 'Save to apply the default intervals.';
 	}));
 	store.add(save.onDidClick(() => {
 		const value = validate();
 		if (save.enabled) {
 			project.configure(value);
+			edit();
 			notice.textContent = 'Monitoring settings saved.';
 		}
 	}));

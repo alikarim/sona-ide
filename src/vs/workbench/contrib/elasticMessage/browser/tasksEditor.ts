@@ -16,6 +16,7 @@ import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextke
 import { IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
@@ -29,7 +30,7 @@ import { IProjectState } from './projectState.js';
 import { agentStateLabel, displayName } from './elasticMessageModel.js';
 import { agentIcon } from './elasticMessageViews.js';
 import { editGoal } from './goalFields.js';
-import { IPageContent, LivePage, PageInput } from './pages.js';
+import { IPageContent, LivePage, PageInput, sectionBar } from './pages.js';
 import { durationLabel, isOpen, ITask, periodsOf, tasksOf, taskStateLabel, typicalTime } from './tasks.js';
 
 export class TasksInput extends PageInput {
@@ -61,6 +62,7 @@ export class TasksEditor extends LivePage {
 		group: IEditorGroup,
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IThemeService themeService: IThemeService,
+		@ICommandService private readonly commands: ICommandService,
 		@IStorageService storageService: IStorageService,
 		@IProjectState project: IProjectState,
 		@IContextViewService contextViewService: IContextViewService,
@@ -70,6 +72,11 @@ export class TasksEditor extends LivePage {
 	) {
 		super(TasksEditor.ID, localize('tasks', "Tasks"), group, telemetryService, themeService, storageService, project, contextViewService);
 		this._register(goals.onDidChange(() => this.changed()));
+	}
+
+	protected override createEditor(parent: HTMLElement): void {
+		this._register(sectionBar(parent, this.getId(), this.commands));
+		super.createEditor(parent);
 	}
 
 	protected createFilters(container: HTMLElement): void {

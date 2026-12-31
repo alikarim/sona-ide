@@ -28,7 +28,9 @@ One coding agent is easy to follow. With four, you become the messenger: you cop
 
 ## What it does
 
-Open a project to see six Sona destinations in the Activity Bar. **Agents** includes **Needs You**. **Project** groups Project Context, Roles and Models. **Design** opens Specs, Data Models or Preview. **Plan** separates your plan and merge requests from agent delegations. **Automation** groups Events, Orchestrator and Meetings. **Monitor** shows activity, processes, usage and the timeline. Without a project, Roles and Models remain available.
+Open a project to see six Sona destinations in the Activity Bar. **Agents** includes **Needs You**. **Project** groups Project Context, Roles and Models. **Design** opens Specs, Data Models or Preview. **Plan** separates your plan and merge requests from agent delegations. **Automation** groups Events, Orchestrator and Meetings. **Monitor** shows activity, processes, usage and the timeline. Select a group to open its first page directly. Use the buttons above the page to switch within the group. Without a project, Roles and Models remain available.
+
+**Instructions differ** beside an agent means its assigned instructions or role name differ from the current role and project context. Right-click the agent and choose **Refresh Brief…** to review and apply the current version. This replaces any individual edits while keeping the objective. The agent sees the change on its next turn.
 
 ### Local models and servers
 

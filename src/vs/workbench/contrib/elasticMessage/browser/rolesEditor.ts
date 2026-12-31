@@ -10,7 +10,7 @@ import { InputBox } from '../../../../base/browser/ui/inputbox/inputBox.js';
 import { RunOnceScheduler, Sequencer } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId } from '../../../../platform/actions/common/actions.js';
@@ -24,7 +24,6 @@ import { defaultButtonStyles, defaultInputBoxStyles } from '../../../../platform
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
-import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
@@ -33,9 +32,20 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { builtinBlocks, expandRole, parseContext, projectBlocks } from './roleContext.js';
 import { LONGEST_BRIEF } from './agentGoals.js';
-import { PageInput } from './pages.js';
+import { DraftInput } from './formDraft.js';
+import { pageHeight, sectionBar } from './pages.js';
 
-export class RolesInput extends PageInput {
+type RoleEdit = { draft: IRole; baseline?: IRole; failed?: string };
+
+export class RolesInput extends DraftInput<Map<string, RoleEdit>> {
+	chosen = 'architect';
+	readonly saves = new Sequencer();
+	edit(id: string, value?: RoleEdit): void {
+		const drafts = this.draft ?? new Map<string, RoleEdit>();
+		if (value) { drafts.set(id, value); }
+		else { drafts.delete(id); }
+		this.update(drafts.size ? drafts : undefined);
+	}
 	override get typeId(): string { return 'sona.input.roles'; }
 	override getName(): string { return localize('roles', "Roles"); }
 	override getIcon(): ThemeIcon { return Codicon.organization; }
@@ -53,7 +63,11 @@ export class RolesEditor extends EditorPane {
 	private readonly inList = this._register(new DisposableStore());
 	private readonly inForm = this._register(new DisposableStore());
 	private all: readonly IListedRole[] = [];
-	private chosen = 'architect';
+	private readonly discarded = this._register(new MutableDisposable());
+	private get tab(): RolesInput | undefined { return this.input as RolesInput | undefined; }
+	private get chosen() { return this.tab?.chosen ?? 'architect'; }
+	private get pending() { return this.tab?.draft?.get(this.chosen); }
+	private get draft() { return this.pending?.draft; }
 	private filter = '';
 	private folder = '';
 	private contextText = '';
@@ -61,12 +75,7 @@ export class RolesEditor extends EditorPane {
 	private search!: HTMLInputElement;
 	private generation = 0;
 	private refreshPreview?: () => void;
-	/** Retain the original comparison base with each draft across role switches. */
-	private readonly unsaved = new Map<string, { draft: IRole; baseline: IRole | undefined; failed: string | undefined }>();
-	private readonly saves = new Sequencer();
 	private baseline: IRole | undefined;
-	private failed: string | undefined;
-	private draft: IRole | undefined;
 	private readonly soon = this._register(new RunOnceScheduler(() => this.save(), 500));
 
 	constructor(
@@ -86,6 +95,7 @@ export class RolesEditor extends EditorPane {
 	}
 
 	protected createEditor(parent: HTMLElement): void {
+		this._register(sectionBar(parent, this.getId(), this.commands, this.workspace));
 		this.page = append(parent, $('.elastic-message-page.sona-roles', { tabindex: -1 }));
 		const header = append(this.page, $('.roles-header'));
 		append(header, $('h2', undefined, localize('roles', "Roles")));
@@ -155,14 +165,17 @@ export class RolesEditor extends EditorPane {
 		}
 	}
 
-	override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
+	override async setInput(input: RolesInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
 		await super.setInput(input, options, context, token);
+		if (token.isCancellationRequested || this.input !== input) { return; }
+		this.discarded.value = input.onDidDiscard(() => { this.soon.cancel(); this.load(true); });
 		await this.projects();
 		await this.load(true);
 	}
 
 	override clearInput(): void {
 		this.save();
+		this.discarded.clear();
 		super.clearInput();
 	}
 
@@ -182,7 +195,7 @@ export class RolesEditor extends EditorPane {
 	}
 
 	layout(dimension: Dimension): void {
-		this.page.style.height = `${dimension.height}px`;
+		this.page.style.height = pageHeight(this.page, dimension);
 	}
 
 	private async load(anew = false): Promise<void> {
@@ -210,36 +223,35 @@ export class RolesEditor extends EditorPane {
 
 	private save(): Promise<void> {
 		this.soon.cancel();
-		return this.saves.queue(async () => {
-			const draft = this.draft;
-			if (!draft || roleProblem(draft, this.all)) {
-				return;
-			}
+		const tab = this.tab;
+		const id = this.chosen;
+		if (!tab) { return Promise.resolve(); }
+		return tab.saves.queue(async () => {
+			const edit = tab.draft?.get(id);
+			if (!edit || roleProblem(edit.draft, this.all)) { return; }
+			const { draft, baseline } = edit;
+			tab.busy = true;
 			try {
-				await this.roles.save(draft, this.baseline);
-				this.baseline = { id: draft.id, name: draft.name.trim(), summary: draft.summary.trim(), instructions: draft.instructions.trim() };
-				if (this.draft === draft) {
-					this.draft = undefined;
-				}
-				this.failed = undefined;
+				await this.roles.save(draft, baseline);
+				const saved = { id, name: draft.name.trim(), summary: draft.summary.trim(), instructions: draft.instructions.trim() };
+				if (this.tab === tab && this.chosen === id) { this.baseline = saved; }
+				const latest = tab.draft?.get(id);
+				if (latest === edit) { tab.edit(id); }
+				else if (latest) { latest.baseline = saved; }
 			} catch (error) {
-				this.failed = error.message;
+				edit.failed = error.message;
+			} finally {
+				tab.busy = false;
 			}
-			this.showState();
+			if (this.tab === tab) { this.showState(); }
 		});
 	}
 
 	private async choose(id: string): Promise<void> {
+		const tab = this.tab;
 		await this.save();
-		if (this.draft) {
-			this.unsaved.set(this.chosen, { draft: this.draft, baseline: this.baseline, failed: this.failed });
-		}
-		const pending = this.unsaved.get(id);
-		this.unsaved.delete(id);
-		this.draft = pending?.draft;
-		this.baseline = pending?.baseline;
-		this.failed = pending?.failed;
-		this.chosen = id;
+		if (!tab || this.tab !== tab) { return; }
+		tab.chosen = id;
 		await this.load(true);
 	}
 
@@ -282,11 +294,12 @@ export class RolesEditor extends EditorPane {
 		this.state = this.restore = this.discard = undefined;
 		this.refreshPreview = undefined;
 		const role = this.role;
-		if (!this.draft) {
-			this.baseline = role;
-			this.failed = undefined;
-		}
+		this.baseline = this.pending?.baseline ?? role;
 		if (!role) {
+			if (this.draft) {
+				append(this.form, $('p', undefined, 'Role unavailable. Copy your edits before reverting.'));
+				append(this.form, $('pre', undefined, [this.draft.name, this.draft.summary, this.draft.instructions].join('\n')));
+			}
 			return;
 		}
 		const details = append(this.form, $('.role-details'));
@@ -296,8 +309,7 @@ export class RolesEditor extends EditorPane {
 			return field;
 		};
 		const change = (change: Partial<IRole>) => {
-			this.failed = undefined;
-			this.draft = { id: role.id, name: name.value, summary: summary.value, instructions: instructions.value, ...change };
+			this.tab?.edit(role.id, { baseline: this.baseline, draft: { id: role.id, name: name.value, summary: summary.value, instructions: instructions.value, ...change } });
 			this.showState();
 			this.soon.schedule();
 		};
@@ -379,7 +391,7 @@ export class RolesEditor extends EditorPane {
 		discard.label = localize('role.discard', "Discard draft");
 		this.inForm.add(discard.onDidClick(async () => {
 			this.soon.cancel();
-			this.draft = undefined;
+			this.tab?.edit(role.id);
 			await this.load(true);
 		}));
 		const copy = this.inForm.add(new Button(buttons, { ...defaultButtonStyles, secondary: true }));
@@ -397,7 +409,7 @@ export class RolesEditor extends EditorPane {
 			});
 			if (confirmed) {
 				this.soon.cancel();
-				this.draft = undefined;
+				this.tab?.edit(role.id);
 				await this.run(async () => { await this.roles.remove(role.id); return role.standard ? role.id : 'architect'; });
 			}
 		}));
@@ -407,7 +419,7 @@ export class RolesEditor extends EditorPane {
 	private showState(): void {
 		const role = this.draft ?? this.role;
 		if (this.state && role) {
-			const problem = this.failed ?? roleProblem(role, this.all);
+			const problem = this.pending?.failed ?? roleProblem(role, this.all);
 			this.state.textContent = problem ? localize('role.notSaved', "Not saved. {0}", problem)
 				: this.draft ? localize('role.saving', "Saving…") : localize('role.saved', "Saved. {0} of {1} characters.", role.instructions.length, LONGEST_ROLE);
 			this.state.classList.toggle('problem', !!problem);
@@ -433,7 +445,7 @@ export class RolesAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor, id?: string, folder?: string): Promise<void> {
-		const pane = await accessor.get(IEditorService).openEditor(new RolesInput(), { pinned: true, revealIfOpened: true });
+		const pane = await accessor.get(IEditorService).openEditor(new RolesInput(accessor.get(IDialogService)), { pinned: true, revealIfOpened: true });
 		if (pane instanceof RolesEditor) { await pane.reveal(id, folder); }
 	}
 }

@@ -34,7 +34,6 @@ import { EditorExtensions } from '../../../common/editor.js';
 import { Extensions, IViewContainersRegistry, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
 import { IActivityService, NumberBadge } from '../../../services/activity/common/activity.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
-import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { AgentActivity, IAgentActivity } from './agentActivity.js';
 import { AgentGoals, IAgentGoals } from './agentGoals.js';
@@ -196,14 +195,10 @@ class NavigationAction extends CompositeBarAction {
 CompositeBar.shortcuts = services => {
 	const workspace = services.invokeFunction(a => a.get(IWorkspaceContextService));
 	const commands = services.invokeFunction(a => a.get(ICommandService));
-	const input = services.invokeFunction(a => a.get(IQuickInputService));
 	const open = (id: string) => commands.executeCommand('elasticMessage.' + id);
-	const group = (id: string, title: string, icon: ThemeIcon, pages: [string, string][]) =>
+	const group = (id: string, title: string, icon: ThemeIcon) =>
 		new NavigationAction('elasticMessage.' + id, title, icon, id === 'plan' ? 'tasks' : undefined,
-			n => localize('nav.tasks.count', "Unfinished delegations: {0}", n), async () => {
-				const item = await input.pick(pages.map(([command, label]) => ({ command, label })), { title, placeHolder: localize('choosePage', "Choose a page") });
-				if (item) { await open(item.command); }
-			});
+			n => localize('nav.tasks.count', "Unfinished delegations: {0}", n), () => open(id));
 	const roles = localize('nav.roles', "Roles");
 	const models = localize('nav.inference', "Models");
 	return {
@@ -213,18 +208,10 @@ CompositeBar.shortcuts = services => {
 		after: CONTAINER,
 		actions: [
 			new NavigationAction('elasticMessage.inference', models, Codicon.chip, undefined, () => '', () => open('inference')),
-			group('projectContext', localize('nav.project', "Project"), Codicon.library, [
-				['projectContext', localize('nav.context', "Project Context")], ['roles', roles], ['inference', models]
-			]),
-			group('specs', localize('nav.design', "Design"), Codicon.book, [
-				['specs', localize('nav.specs', "Specs")], ['models', localize('nav.models', "Data Models")], ['preview', localize('nav.preview', "Preview")]
-			]),
-			group('plan', localize('nav.plan', "Plan"), Codicon.typeHierarchy, [
-				['plan', localize('nav.planning', "Plan and merge requests")], ['tasks', localize('nav.tasks', "Agent delegations")]
-			]),
-			group('events', localize('nav.automation', "Automation"), Codicon.calendar, [
-				['events', localize('nav.events', "Events and Orchestrator")], ['meetings', localize('nav.meetings', "Meetings")]
-			]),
+			group('projectContext', localize('nav.project', "Project"), Codicon.library),
+			group('specs', localize('nav.design', "Design"), Codicon.book),
+			group('plan', localize('nav.plan', "Plan"), Codicon.typeHierarchy),
+			group('events', localize('nav.automation', "Automation"), Codicon.calendar),
 			new NavigationAction('elasticMessage.monitor', localize('nav.monitor', "Monitor"), Codicon.pulse, 'monitor',
 				n => localize('nav.monitor.count', "Worth a look: {0}", n), () => open('monitor')),
 		],

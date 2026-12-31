@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/elasticMessage.css';
-import { $, append, disposableWindowInterval, getWindow } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, disposableWindowInterval, getWindow } from '../../../../base/browser/dom.js';
 import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { IListRenderer, IListVirtualDelegate } from '../../../../base/browser/ui/list/list.js';
@@ -29,7 +29,9 @@ import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPan
 import { IViewDescriptorService } from '../../../common/views.js';
 import { IAgentGoals } from './agentGoals.js';
 import { removeAgent, revealAgent, startAgent } from './agentTerminals.js';
-import { editGoal } from './goalFields.js';
+import { IAgentRoles } from './agentRoles.js';
+import { IAgentSessions } from './agentSessions.js';
+import { editGoal, refreshInstructions, roleUpdate } from './goalFields.js';
 import { showConversation, showDecision } from './conversationViews.js';
 import { IProjectState } from './projectState.js';
 import { agentStateLabel, deliveryLabel, displayName, firstLine, hostLabel, kindLabel, stopLabel } from './elasticMessageModel.js';
@@ -208,7 +210,7 @@ export abstract class ElasticMessageView extends ViewPane {
 		this.showRows();
 	}
 
-	private update(): void {
+	protected update(): void {
 		const rows = this.project.snapshot.state.connected ? this.getRows() : [];
 		// Replacing equal rows would lose the focus once a second.
 		if (JSON.stringify(rows) === JSON.stringify(this.rows)) {
@@ -265,6 +267,48 @@ export class AgentsView extends ElasticMessageView {
 	static readonly ID = 'workbench.view.elasticMessage.agents';
 	protected override get collapsesWhenEmpty(): boolean { return false; }
 
+	private changes = new Map<string, string>();
+
+	override render(): void {
+		super.render();
+		const { roles, sessions } = this.instantiationService.invokeFunction(a => ({ roles: a.get(IAgentRoles), sessions: a.get(IAgentSessions) }));
+		let generation = 0;
+		let agents = sessions.record?.agents;
+		const check = async () => {
+			const ticket = ++generation;
+			agents = sessions.record?.agents;
+			const assigned = agents?.filter(a => a.work?.roleId && !sessions.record?.removed.includes(a.name)) ?? [];
+			const updates = new Map<string, string>();
+			if (assigned.length) {
+				const templates = await roles.all().catch(() => undefined);
+				const contexts = new Map<string, Promise<string>>();
+				await Promise.all(assigned.map(async a => {
+					try {
+						if (!templates) { throw new Error(); }
+						if (!contexts.has(a.folder)) { contexts.set(a.folder, roles.context(a.folder)); }
+						if (roleUpdate(a.work!, templates, await contexts.get(a.folder)!)) {
+							updates.set(a.name, localize('role.different', "Instructions differ"));
+						}
+					} catch {
+						updates.set(a.name, localize('role.problem', "Check role and context"));
+					}
+				}));
+			}
+			if (generation === ticket && !this._store.isDisposed) {
+				this.changes = updates;
+				this.update();
+			}
+		};
+		this._register(roles.onDidChange(check));
+		this._register(roles.onDidChangeContext(check));
+		this._register(sessions.onDidChange(() => { this.changes.clear(); check(); }));
+		const assignments = () => { if (agents !== sessions.record?.agents) { check(); } };
+		this._register(this.goals.onDidChange(assignments));
+		this._register(this.model.onDidChange(assignments));
+		this._register(addDisposableListener(getWindow(this.element), 'focus', check));
+		check();
+	}
+
 	protected override renderEmpty(container: HTMLElement): void {
 		const text = append(container, $('p'));
 		const update = () => text.textContent = this.project.snapshot.state.connected ? localize('agents.empty', "No agent works in this session yet.") : this.project.snapshot.state.problem ?? localize('connecting', "Connecting to the Elastic Message broker…");
@@ -290,6 +334,7 @@ export class AgentsView extends ElasticMessageView {
 				label: displayName(agent.name),
 				state: stopped ? localize('agent.stopped', "Stopped, Goal Open") : agentStateLabel(agent.state),
 				description: [
+					this.changes.get(agent.name),
 					hostLabel(agent.host),
 					owes === 1 ? localize('agent.owesOne', "1 Open Request") : owes ? localize('agent.owes', "{0} Open Requests", owes) : '',
 					work?.objective ? work.reached ? localize('agent.reached', "Reached: {0}", work.objective) : work.objective : work?.role ?? '',
@@ -310,6 +355,7 @@ export class AgentsView extends ElasticMessageView {
 		const work = this.goals.workOf(agent);
 		return [
 			new Action('elasticMessage.showAgent', running ? localize('showAgent', "Show") : localize('startAgain', "Start Again..."), undefined, true, () => this.instantiationService.invokeFunction(revealAgent, agent)),
+			...this.changes.has(agent) ? [new Action('elasticMessage.refreshInstructions', localize('agent.refresh', "Refresh Brief..."), undefined, true, () => this.instantiationService.invokeFunction(refreshInstructions, agent))] : [],
 			new Action('elasticMessage.goal', localize('goal', "Goal..."), undefined, true, () => this.instantiationService.invokeFunction(editGoal, agent)),
 			...work?.objective ? [new Action('elasticMessage.goalReached', work.reached ? localize('goalOpen', "Goal Not Reached") : localize('goalReached', "Goal Reached"), undefined, true, () => this.goals.setReached(agent, !work.reached))] : [],
 			...work?.objective && !work.reached && state === 'idle' ? [new Action('elasticMessage.remind', localize('remindNow', "Remind Now"), undefined, true, () => this.goals.remind(agent))] : [],
