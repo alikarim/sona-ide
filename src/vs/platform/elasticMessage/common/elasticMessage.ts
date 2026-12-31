@@ -3,6 +3,7 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+import type { ClientCommand, ClientResult } from './clientAccess.js';
 import type { ITelemetryLaunch, ITelemetrySnapshot } from './telemetry.js';
 import type { IModelCatalog, IModelSettings, IReviewResponse } from './inference.js';
 import { Event } from '../../../base/common/event.js';
@@ -153,14 +154,15 @@ export interface IEmCommand {
 export { SESSION_ID } from './sessionId.js';
 
 /**
- * Reads from the brokers. Each session has a store and a broker of its own, so agents of two sessions cannot see each
- * other. There is deliberately nothing here that sends, answers or decides.
+ * Each session has its own store and broker. The paired sender can ask, inform and cancel its own questions.
+ * Approval, revocation and operator decisions stay in the operator terminal.
  */
 export interface IElasticMessageService {
 	readonly _serviceBrand: undefined;
 	onDynamicDidChangeState(session: string): Event<IEmState>;
 	/** Messages that came after the newest page that somebody has read. May repeat. */
 	onDynamicDidReceiveMessages(session: string): Event<readonly IEmMessage[]>;
+	clientAccess(session: string, folder: string, name: string, command: ClientCommand): Promise<ClientResult>;
 	getState(session: string): Promise<IEmState>;
 	/** The newest messages, or those before a `seq`. */
 	getMessages(session: string, before?: number): Promise<IEmPage>;

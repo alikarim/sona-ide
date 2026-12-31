@@ -65,6 +65,7 @@ suite('ElasticMessageModel', () => {
 		const messages = store.add(new Emitter<readonly IEmMessage[]>());
 		const service: IElasticMessageService = {
 			_serviceBrand: undefined,
+			clientAccess: async () => { throw new Error('Disabled'); },
 			onDynamicDidChangeState: () => state.event,
 			onDynamicDidReceiveMessages: () => messages.event,
 			getCandidateDiff: async () => [],

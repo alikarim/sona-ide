@@ -14,9 +14,11 @@ import type { IModelSettings } from '../common/inference.js';
 import { mergeBuild } from './mergeBuild.js';
 import { spawn } from 'child_process';
 import { constants, promises } from 'fs';
-import { createConnection, Socket } from 'net';
+import { BrokerConnection, BrokerRefusal, TIMEOUT } from './brokerConnection.js';
+import { ClientPool, ClientWindow } from './clientPool.js';
+import { ClientCommand } from '../common/clientAccess.js';
 import { homedir } from 'os';
-import { DeferredPromise, RunOnceScheduler } from '../../../base/common/async.js';
+import { RunOnceScheduler } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
 import { FileAccess } from '../../../base/common/network.js';
@@ -30,15 +32,10 @@ import { listProcesses, parse as parseProcesses } from './agentCommands.js';
 import { ListenerDirectories, ProcessInventory, scanProcesses } from './processInventory.js';
 
 const POLL = 1000;
-const TIMEOUT = 5000;
+export { BrokerConnection } from './brokerConnection.js';
 // Renew before the broker's 30s idle socket timeout on the ordinary RPC connection.
 const WATCH_SECONDS = 20;
 const COALESCE = 75;
-
-class BrokerRefusal extends Error {
-	constructor(message: string, readonly code?: number, readonly reason?: string) { super(message); }
-	get unsupported(): boolean { return this.code === -32601 || this.reason === 'unknown_method'; }
-}
 
 interface Cursor { epoch: string; rev: number; changed: boolean; reach?: boolean }
 function cursor(value: Cursor): Cursor {
@@ -50,103 +47,6 @@ function cursor(value: Cursor): Cursor {
 }
 /** A broker that does not come up is not started again and again. */
 const START_AGAIN_AFTER = 30_000;
-
-/** One connection to the broker's socket: a JSON object per line in each direction. */
-export class BrokerConnection extends Disposable {
-
-	private readonly calls = new Map<number, DeferredPromise<unknown>>();
-	private lastId = 0;
-	private rest = '';
-	private buffered = 0;
-	private closed: Error | undefined;
-
-	get ended(): boolean { return !!this.closed; }
-
-	private constructor(private readonly socket: Socket) {
-		super();
-		socket.setEncoding('utf8');
-		socket.on('data', data => this.read(String(data)));
-		socket.on('error', error => this.fail(error));
-		socket.on('close', () => this.fail(new Error('The broker closed the connection.')));
-	}
-
-	static open(path: string): Promise<BrokerConnection> {
-		return new Promise((resolve, reject) => {
-			const socket = createConnection(path);
-			socket.once('error', reject);
-			socket.once('connect', () => {
-				socket.off('error', reject);
-				resolve(new BrokerConnection(socket));
-			});
-		});
-	}
-
-	call<T>(method: string, params: object, timeout = TIMEOUT): Promise<T> {
-		if (this.closed) {
-			return Promise.reject(this.closed);
-		}
-		const id = ++this.lastId;
-		const result = new DeferredPromise<unknown>();
-		this.calls.set(id, result);
-		// Not only this call is lost: later answers could not be trusted to be in time either.
-		const timer = setTimeout(() => this.fail(new Error(`The broker did not answer ${method}.`)), timeout);
-		this.socket.write(JSON.stringify({ v: 'em/0.3', id, method, params }) + '\n');
-		return result.p.finally(() => clearTimeout(timer)) as Promise<T>;
-	}
-
-	private read(data: string): void {
-		if (this.closed) { return; }
-		const lines = data.split('\n');
-		for (let i = 0; i < lines.length; i++) {
-			this.buffered += Buffer.byteLength(lines[i]);
-			if (this.buffered > 16 * 1024 * 1024) {
-				return this.fail(new Error('Broker reply exceeds 16 MiB.'));
-			}
-			this.rest += lines[i];
-			if (i === lines.length - 1) { return; }
-			const line = this.rest;
-			this.rest = '';
-			this.buffered = 0;
-			let answer: { id: number; result?: unknown; error?: { message?: string; code?: number; data?: { name?: string } } } | null;
-			try {
-				answer = JSON.parse(line);
-			} catch {
-				return this.fail(new Error('The broker sent something that is not JSON.'));
-			}
-			if (typeof answer?.id !== 'number') {
-				return this.fail(new Error('The broker sent something that is no answer.'));
-			}
-			const call = this.calls.get(answer.id);
-			this.calls.delete(answer.id);
-			if (answer.error) {
-				const { message, code, data } = answer.error;
-				const detail = typeof message === 'string' && message.trim() ? message : JSON.stringify({ code, data: data ?? answer.error });
-				call?.error(new BrokerRefusal(detail.slice(0, 2048), code, data?.name));
-			} else {
-				call?.complete(answer.result);
-			}
-		}
-	}
-
-	private fail(error: Error): void {
-		if (this.closed) {
-			return;
-		}
-		this.closed = error;
-		this.rest = '';
-		this.buffered = 0;
-		this.socket.destroy();
-		for (const call of this.calls.values()) {
-			call.error(error);
-		}
-		this.calls.clear();
-	}
-
-	override dispose(): void {
-		this.fail(new Error('Closed.'));
-		super.dispose();
-	}
-}
 
 /** The version of the engine's store that this Sona knows. */
 const STORE = 3;
@@ -173,6 +73,7 @@ const NOTHING: IEmState = { connected: false, agents: [], requests: [] };
 
 /** Watches the broker of one folder while somebody listens. */
 export class BrokerWatch extends Disposable {
+	readonly clients: ClientPool;
 	inventory = new ProcessInventory();
 
 	private readonly watching = { onDidAddFirstListener: () => this.poll.schedule(0), onDidRemoveLastListener: () => this.rest() };
@@ -196,6 +97,7 @@ export class BrokerWatch extends Disposable {
 		private readonly observe?: (agents: readonly IEmAgent[]) => void,
 	) {
 		super();
+		this.clients = new ClientPool(home);
 	}
 
 	get watched(): boolean {
@@ -362,6 +264,7 @@ export class BrokerWatch extends Disposable {
 
 	/** Nobody watches. An open connection would keep the broker alive, and what was seen last will not be true later. */
 	private rest(): void {
+		void this.clients.release();
 		this.inventory = new ProcessInventory();
 		this.generation++;
 		this.state = NOTHING;
@@ -370,6 +273,7 @@ export class BrokerWatch extends Disposable {
 	}
 
 	override dispose(): void {
+		void this.clients.release();
 		this.disconnect();
 		super.dispose();
 	}
@@ -401,6 +305,13 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 	getTelemetry(session: string, limit: number) { return this.telemetry.snapshot(session, limit); }
 	async stopTelemetry(session: string, launch?: string) { this.telemetry.stop(session, launch); }
 	prepareComposer(session: string, name: string) { return this.composer.prepare(session, name); }
+
+	// Only the local channel can supply the live window check. It does not cross the wire.
+	async clientAccess(session: string, folder: string, name: string, command: ClientCommand, window?: ClientWindow) {
+		const watch = this.watch(session);
+		if (!window || !watch.watched) { throw new Error('Subscribe to the active session first.'); }
+		return watch.clients.run(folder, name, command, window);
+	}
 
 	async sendDraft(session: string, from: string, pid: number, draft: IEmDraft): Promise<string> {
 		const { agents } = await this.getState(session);

@@ -10,6 +10,7 @@ import type { IServerChannel } from '../../../base/parts/ipc/common/ipc.js';
 import type { INativeHostService } from '../../native/common/native.js';
 import { isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 import { isStoredWorkspaceFolder, toWorkspaceFolders } from '../../workspaces/common/workspaces.js';
+import { isClientCommand, participant } from '../common/clientAccess.js';
 import { SESSION_ID } from '../common/elasticMessage.js';
 
 const windowId = /^window:([1-9][0-9]*)$/;
@@ -133,6 +134,17 @@ export class ElasticMessageChannel implements IServerChannel {
 				const roots = await this.roots(Number(match[1]));
 				if (owns(a)) { return this.service.call<T>(ctx, command, [a, roots]); }
 				break;
+			}
+			case 'clientAccess': {
+				if (args.length !== 4 || !owns(a) || typeof b !== 'string' || !isAbsolute(b) || b.includes('\0') ||
+					!participant(c) || !isClientCommand(d)) { break; }
+				// Never trust a canonical project, executable, window ID or validity flag from the caller.
+				const current = async (directory: string) => {
+					const root = await this.home();
+					return owns(a) && (await this.roots(Number(match[1]), { root, session: a })).includes(directory) && owns(a);
+				};
+				if (!(await current(b))) { break; }
+				return this.service.call<T>(ctx, command, [a, b, c, d, current]);
 			}
 			case 'getState': allowed = args.length === 1 && owns(a); break;
 			case 'prepareTelemetry': allowed = args.length === 4 && owns(a) && agent(b) && Number.isInteger(d) && d >= 10 && d <= 500 && ['claude', 'codex', 'model', 'server'].includes(c); break;

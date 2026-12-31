@@ -1,8 +1,9 @@
 # Sona Chat and meeting design
 
-This is a design for a future Sona client. The current Meetings page uses
-worker invitations. Chat requires a local server with client pairing and
-history receipt. Sona owns the conversation, membership, read positions,
+The connection layer and **Agents: Direct Messaging Access...** are implemented.
+The right sidebar, conversation recovery and groups below are planned. The
+current Meetings page and Composer use worker identities. Direct messages
+require a local server with client pairing and history receipt. Sona owns the conversation, membership, read positions,
 speaking order and meeting minutes. Elastic Message (EM) delivers individual
 messages and tracks questions through their outcomes.
 
@@ -28,19 +29,25 @@ and session. On a new socket call `client.open` before sending. An older
 broker that returns `unknown_method` can still show history. Explain the
 upgrade and leave sending disabled. Do not silently borrow an agent.
 
-The person approves the process in a separate terminal with
-`em --home HOME client allow REQUEST`. The command inspects the reference
-before calling `client.allow`. For an external home, display these instructions. For a
-Sona-managed home, the main process resolves the home, project and bundled
-executable. A native confirmation must display the requesting executable,
-PID, participant, project, session and requested capabilities. Approving one
-message does not approve a process. The renderer, project files, agents,
-schedules and incoming messages cannot authorize pairing.
+In a trusted local project, select a folder and participant name. The shared
+process checks the window subscription and workspace roots, resolves the real
+directory and walks to the nearest ancestor with a `.git` entry. In a plain
+directory the real directory itself is the project. The IPC channel accepts a
+bounded set of actions. It does not forward arbitrary broker methods, a caller
+identity, a session path or an executable.
+
+Sona launches the bundled `em --home HOME client allow REQUEST` directly in
+a visible transient operator terminal. Compare the reference and shared process
+PID above the prompt with EM’s inspection. Check the executable, participant,
+project and session before typing `yes`. EM flushes pending input before asking.
+Sona does not enter an answer. Closing the prompt, changing windows or changing
+sessions cancels pending approval. An external home must be administered from
+the operator’s own terminal.
 
 Keep the original pending socket open by repeating `client.open` every 15
 seconds for at most 60 seconds. Discard confirmation on any change of
 window, session, home, broker epoch, project, peer or pairing reference.
-After approval, call `client.open` again on the same socket. Enable sending
+On successful terminal exit, immediately check `client.open` again on the original socket. Enable sending
 only after it returns `open` for the expected participant and project. A
 change notification cannot establish approval. A decline or timeout leaves
 Chat read-only.
@@ -59,17 +66,16 @@ with `client.open` before sending. An existing grant can survive a socket
 close. After a broker restart the person must approve a new reference.
 A lost response leaves the send uncertain. Do not blindly repeat it.
 
-A pseudo-terminal (PTY) cannot prove that a person approved a request.
-Use a visible operator terminal for approval. Any future one-shot PTY
-integration for a managed home needs separate review of the native
-confirmation boundary. It must use fixed arguments, the verified bundled
-executable and a fresh non-agent terminal, with no shell, renderer-supplied
-command or reusable consent. Do not queue a confirmation in advance.
-Close the terminal on completion or timeout.
+The terminal is a trust boundary with limits. Software running as the same
+OS user can also create a terminal and type. Sona does not run a hidden
+approval terminal or store consent. The send API returns the original message ID
+with an uncertain outcome on a lost or malformed acknowledgement. A repeated
+question can return the ID of an earlier open question. Keep that returned ID
+for answer correlation.
 
 `client.close` drops the live send grant for all connections in scope.
 Offline routes still accept notes. Explain this distinction before offering
-operator revocation, which removes the route too. Ending a meeting is
+operator revocation, which runs `em client revoke --exact NAME PROJECT` after a separate visible confirmation and removes the route too. Ending a meeting is
 independent of withdrawing access.
 
 ## Groups and turn-taking

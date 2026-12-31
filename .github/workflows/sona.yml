@@ -88,6 +88,7 @@ jobs:
           test -s "$app/Contents/Resources/app/ThirdPartyNotices-ElasticMessage.txt"
           # Give startup and window restoration the full runner.
           PARTS=1 node sona/agents-test.mjs "$app"
+          PARTS=23 node sona/agents-test.mjs "$app"
           PARTS=15 node sona/agents-test.mjs "$app"
           PARTS=9,16 node sona/agents-test.mjs "$app"
           PARTS=11,14 node sona/agents-test.mjs "$app"

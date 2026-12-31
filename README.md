@@ -68,6 +68,12 @@ Local servers listen on loopback. Other processes on your Mac may access those s
 
 **Add server** accepts an OpenAI-compatible chat base URL such as `http://127.0.0.1:8080/v1` or an HTTPS URL, a model ID and an optional environment variable name such as `SONA_KEY_API`. Set the key in Sona's environment before launch. A selected server receives the system prompt, conversation and tool output, which may contain project files. External agents and their tools still have their usual access to the computer and network.
 
+### Direct messaging access
+
+In a trusted local project with a running session, choose **Agents: Direct Messaging Access...**. Select the project, accept the participant name **sona** or enter another name, then choose **Connect**. In the visible operator terminal, compare the request, process ID, name and project before typing **yes**. Changing windows during approval cancels the request.
+
+The command manages Sona’s own messaging access. **Disconnect** leaves a route for new notes. **Revoke route...** removes that route after confirmation in the terminal. The sidebar for writing direct messages is still planned. The envelope below continues to send through a worker.
+
 ### Send a message from any agent
 
 In **Agents**, select the envelope or run **Agents: Send Message...**. Choose a running sender, enter a message and confirm it. Claude, Codex, Antigravity, Pi, Local Model and OpenAI-Compatible Server use the same broker. The sender must have been started with this version of Sona.

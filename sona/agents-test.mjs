@@ -11,7 +11,11 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const parts = await Promise.all((process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22').split(',').map(part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); })));
+	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23').split(',');
+	const run = part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); });
+	const parts = await Promise.all(requested.filter(p => p !== '23').map(run));
+	// Pairing is intentionally cancelled when the operator window loses focus.
+	if (requested.includes('23')) { parts.push(await run('23')); }
 	process.exit(parts.every(code => code === 0) ? 0 : 1);
 }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), { chromium } = createRequire(join(root, 'package.json'))('playwright-core');
@@ -1298,6 +1302,65 @@ async function navigation() {
 	}
 }
 
+// Exercise the real visible terminal on our own disposable home only. No approval is sent by Sona.
+async function messagingAccess() {
+	execFileSync('git', ['init', '-q', shop]);
+	const sub = join(shop, 'src');
+	mkdirSync(sub);
+	await open(undefined, [sub]);
+	await start('Architect');
+	const own = sessions().at(-1);
+	const client = () => status(own).clients?.find(c => c.name === 'sona' && c.project === shop);
+	const menu = async (label, name = 'sona') => {
+		await row('Agents', 'Architect').focus();
+		await command('Agents: Direct Messaging Access');
+		const input = page.locator('.quick-input-widget input:visible').first();
+		await until('participant prompt', async () => await input.inputValue() === 'sona', 8);
+		await input.fill(name);
+		await input.press('Enter');
+		await page.locator('.quick-input-list .monaco-list-row:visible').filter({ hasText: label }).first().click({ timeout: 10000 });
+	};
+	const operator = async (action, reply, pause = 0) => {
+		const running = () => execFileSync('ps', ['-axww', '-o', 'command='], { encoding: 'utf8' }).split('\n')
+			.some(line => line.includes('--home ' + own + ' client ' + action));
+		await until('operator process ' + action, running, 10);
+		const focus = page.locator('.part.panel .terminal-wrapper:visible .xterm-helper-textarea:focus');
+		await focus.waitFor({ timeout: 6000 });
+		await sleep(pause + 400);
+		if (!running() || !await focus.count()) { throw new Error('Operator terminal changed'); }
+		await page.keyboard.type(reply);
+		await page.keyboard.press('Enter');
+		await until('operator exit', () => !running(), 12);
+		await page.locator('.part.panel .terminal-wrapper:visible').first().waitFor({ state: 'hidden', timeout: 8000 });
+	};
+	await menu('Connect as architect', 'architect');
+	await page.getByText(/A worker already owns architect/).first().waitFor({ timeout: 6000 });
+	ok('worker name collision leaves the agent alone', !client() && agent('architect').state === 'idle');
+	await menu('Connect as sona');
+	await operator('allow pair_', 'no');
+	await page.getByText('The operator did not confirm this request.', { exact: true }).first().waitFor({ timeout: 6000 });
+	ok('decline creates no route', !client());
+	await menu('Connect as sona');
+	await operator('allow pair_', 'yes', 32000);
+	await until('process approved', () => client()?.pid > 1);
+	await page.getByText(/Connected as sona in/).first().waitFor({ timeout: 6000 });
+	ok('pending socket survives the idle cutoff and a subfolder pairs at its Git root', client().project === shop && client().pid !== agent('architect').pid);
+	await menu('Disconnect');
+	await until('retained offline route', () => client()?.pid === null);
+	await page.getByText(/Disconnected\. A registered route/).first().waitFor({ timeout: 6000 });
+	ok('disconnect leaves the route in history', !!client());
+	const connected = page.locator('.notifications-toasts').getByText(/Connected as sona in/).first();
+	await connected.waitFor({ state: 'hidden', timeout: 15000 });
+	await menu('Connect as sona');
+	await operator('allow pair_', 'yes');
+	await connected.waitFor({ timeout: 6000 });
+	await until('second approval', () => client()?.pid > 1);
+	await menu('Revoke route');
+	await operator('revoke --exact sona ' + shop, 'revoke');
+	await until('route removed', () => !client());
+	ok('operator revokes the exact route', !client());
+}
+
 async function composer() {
 	await open();
 	await start('Architect');
@@ -1490,6 +1553,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode && process.env.KEEP_TMP !== '1') { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

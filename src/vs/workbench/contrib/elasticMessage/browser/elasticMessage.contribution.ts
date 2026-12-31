@@ -40,6 +40,7 @@ import { AgentGoals, IAgentGoals } from './agentGoals.js';
 import { AgentRoles, IAgentRoles } from './agentRoles.js';
 import { AgentSessions, IAgentSessions } from './agentSessions.js';
 import { AskBeforeAgentsStop, ContinueAgents, OneTerminalWhenNarrow, StartAgentAction, WorktreesAction } from './agentTerminals.js';
+import { ClientAccessAction } from './clientAccess.js';
 import { SendMessageAction } from './sendMessage.js';
 import { AgentsContainer } from './agentsContainer.js';
 import { ConversationView, DecisionsView } from './conversationViews.js';
@@ -89,6 +90,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 registerAction2(StartAgentAction);
 registerAction2(WorktreesAction);
 registerAction2(SendMessageAction);
+registerAction2(ClientAccessAction);
 registerAction2(NewSessionAction);
 registerAction2(ContinueSessionAction);
 registerAction2(RolesAction);
