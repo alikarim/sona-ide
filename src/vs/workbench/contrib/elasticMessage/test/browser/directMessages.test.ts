@@ -307,11 +307,38 @@ suite('Direct messages', () => {
 			assert.strictEqual(state.draft, draft);
 			assert.strictEqual(state.feedback, {
 				cancelled: 'Question cancelled', closed: 'Question already closed',
-				open: 'Question still open at last check · cancellation not sent', needsYou: 'Question escalated before cancellation · see Needs You'
+				open: 'Question still open at last check · cancellation not sent', needsYou: 'Question needs your decision · see Needs You'
 			}[status]);
 			assert.deepStrictEqual(checks, [{ kind: 'receipt', id, cancel }]);
 			assert.strictEqual(calls.length, 1);
 		}
+	});
+
+	test('a conversation change during a lost cancellation leaves the question with the operator and releases the draft only on absence', async () => {
+		const { chat, sent, calls, started, receipt, model, changed, storage } = await setupChat();
+		const state = chat.state(room);
+		const draft = state.draft;
+		const question = { ...model.state.requests[0], state: 'uncertain' };
+		const action = chat.send(room, question.id);
+		await started.p;
+		const id = state.pending!.id;
+		const lost = Event.toPromise(Event.filter(chat.onDidChange, () => !state.sending));
+		await sent.complete({ ...scope, state: 'uncertain', id });
+		await lost;
+		model.state = { ...model.state, requests: [question] };
+		changed.fire();
+		assert.deepStrictEqual(chat.questions(room), []);
+		assert.deepStrictEqual(chat.decisions(room), [question]);
+		assert.strictEqual(state.pending?.id, id);
+		await receipt.complete({ ...scope, state: 'absent', id, question: 'needsYou' });
+		await action;
+		assert.strictEqual(state.pending, undefined);
+		assert.strictEqual(state.feedback, 'Question needs your decision · see Needs You');
+		assert.deepStrictEqual(chat.decisions(room), [question]);
+		const restored = new RoomState(room, storage);
+		assert.strictEqual(restored.pending, undefined);
+		assert.deepStrictEqual(restored.draft, draft);
+		assert.strictEqual(calls.length, 1);
 	});
 
 	test('only a scoped broker receipt for the same cancellation can confirm a different ID', async () => {

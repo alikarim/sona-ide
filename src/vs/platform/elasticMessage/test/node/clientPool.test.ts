@@ -216,13 +216,13 @@ suite('Direct messaging access', () => {
 		assert.strictEqual(sent().length, 2);
 	});
 
-	test('an absent cancellation needs an ordered, successful open request read', async () => {
+	test('an absent cancellation uses the ordered request state, including both operator decisions', async () => {
 		const q = { kind: 'receipt', id: clientMessageId(), cancel: clientMessageId() } as const;
 		const ask = { id: q.cancel, kind: 'ask', from: 'sona', state: 'open' };
-		for (const state of ['closed', 'open', 'escalated']) {
+		for (const [state, expected] of [['closed', 'closed'], ['open', 'open'], ['escalated', 'needsYou'], ['uncertain', 'needsYou']]) {
 			requests = state === 'closed' ? [] : [{ ...ask, state }];
 			const result = await run(q);
-			assert.ok(result.state === 'absent' && result.question === (state === 'escalated' ? 'needsYou' : state));
+			assert.ok(result.state === 'absent' && result.question === expected, state);
 			assert.strictEqual(calls.at(-1)?.socket, calls.at(-2)?.socket);
 		}
 		requests = [{ ...ask, from: 'other' }];

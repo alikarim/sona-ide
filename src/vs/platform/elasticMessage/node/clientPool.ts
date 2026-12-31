@@ -121,6 +121,7 @@ export class ClientPool {
 			if (question.kind !== 'ask' || question.from !== scope.name) { throw new Error('Mismatched question.'); }
 			switch (question.state) {
 				case 'open': return { state: 'absent', id, question: 'open' };
+				case 'uncertain':
 				case 'escalated': return { state: 'absent', id, question: 'needsYou' };
 				default: throw new Error('Unexpected question state.');
 			}

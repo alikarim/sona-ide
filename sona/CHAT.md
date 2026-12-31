@@ -36,7 +36,7 @@ draft and pending ID before issuing the send.
 Check for the exact sent message in the scoped conversation. The local server's read-only `client.receipt` lookup resolves the saved ID even when a repeat has another ID, the question has closed or the message is outside the loaded history. The shared process orders the lookup behind sends. It uses the current socket when available and can read after disconnect without opening a pairing. It does not resubmit the message.
 
 - For a stored message, verify the participant, worker, kind, text, parent and saved ID. Only a broker receipt can link a repeated question or cancellation to the original message. A cancellation must name the same question. Clear only the matching send and preserve unrelated drafts.
-- An absent ID lets the person review and retry the same draft with the same ID. For an absent cancellation, read `requests.list` on the same connection to distinguish an open question, an escalation to the operator and a question that has already closed.
+- An absent ID lets the person review and retry the same draft with the same ID. For an absent cancellation, read `requests.list` on the same connection to distinguish an open question, a question awaiting the operator and a question that has already closed. Both `uncertain` and `escalated` require a decision. A question changing state alone cannot settle the cancellation.
 - Another bound socket can still have a send in flight. Retry an unsettled
   lookup up to three times. While disconnected, on a mismatched receipt,
   or with an older server, keep the record until positive evidence arrives
@@ -89,7 +89,7 @@ Sending is scoped by project. Operator history can span the entire home,
 so match the home, project, participant, worker and question ID before
 putting an answer in a conversation.
 
-Only open questions offer **Cancel question** in Chat. An escalated question links to its **Needs You** decision. If the operator retries it, the same question ID becomes pending again in the sidebar and editor.
+Only open questions offer **Cancel question** in Chat. A question that escalates or becomes uncertain when a worker changes conversations links to its **Needs You** decision. If the operator retries it, the same question ID becomes pending again in the sidebar and editor.
 
 The server closes idle sockets after 30 seconds. Rebind a fresh socket
 with `client.open` before sending. An existing grant can survive a socket

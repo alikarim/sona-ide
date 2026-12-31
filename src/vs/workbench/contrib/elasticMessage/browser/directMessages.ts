@@ -333,7 +333,7 @@ export class DirectMessages extends Disposable {
 						switch (result.question) {
 							case 'open': state.feedback = localize('cancel.open', "Question still open at last check · cancellation not sent"); break;
 							case 'closed': state.feedback = localize('cancel.closed', "Question already closed"); break;
-							case 'needsYou': state.feedback = localize('cancel.escalated', "Question escalated before cancellation · see Needs You"); break;
+							case 'needsYou': state.feedback = localize('cancel.needsYou', "Question needs your decision · see Needs You"); break;
 							default: return;
 						}
 					} else {
