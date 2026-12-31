@@ -4,7 +4,7 @@ A desktop application for working with several coding agents at once. It is buil
 
 **Status:** early developer preview. It starts agents when the person asks for it, shows them with their requests, conversations, tasks and states, and decides nothing by itself. macOS on Apple silicon only.
 
-See the [Chat and meeting design](CHAT.md) for the proposed sidebar, local client pairing and group conversations. The current build still sends meeting invitations through a worker.
+Open **Agents: Chat** in the secondary sidebar to message an agent. The [Chat and meeting design](CHAT.md) explains local pairing and the plans for group conversations. The current Meetings page still sends invitations through a worker.
 
 ## Build
 
@@ -188,7 +188,7 @@ To inspect access, use the same command, folder and name. **Disconnect** gives u
 
 ### Data Models and Preview
 
-Use the database and preview icons or **Agents: Data Models** and **Agents: Preview**. In a multi-folder workspace select a local folder on each page. Opening a page writes nothing. **Create** adds a file in the project root and opens it for editing. In an empty project you get the built-in example. With a custom model, creating mock data generates one synthetic record per entity with matching keys. Creating mockups generates linked table screens for that model. **Edit** opens an existing file. Match the examples to your project before using them. Saved changes refresh both views. Live pages also check file metadata every three seconds while visible. Keyboard focus stays on the selected control during updates and moves to the destination heading when changing screens. These files are shared across sessions working in the same folder and can be reviewed in Git.
+Choose **Design → Data Models** or **Design → Preview**. From the Command Palette, use **Agents: Data Models** or **Agents: Preview**. In a multi-folder workspace select a local folder on each page. Opening a page writes nothing. **Create** adds a file in the project root and opens it for editing. In an empty project you get the built-in example. With a custom model, creating mock data generates one synthetic record per entity with matching keys. Creating mockups generates linked table screens for that model. **Edit** opens an existing file. Match the examples to your project before using them. Saved changes refresh both views. Live pages also check file metadata every three seconds while visible. Keyboard focus stays on the selected control during updates and moves to the destination heading when changing screens. These files are shared across sessions working in the same folder and can be reviewed in Git.
 
 | Project file | Role | Contents |
 |---|---|---|

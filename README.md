@@ -92,7 +92,7 @@ Model chat also accepts these commands. For terminal agents, use the envelope so
 
 ### Write specifications
 
-Choose **Specs** (the book icon) to draft requirements and acceptance scenarios. A **Specification Writer** agent can propose the text. Review and adopt a version yourself, then select its requirements when you add or edit a task in **Plan**. The owner and merge reviewers receive the same numbered requirements and examples.
+Choose **Design → Specs** to draft requirements and acceptance scenarios. A **Specification Writer** agent can propose the text. Review and adopt a version yourself, then select its requirements when you add or edit a task in **Plan**. The owner and merge reviewers receive the same numbered requirements and examples.
 
 ### Model data and preview wireframes
 
