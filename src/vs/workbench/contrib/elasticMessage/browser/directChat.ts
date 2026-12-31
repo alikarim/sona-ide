@@ -6,7 +6,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
-import { localize2 } from '../../../../nls.js';
+import { localize, localize2 } from '../../../../nls.js';
 import { Action2 } from '../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -34,6 +34,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { revealAgent } from './agentTerminals.js';
 import { manageAccess } from './clientAccess.js';
+import { showDecision } from './conversationViews.js';
 import { DirectMessages, DirectProject, IDirectMessages, Room, roomKey } from './directMessages.js';
 import { agentStateLabel, displayName, firstLine, kindLabel, plainText } from './elasticMessageModel.js';
 import { PageInput } from './pages.js';
@@ -419,12 +420,18 @@ class ThreadPane extends Disposable {
 		}
 		const messages = this.chat.thread(this.room);
 		const questions = this.chat.questions(this.room);
+		const decisions = this.chat.decisions(this.room);
 		this.renderLog(messages);
-		const questionKey = JSON.stringify([allowed, !!state.pending, questions.map(q => q.id)]);
+		const questionKey = JSON.stringify([allowed, !!state.pending, questions.map(q => q.id), decisions.map(q => q.id)]);
 		if (questionKey !== this.questionsKey) {
 			this.questionsKey = questionKey;
 			this.footer.clear();
 			clearNode(this.open);
+			for (const q of decisions) {
+				const summary = firstLine(q.parts);
+				const review = this.footer.button(localize('dm.needsYou', "Needs You"), () => this.services.invokeFunction(showDecision, q.id));
+				this.open.append($('.dm-line', undefined, $('span', { title: summary }, summary), review));
+			}
 			for (const q of questions) {
 				const cancel = this.footer.button('Cancel question', () => this.chat.send(this.room, q.id));
 				cancel.disabled = !allowed || !!state.pending;

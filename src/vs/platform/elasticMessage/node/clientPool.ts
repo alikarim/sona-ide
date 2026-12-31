@@ -114,9 +114,16 @@ export class ClientPool {
 			if (reply.state !== 'absent') { throw new Error('Invalid broker receipt.'); }
 			if (!cancel) { return { state: 'absent', id }; }
 			// Only a fresh list after the ordered lookup can settle a missing cancel.
-			const open = await socket.call<IEmRequest[]>('requests.list', {});
-			if (!Array.isArray(open) || open.some(r => !messageId(r?.id))) { throw new Error('Invalid request list.'); }
-			return { state: 'absent', id, questionOpen: open.some(r => r.id === cancel) };
+			const requests = await socket.call<IEmRequest[]>('requests.list', {});
+			if (!Array.isArray(requests) || requests.some(r => !messageId(r?.id))) { throw new Error('Invalid request list.'); }
+			const question = requests.find(r => r.id === cancel);
+			if (!question) { return { state: 'absent', id, question: 'closed' }; }
+			if (question.kind !== 'ask' || question.from !== scope.name) { throw new Error('Mismatched question.'); }
+			switch (question.state) {
+				case 'open': return { state: 'absent', id, question: 'open' };
+				case 'escalated': return { state: 'absent', id, question: 'needsYou' };
+				default: throw new Error('Unexpected question state.');
+			}
 		} finally {
 			if (socket !== link?.socket) { socket.dispose(); }
 		}

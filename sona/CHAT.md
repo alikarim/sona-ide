@@ -33,20 +33,10 @@ draft and pending ID before issuing the send.
 
 ## Recovering a lost send response
 
-Check for the exact sent message in the scoped conversation. The local
-server's read-only `client.receipt` lookup resolves the supplied ID even
-if a repeated question has another ID, has closed, or is outside the loaded
-history. The shared process orders the lookup behind sends. It uses the
-current socket when available and can read after disconnect without opening
-a pairing. It does not resubmit the message.
+Check for the exact sent message in the scoped conversation. The local server's read-only `client.receipt` lookup resolves the saved ID even when a repeat has another ID, the question has closed or the message is outside the loaded history. The shared process orders the lookup behind sends. It uses the current socket when available and can read after disconnect without opening a pairing. It does not resubmit the message.
 
-- For a stored message, verify the participant, worker, kind, text, parent
-  and saved ID. Only the broker can establish an alias for a repeated
-  question. Clear only the matching draft.
-- An absent ID lets the person review and retry the same draft with the
-  same ID. For an absent cancellation, read `requests.list` again to
-  distinguish a question still open from one that closed independently.
-  Preserve any other draft.
+- For a stored message, verify the participant, worker, kind, text, parent and saved ID. Only a broker receipt can link a repeated question or cancellation to the original message. A cancellation must name the same question. Clear only the matching send and preserve unrelated drafts.
+- An absent ID lets the person review and retry the same draft with the same ID. For an absent cancellation, read `requests.list` on the same connection to distinguish an open question, an escalation to the operator and a question that has already closed.
 - Another bound socket can still have a send in flight. Retry an unsettled
   lookup up to three times. While disconnected, on a mismatched receipt,
   or with an older server, keep the record until positive evidence arrives
@@ -98,6 +88,8 @@ questions with `requests.list`. No delivery loop runs for the Chat client.
 Sending is scoped by project. Operator history can span the entire home,
 so match the home, project, participant, worker and question ID before
 putting an answer in a conversation.
+
+Only open questions offer **Cancel question** in Chat. An escalated question links to its **Needs You** decision. If the operator retries it, the same question ID becomes pending again in the sidebar and editor.
 
 The server closes idle sockets after 30 seconds. Rebind a fresh socket
 with `client.open` before sending. An existing grant can survive a socket

@@ -218,12 +218,17 @@ suite('Direct messaging access', () => {
 
 	test('an absent cancellation needs an ordered, successful open request read', async () => {
 		const q = { kind: 'receipt', id: clientMessageId(), cancel: clientMessageId() } as const;
-		for (const open of [false, true]) {
-			requests = open ? [{ id: q.cancel }] : [];
+		const ask = { id: q.cancel, kind: 'ask', from: 'sona', state: 'open' };
+		for (const state of ['closed', 'open', 'escalated']) {
+			requests = state === 'closed' ? [] : [{ ...ask, state }];
 			const result = await run(q);
-			assert.ok(result.state === 'absent' && result.questionOpen === open);
+			assert.ok(result.state === 'absent' && result.question === (state === 'escalated' ? 'needsYou' : state));
 			assert.strictEqual(calls.at(-1)?.socket, calls.at(-2)?.socket);
 		}
+		requests = [{ ...ask, from: 'other' }];
+		await assert.rejects(run(q), /Mismatched question/);
+		requests = [{ ...ask, state: 'unknown' }];
+		await assert.rejects(run(q), /Unexpected question state/);
 		requests = [{}];
 		await assert.rejects(run(q), /Invalid request list/);
 		wrongReceipt = true;

@@ -22,7 +22,7 @@ export type ClientCommand =
 
 export type Receipt =
 	| { state: 'stored'; id: string; message: IEmMessage }
-	| { state: 'absent'; id: string; questionOpen?: boolean }
+	| { state: 'absent'; id: string; question?: 'open' | 'closed' | 'needsYou' }
 	| { state: 'unsettled'; id: string };
 
 export type ClientResult = { name: string; project: string; pid: number } & (

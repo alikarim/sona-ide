@@ -14,7 +14,7 @@ import { IHostService } from '../../../../services/host/browser/host.js';
 import { TestContextService } from '../../../../test/common/workbenchTestServices.js';
 import { IAgentSessions } from '../../browser/agentSessions.js';
 import { DirectMessages, directHistory, directQuestions, Room, RoomState } from '../../browser/directMessages.js';
-import { IElasticMessageModel } from '../../browser/elasticMessageModel.js';
+import { IElasticMessageModel, needsPerson } from '../../browser/elasticMessageModel.js';
 
 const room: Room = { session: 'aaaa', project: '/p', name: 'sona', agent: 'alpha' };
 const scope = { project: '/p', name: 'sona', pid: 24 };
@@ -92,6 +92,8 @@ suite('Direct messages', () => {
 				{ name: 'alpha', project: '/p', state: 'idle', host: 'claude' },
 				{ name: 'beta', project: '/q', state: 'gone', host: '' }
 			], requests: [request('sona', 'alpha')] };
+			override get open() { return this.state.requests.filter(q => !needsPerson(q)); }
+			override get needsYou() { return this.state.requests.filter(needsPerson); }
 			override get allAgents() { return this.state.agents; }
 			override hasOlder = false;
 			override threads = [{ id: 'same', partial: false, messages: [message(1), message(2, 'beta')] }];
@@ -288,7 +290,7 @@ suite('Direct messages', () => {
 	});
 
 	test('uncertain cancellation distinguishes committed, otherwise closed, and still open, preserving the unsent draft', async () => {
-		for (const status of ['cancelled', 'answered', 'open']) {
+		for (const status of ['cancelled', 'closed', 'open', 'needsYou'] as const) {
 			const { chat, sent, calls, started, receipt, checks } = await setupChat();
 			const state = chat.state(room);
 			const draft = state.draft;
@@ -298,16 +300,79 @@ suite('Direct messages', () => {
 			const id = state.pending!.id;
 			await receipt.complete(status === 'cancelled' ? {
 				...scope, state: 'stored', id, message: { ...recorded(id, 'cancel', 'Question cancelled.'), reply_to: cancel }
-			} : { ...scope, state: 'absent', id, questionOpen: status === 'open' });
+			} : { ...scope, state: 'absent', id, question: status });
 			await sent.complete({ ...scope, state: 'uncertain', id });
 			await action;
 			assert.strictEqual(state.pending, undefined);
 			assert.strictEqual(state.draft, draft);
-			assert.strictEqual(state.feedback, status === 'cancelled' ? 'Question cancelled' : status === 'answered' ?
-				'Question already closed' : 'Question still open · cancel again if needed');
+			assert.strictEqual(state.feedback, {
+				cancelled: 'Question cancelled', closed: 'Question already closed',
+				open: 'Question still open at last check · cancellation not sent', needsYou: 'Question escalated before cancellation · see Needs You'
+			}[status]);
 			assert.deepStrictEqual(checks, [{ kind: 'receipt', id, cancel }]);
 			assert.strictEqual(calls.length, 1);
 		}
+	});
+
+	test('only a scoped broker receipt for the same cancellation can confirm a different ID', async () => {
+		const { chat, sent, calls, started, receipt, checks, storage } = await setupChat();
+		const state = chat.state(room);
+		const draft = state.draft;
+		const cancel = message(1).id;
+		const original = { ...recorded(message(4).id, 'cancel', 'Question cancelled.'), reply_to: cancel };
+		const action = chat.send(room, cancel);
+		await started.p;
+		const id = state.pending!.id;
+		const saved = new RoomState(room, storage);
+		assert.ok(!saved.confirm(original));
+		for (const change of [{ from: 'other' }, { to: ['beta'] }, { kind: 'ask' }, { reply_to: message(2).id }, { parts: recorded(id).parts }]) {
+			assert.ok(!saved.confirm({ ...original, ...change }, true));
+		}
+		await receipt.complete({ ...scope, state: 'stored', id, message: original });
+		await sent.complete({ ...scope, state: 'uncertain', id });
+		await action;
+		assert.strictEqual(state.pending, undefined);
+		assert.strictEqual(state.feedback, 'Question cancelled');
+		assert.strictEqual(state.draft, draft);
+		assert.strictEqual(new RoomState(room, storage).pending, undefined);
+		assert.deepStrictEqual(checks, [{ kind: 'receipt', id, cancel }]);
+		assert.strictEqual(calls.length, 1);
+	});
+
+	test('the same question moves between pending and Needs You without offering both actions', async () => {
+		const { chat, model, changed, calls, sent } = await setupChat();
+		const ask = model.state.requests[0];
+		assert.deepStrictEqual(chat.questions(room), [ask]);
+		const escalated = { ...ask, state: 'escalated' };
+		model.state = { ...model.state, requests: [escalated, { ...escalated, to: 'beta' }, { ...escalated, from: 'other' }] };
+		changed.fire();
+		assert.deepStrictEqual(chat.questions(room), []);
+		assert.deepStrictEqual(chat.decisions(room), [escalated]);
+		await sent.complete({ ...scope, state: 'refused', reason: 'unexpected cancellation' });
+		await chat.send(room, ask.id);
+		assert.strictEqual(calls.length, 0);
+		model.state = { ...model.state, requests: [{ ...ask, attempt: 2 }] };
+		changed.fire();
+		assert.deepStrictEqual(chat.decisions(room), []);
+		assert.deepStrictEqual(chat.questions(room).map(q => q.id), [ask.id]);
+		model.state = { ...model.state, requests: [] };
+		changed.fire();
+		assert.deepStrictEqual(chat.questions(room), []);
+		assert.deepStrictEqual(chat.decisions(room), []);
+	});
+
+	test('a question escalating while the draft is being saved cannot be cancelled by a stale click', async () => {
+		const { chat, model, changed, calls, sent } = await setupChat();
+		const ask = model.state.requests[0];
+		await sent.complete({ ...scope, state: 'refused', reason: 'unexpected cancellation' });
+		const action = chat.send(room, ask.id);
+		assert.ok(chat.state(room).sending);
+		model.state = { ...model.state, requests: [{ ...ask, state: 'escalated' }] };
+		changed.fire();
+		await action;
+		assert.strictEqual(calls.length, 0);
+		assert.strictEqual(chat.state(room).pending, undefined);
+		assert.strictEqual(chat.state(room).draft.text, 'A question');
 	});
 
 	test('a definite refusal preserves the editable draft', async () => {

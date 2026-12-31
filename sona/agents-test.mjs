@@ -1456,6 +1456,32 @@ async function directMessages() {
 	await button('Cancel question').click();
 	await until('cancel reflected in EM', () => questions().some(q => q.state === 'cancelled'));
 	ok('cancel targets only the open question', questions()[0].state === 'answered');
+	await text.fill('Which branch should we review?');
+	await button('Send').click();
+	await button('Cancel question').waitFor({ timeout: 8000 });
+	const unanswered = await until('open question', () => questions().find(q => q.state === 'open'));
+	hook('architect', 'tool');
+	for (let i = 0; i < 3; i++) { hook('architect', 'stop'); }
+	await until('two unanswered reminders', () => questions().some(q => q.id === unanswered.id && q.state === 'escalated'));
+	await button('Needs You').waitFor({ timeout: 8000 });
+	await button('Needs You', expanded).waitFor({ timeout: 8000 });
+	ok('an escalated question leaves both pending lists', !await button('Cancel question').count() && !await button('Cancel question', expanded).count());
+	await button('Needs You').click();
+	const card = page.locator('.part.panel .decision:visible').filter({ hasText: 'Which branch should we review?' });
+	await card.waitFor({ timeout: 8000 });
+	ok('Chat opens the matching decision without acting', questions().find(q => q.id === unanswered.id)?.state === 'escalated');
+	await picture('direct-decision');
+	await card.getByRole('button', { name: 'Open in Operator Terminal', exact: true }).first().click();
+	await page.locator('.part.panel .terminal-wrapper:visible .xterm-helper-textarea:focus').waitFor({ timeout: 8000 });
+	await until('retry confirmation', () => execFileSync('ps', ['-axww', '-o', 'command='], { encoding: 'utf8' }).split('\n')
+		.some(line => line.includes('Press Enter to proceed') && line.includes(own) && line.includes('retry') && line.includes(unanswered.id)));
+	await page.keyboard.press('Enter');
+	await until('same question reopened', () => questions().some(q => q.id === unanswered.id && q.state === 'open' && q.attempt === 2));
+	await button('Cancel question').waitFor({ timeout: 8000 });
+	await button('Cancel question', expanded).waitFor({ timeout: 8000 });
+	ok('operator retry restores both Chat views for the same ID', !await button('Needs You').count() && !await button('Needs You', expanded).count());
+	await button('Cancel question').click();
+	await until('retried question withdrawn', () => questions().some(q => q.id === unanswered.id && q.state === 'cancelled'));
 	await button('Show live agent').click();
 	await page.locator('.editor-group-container.active .tab.active:has-text("architect")').waitFor();
 	await command('Agents: Chat');

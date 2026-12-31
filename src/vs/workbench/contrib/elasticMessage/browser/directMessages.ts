@@ -2,6 +2,7 @@
 import { timeout } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { localize } from '../../../../nls.js';
 import { ClientResult, clientMessageId, messageId, participant } from '../../../../platform/elasticMessage/common/clientAccess.js';
 import { IElasticMessageService, IEmAgent, IEmMessage, IEmRequest } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -95,7 +96,7 @@ export class RoomState {
 		}), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 	}
 
-	/** Receipt IDs can alias a different question. History alone can only prove
+	/** A repeat can refer to the original question or cancellation. History alone can only prove
 	 * an exact ID match. Neither path may clear a different draft. */
 	confirm(message: IEmMessage, receipt = false): boolean {
 		const { pending, room, draft } = this;
@@ -103,7 +104,7 @@ export class RoomState {
 			!Array.isArray(message.to) || message.to.length !== 1 || message.to[0] !== room.agent ||
 			!Array.isArray(message.parts) || message.parts.length !== 1 || message.parts[0]?.type !== 'text') { return false; }
 		const repeat = message.id !== pending.id;
-		if (repeat && (!receipt || message.kind !== 'ask')) { return false; }
+		if (repeat && (!receipt || (message.kind !== 'ask' && message.kind !== 'cancel'))) { return false; }
 		if (pending.cancel) {
 			if (message.kind !== 'cancel' || message.reply_to !== pending.cancel || message.parts[0].text !== 'Question cancelled.') { return false; }
 			this.feedback = 'Question cancelled';
@@ -276,7 +277,11 @@ export class DirectMessages extends Disposable {
 	}
 
 	questions(room: Room): readonly IEmRequest[] {
-		return this.agent(room) ? directQuestions(room, this.model.state.requests) : [];
+		return this.agent(room) ? directQuestions(room, this.model.open) : [];
+	}
+
+	decisions(room: Room): readonly IEmRequest[] {
+		return this.agent(room) ? directQuestions(room, this.model.needsYou) : [];
 	}
 
 	edit(room: Room, patch: Partial<Omit<Draft, 'id'>>): void {
@@ -325,8 +330,12 @@ export class DirectMessages extends Disposable {
 					if (!state.confirm(result.message, true)) { state.feedback = 'Stored message differs from this draft.'; }
 				} else if (result.state === 'absent') {
 					if (pending.cancel) {
-						if (typeof result.questionOpen !== 'boolean') { return; }
-						state.feedback = result.questionOpen ? 'Question still open · cancel again if needed' : 'Question already closed';
+						switch (result.question) {
+							case 'open': state.feedback = localize('cancel.open', "Question still open at last check · cancellation not sent"); break;
+							case 'closed': state.feedback = localize('cancel.closed', "Question already closed"); break;
+							case 'needsYou': state.feedback = localize('cancel.escalated', "Question escalated before cancellation · see Needs You"); break;
+							default: return;
+						}
 					} else {
 						if (state.draft.id !== pending.id) { return; }
 						state.feedback = 'Not sent · review and press Send to retry';
@@ -384,6 +393,11 @@ export class DirectMessages extends Disposable {
 			if (this._store.isDisposed || !this.trusted || !this.agent(room) || !this.model.state.connected || live?.access.state !== 'open' || live.access.ticket !== ticket) {
 				state.pending = undefined;
 				state.feedback = 'Messaging access changed. Review before sending.';
+				return;
+			}
+			if (cancel && !this.questions(room).some(r => r.id === cancel)) {
+				state.pending = undefined;
+				state.feedback = localize('cancel.changed', "Question status changed. Cancellation not sent.");
 				return;
 			}
 			const result = await this.engine.clientAccess(room.session, scope.folder, room.name, cancel ?
