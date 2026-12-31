@@ -92,6 +92,8 @@ In **Agents**, select the envelope or run **Agents: Send Message...**. Choose a 
 
 Model chat also accepts these commands. For terminal agents, use the envelope so the host CLI does not interpret the command itself. **Conversations** shows the exchange. Delivery to an adapter means the adapter confirmed handoff. Look for an answer, task acceptance, progress or a final result from the recipient. **Needs You** shows requests requiring a decision.
 
+**Conversation**, **Needs You** and **Chat** format Markdown lists, headings, tables, quotations and code. Choose **Raw text** to inspect the source. In Chat, use the code icon beside the agent’s name. HTML, links and image references stay literal. Terminal output itself stays unchanged.
+
 ### Write specifications
 
 Choose **Design → Specs** to draft requirements and acceptance scenarios. A **Specification Writer** agent can propose the text. Review and adopt a version yourself, then select its requirements when you add or edit a task in **Plan**. The owner and merge reviewers receive the same numbered requirements and examples. When you adopt a new version, Sona clears open review rounds on unfinished tasks linked to that spec. It tells agents with outdated assignments to stop in their next brief.

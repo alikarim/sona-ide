@@ -82,8 +82,8 @@ const ended = async () => {
 };
 const both = () => until('both again', () => ['architect', 'reviewer'].every(n => agent(n).state === 'idle'), 60);
 const twoTerminals = () => until('two terminals', async () => await page.locator('.editor-group-container .terminal-wrapper').count() === 2);
-async function giveTask() {
-	tool('architect', 'task', { to: 'reviewer', text: 'Review the parser.' }); await until('the task', () => status().requests[0]); hook('reviewer', 'stop'); await until('it works', () => agent('reviewer').state === 'working'); tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'accepted', text: 'Starting.' });
+async function giveTask(text = 'Review the parser.') {
+	tool('architect', 'task', { to: 'reviewer', text }); await until('the task', () => status().requests[0]); hook('reviewer', 'stop'); await until('it works', () => agent('reviewer').state === 'working'); tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'accepted', text: 'Starting.' });
 	await until('accepted', () => status().requests[0].state === 'accepted'); await sleep(1500);
 }
 async function startingAndReopening() {
@@ -125,19 +125,28 @@ async function startingAndReopening() {
 
 }
 async function conversationsAndSizes() {
-	await open(); await start('Architect'); await start('Reviewer', 'Architect'); await twoTerminals(); await giveTask(); quit(); await page.click('.monaco-dialog-box .monaco-button:has-text("Interrupt")'); await ended(); await reopen(); await both(); await twoTerminals(); await sleep(2000);
+	await open(); await start('Architect'); await start('Reviewer', 'Architect'); await twoTerminals(); await giveTask('Review the parser. **Check inputs** <b>plain</b>'); quit(); await page.click('.monaco-dialog-box .monaco-button:has-text("Interrupt")'); await ended(); await reopen(); await both(); await twoTerminals(); await sleep(2000);
 	await command('Focus on Conversations View');
 	await page.click('.statusbar-item:has-text("Needs You")');
 	await page.locator('.part.panel .decision:visible').waitFor();
 	ok('status opens the decision and keeps Agents visible', await row('Conversations', 'Review the parser.').isVisible());
 	await row('Conversations', 'Review the parser.').click(); await page.locator('.part.panel .elastic-message-page .message').first().waitFor();
 	ok('a conversation opens below, and both terminals stay', await page.locator('.part.editor .terminal-wrapper:visible').count() === 2 && await page.locator('.part.panel .elastic-message-page .message').count() === 4); await picture('6-conversation'); // the task, that it was accepted, and what the engine told each of them
+	const panel = page.locator('.part.panel .elastic-message-page:visible');
+	await panel.locator('.message .text strong:text-is("Check inputs")').waitFor();
+	const toggle = panel.getByRole('button', { name: 'Raw text', exact: true });
+	await toggle.click();
+	ok('Conversation can show source without interpreting HTML', (await panel.locator('.message').first().innerText()).includes('**Check inputs** <b>plain</b>') && !await panel.locator('.message .text :is(strong,b)').count());
+	await toggle.click();
 	// For some milliseconds after the command palette closes, upstream still gives it the Enter key; nobody types that fast.
 	await page.click('.part.panel [aria-label^="Hide Panel"]'); await command('Focus on Conversations View'); await page.locator('.pane:has(.pane-header[aria-label^="Conversations"]) .monaco-list:focus').waitFor(); await sleep(300); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter'); await page.locator('.part.panel .elastic-message-page .message:visible').first().waitFor({ timeout: 8000 }); ok('the keyboard opens it too', true);
 	await row('Needs You', 'Review the parser.').click(); await page.locator('.part.panel .decision:visible').waitFor(); ok('a decision too', await page.locator('.part.editor .terminal-wrapper:visible').count() === 2); await picture('7-decision');
 	ok('retrying an interrupted task calls for a check before more work', (await page.locator('.part.panel .decision:visible').innerText()).includes('Ask Reviewer to check what changed and continue only if needed.'));
 	// Interrupted, the agent is asked to look; what it says belongs to the decision, and the command names it.
-	tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'unclear', text: 'Looked at the parser; nothing shows it.' }); await page.locator('.decision .found:has-text("Reviewer looked and cannot tell: Looked at the parser; nothing shows it.")').waitFor({ timeout: 15000 }); ok('what the agent found is shown', status().requests[0].findings_total === 1); await picture('7b-found');
+	tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'unclear', text: 'Looked at the parser; nothing shows it. **Unclear**' }); await page.locator('.decision .found:has-text("Reviewer looked and cannot tell: Looked at the parser; nothing shows it.")').waitFor({ timeout: 15000 }); ok('what the agent found is shown', status().requests[0].findings_total === 1); await picture('7b-found');
+	ok('Needs You formats both message and finding', await panel.locator('.decision .text strong').count() === 1 && await panel.locator('.decision .found strong').count() === 1);
+	await toggle.click();
+	ok('raw decision retains peer text and operator controls', (await panel.locator('.found').innerText()).includes('**Unclear**') && !await panel.locator('.decision .text b').count());
 	await page.getByRole('button', { name: 'Copy Close Command' }).click(); await until('copied', () => page.locator('.decision .monaco-button:has-text("Copied")').count()); ok('they name what was shown', (await page.locator('.monaco-aria-container').innerText()).includes(`close -- ${status().requests[0].id} 1 1`)); ok('its commands are copied and not run', status().requests[0].state === 'uncertain');
 	// As the person does it: in a terminal, without `em` in the PATH.
 	const copied = (await page.locator('.monaco-aria-container').innerText()).match(/Copied: (\S.*? close -- msg_\S+ 1 1)/)[1]; execFileSync('script', ['-q', '/dev/null', '/bin/sh', '-c', copied], { env: { PATH: '/usr/bin:/bin', HOME: H }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1492,13 +1501,18 @@ async function directMessages() {
 	await button('Back to conversations').click();
 	await list.focus();
 	hook('architect', 'tool');
-	tool('architect', 'answer', { id: first.id, outcome: 'reply', text: 'test_empty_price <b>plain</b>' });
+	tool('architect', 'answer', { id: first.id, outcome: 'reply', text: 'test_empty_price <b>plain</b> **Checked** [link](command:open) ![image](https://example.invalid/test)' });
 	await until('worker has answered', () => questions()[0]?.state === 'answered', 8);
 	await direct.locator('.dm-unread').waitFor({ timeout: 10000 });
 	ok('a visible but unfocused editor leaves the answer unread', await direct.locator('.dm-unread').innerText() === '1');
 	await list.click();
 	await direct.locator('.dm-content').filter({ hasText: 'test_empty_price <b>plain</b>' }).waitFor();
 	ok('answer renders as plain text and settles the question', !await direct.locator('.dm-content b').count() && !await button('Cancel question').count());
+	const incoming = direct.locator('article[data-incoming] .dm-content');
+	ok('both Chat views format replies with no links or images', await incoming.locator('strong').count() === 1 && await expanded.locator('.dm-content strong').count() === 1 && !await page.locator('.dm-content :is(a,b,img,button)').count());
+	await button('Raw text').click();
+	ok('the sidebar can inspect exact source independently', (await incoming.innerText()).includes('**Checked** [link](command:open)') && !await incoming.locator('strong').count() && await expanded.locator('.dm-content strong').count() === 1);
+	await button('Raw text').click();
 	await picture('direct-answer');
 	await sleep(350);
 	await button('Back to conversations').click();

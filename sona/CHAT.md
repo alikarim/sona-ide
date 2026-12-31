@@ -17,7 +17,13 @@ editor. Both use the same state, subscription and send guard. A terminal
 button looks up the current terminal or model chat on each click. Viewing a
 conversation does not restart an offline worker.
 
-Messages are plain text. Each direct conversation requires the exact
+Messages are stored and sent as plain text. Conversation, Needs You and
+Chat format a subset of Markdown for reading. The parser supplies tokens.
+Sona builds text nodes and structural elements, keeping links, HTML and
+image references literal. Structured parts and broker notices remain plain.
+**Raw text** is local to the view and leaves the original message intact.
+
+Each direct conversation requires the exact
 session, canonical project, participant and permanently bound worker. Only
 single-recipient messages in that pair and broker notices linked to an
 outbound message appear. A shared thread ID on its own proves nothing.

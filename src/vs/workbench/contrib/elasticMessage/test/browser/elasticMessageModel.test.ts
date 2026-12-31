@@ -189,7 +189,7 @@ suite('ElasticMessageModel', () => {
 		const first = request('r', 'uncertain'), finding = { attempt: 2, found: 'not_done', note: 'No file.', at: 1 };
 		assert.deepStrictEqual([first, { ...first, attempt: 2 }, { ...first, findings_total: 1 }, { ...first, attempt: 2, findings_total: 3 }].map(decisionArguments), ['r', 'r 2', 'r 1 1', 'r 2 3']);
 		assert.deepStrictEqual([whatWasFound(first), whatWasFound({ ...first, checked: 'asked' }).length], [[], 1]);
-		assert.deepStrictEqual(whatWasFound({ ...first, findings: [finding, { ...finding, attempt: 1, found: 'unclear' }] }), ['B (attempt 2) looked and says that it was not done: No file.', 'B looked and cannot tell: No file.']);
+		assert.deepStrictEqual(whatWasFound({ ...first, findings: [finding, { ...finding, attempt: 1, found: 'unclear' }] }), [{ summary: 'B (attempt 2) looked and says that it was not done:', note: 'No file.' }, { summary: 'B looked and cannot tell:', note: 'No file.' }]);
 	});
 
 	test('two windows show the agents, requests and conversations of their own projects', async () => {
