@@ -603,6 +603,27 @@ async function monitor() {
 	await strip.evaluate(e => e.blur());
 	await page.mouse.move(5, 5);
 	await picture('26-narrow');
+
+	// Observe one disposable process while attached, then check both choices after the launcher exits.
+	await on('.monitor-tabs button:text-is("Processes")').click();
+	act('architect', `perl -MPOSIX -e 'POSIX::setsid(); open my $out, ">", "${H}/monitored" or die; print $out $$; close $out; exec "sleep", "90"' &`);
+	const child = await until('test sleeper', () => Number(readFileSync(join(H, 'monitored'), 'utf8')));
+	if (!Number.isSafeInteger(child) || child <= 1) { throw new Error('Missing disposable process'); }
+	const item = on('.inventory tbody tr').filter({ hasText: 'sleep · ' + child });
+	const stop = item.locator('.stop-leftover');
+	await item.filter({ hasText: 'confirmed' }).waitFor();
+	ok('attached child has no stop action', !(await stop.count()));
+	process.kill(agent('architect').pid);
+	await stop.click();
+	await page.click('.monaco-dialog-box .monaco-button:has-text("Cancel")');
+	process.kill(child, 0);
+	ok('cancelling leaves the selected child alive', true);
+	await stop.click();
+	await page.click('.monaco-dialog-box .monaco-button:has-text("Stop process")');
+	await until('observed child gone', () => {
+		try { process.kill(child, 0); return false; } catch (error) { return error.code === 'ESRCH'; }
+	}, 10);
+	ok('confirmed stop ends the selected previously observed leftover', true);
 }
 async function reviews() {
 	const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: shop, encoding: 'utf8' }).trim();
@@ -987,6 +1008,20 @@ pwd -P > ${H}/${host}.checkout
 	await tree.waitFor({ timeout: 10000 });
 	ok('retained trees show protection before removal', (await tree.innerText()).includes('Remove the agent first'));
 	await page.keyboard.press('Escape');
+	// The Claude stand-in has exited. Eligibility also requires retiring the agent.
+	const dir = readFileSync(join(H, 'claude.checkout'), 'utf8').trim();
+	const branch = git('-C', dir, 'branch', '--show-current');
+	const claude = row('Agents', 'Dev Claude');
+	await claude.hover();
+	await claude.locator('.em-actions .action-label').click();
+	await claude.waitFor({ state: 'detached' });
+	await command('Agents: Manage Worktrees');
+	await tree.waitFor();
+	ok('a retired agent offers clean checkout removal', (await tree.innerText()).includes('Clean and merged'));
+	await tree.click();
+	await page.locator('.monaco-dialog-box .monaco-button:has-text("Remove worktree")').click();
+	await until('checkout removed', () => !existsSync(dir));
+	ok('removal keeps the branch', git('rev-parse', branch) === git('rev-parse', 'HEAD'));
 	ok('original checkout untouched', git('status', '--porcelain') === '' && git('branch', '--show-current') === 'main');
 }
 
@@ -1141,7 +1176,7 @@ async function noProject() {
 	const nav = label => bar.locator('.action-label[aria-label^="' + label + '"]').first();
 	await nav('Roles').waitFor();
 	await nav('Models').waitFor();
-	const projectOnly = ['Project Context', 'Agents', 'Specs', 'Data Models', 'Preview', 'Plan', 'Tasks', 'Meetings', 'Events', 'Monitor', 'Needs You'];
+	const projectOnly = ['Agents', 'Project', 'Design', 'Plan', 'Automation', 'Monitor'];
 	const visible = await bar.locator('.action-label').evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
 	ok('empty window hides project destinations', projectOnly.every(name => !visible.some(label => label?.startsWith(name))));
 	ok('open project and continue session stay available', await page.locator('.sona-welcome .card').count() === 1 && await page.locator('.sona-welcome').innerText().then(text => text.includes('Continue Session')));
