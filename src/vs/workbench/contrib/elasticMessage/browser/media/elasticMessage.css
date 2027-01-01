@@ -1125,6 +1125,7 @@
 .sona-plan details { margin: 8px 0; overflow-wrap: anywhere; }
 .sona-plan summary { cursor: pointer; }
 .sona-plan pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
+.sona-plan pre.verifier-message { max-height: 280px; user-select: text; padding: 10px; background: var(--vscode-textCodeBlock-background); }
 .sona-plan article p { margin: 7px 0 3px; }
 .sona-plan .tag { font-family: var(--monaco-monospace-font); color: var(--vscode-descriptionForeground); }
 .sona-plan .status { font-weight: 600; color: var(--vscode-descriptionForeground); }

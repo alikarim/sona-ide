@@ -7,6 +7,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ClientCommand, clientMessageId, ClientResult } from '../../../../../platform/elasticMessage/common/clientAccess.js';
 import { IElasticMessageService, IEmMessage, IEmRequest } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
+import { ITaskCheckout, unavailable } from '../../../../../platform/elasticMessage/common/taskScope.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
@@ -18,6 +19,8 @@ import { addPost, invitation, Invitation } from '../../browser/groupTurns.js';
 import { Schedule } from '../../browser/eventRules.js';
 import { Meetings } from '../../browser/meetings.js';
 import { Orchestrator } from '../../browser/orchestrator.js';
+import { criteria, objective } from '../../browser/plan.js';
+import { proposalFor, sameBinding, verifierBinding } from '../../browser/verifierRequest.js';
 import { IProjectState } from '../../browser/projectState.js';
 
 suite('Group Chat', () => {
@@ -67,6 +70,90 @@ suite('Group Chat', () => {
 		const g = create();
 		return { groups, g, create, direct, scope, agents, change, messages, sends, open, behavior, requests, state, sessions, project, storage, engine };
 	}
+
+	test('verification binds the exact assignment and exchanges and leaves conflicting stages to the operator', async () => {
+		const { groups, sessions, scope, agents, project, change, messages } = await setup();
+		const task = { id: 1, owner: 'first', title: 'Export', doneWhen: 'CSV', needs: [], done: false };
+		const plan = { next: 2, tasks: [task] };
+		const work = { planTask: 1, role: '', objective: objective(task), doneWhen: criteria(plan, task), remind: false };
+		const owner = { name: 'first', work, folder: 'file:///shop' };
+		const record = { plan, removed: [], agents: [owner, { name: 'second', folder: owner.folder }] };
+		const s = Object.assign(sessions, { record }) as unknown as IAgentSessions;
+		const live = (who = 'second') => verifierBinding(s, project as unknown as IProjectState, groups, task, '/shop', who);
+		assert.strictEqual(live('first'), undefined);
+		const original = live()!;
+		assert.ok(sameBinding(original, live()));
+		record.plan = { ...plan };
+		assert.ok(!sameBinding(original, live()));
+		record.plan = plan;
+		owner.work = { ...work };
+		assert.ok(!sameBinding(original, live()));
+		owner.work = work;
+		for (const a of agents) {
+			a.pid += 10;
+			assert.ok(!sameBinding(original, live()));
+			a.pid -= 10;
+			a.project = '/wrong';
+			assert.strictEqual(live(), undefined);
+			a.project = '/shop';
+		}
+		assert.ok(sameBinding(original, live()));
+		const checkout: ITaskCheckout = { cwd: '/shop', audit: unavailable('shared') };
+		const group = groups.create(scope, 'Review', ['second']);
+		const batches = ['first check', 'second check'].map(text => ({ id: clientMessageId(), keys: [text], text }));
+		const request = { binding: original, checkout, group, batches };
+		for (const batch of batches) {
+			assert.throws(() => proposalFor(request));
+			const turn = groups.askVerification(group, 'second', original.pid, batch.id, batch.text, () => true);
+			await timeout(0);
+			assert.throws(() => proposalFor(request));
+			const reply = { turn: batch.id, checks: [{ check: batch.text, status: 'fail', summary: 'Mismatch' }],
+				failureStage: batch === batches[0] ? 'planning' : 'implementation' };
+			messages.push(message(turn, { parts: [{ type: 'text', text: JSON.stringify(reply) }] }));
+			change.fire();
+		}
+		const proposal = proposalFor(request);
+		assert.strictEqual(proposal.failureStage, undefined); // The operator must resolve disagreement.
+		assert.strictEqual(proposal.checks.length, 2);
+		assert.strictEqual(proposal.source.messages.length, 2);
+		assert.throws(() => proposalFor({ ...request, batches: [...batches].reverse() }));
+		scope.access.ticket = 'changed';
+		assert.ok(!sameBinding(original, live()));
+	});
+
+	test('a stale preflight during storage flush cancels the exact verification ask', async () => {
+		const { groups, scope, sends } = await setup();
+		const g = groups.create(scope, 'Review', ['first']);
+		let live = true;
+		const turn = groups.askVerification(g, 'first', 10, clientMessageId(), 'Inspect', () => live);
+		live = false;
+		await timeout(0);
+		assert.strictEqual(sends.length, 0);
+		assert.strictEqual(turn.status, 'skipped');
+	});
+
+	test('verification sends the exact limit and rejects late, multipart and oversized replies whole', async () => {
+		const { groups, scope, sends, messages, change } = await setup();
+		const text = 'x'.repeat(4000);
+		for (const mode of ['exact', 'late', 'multipart', 'oversize']) {
+			const g = groups.create(scope, 'Review', ['first']);
+			assert.throws(() => groups.askVerification(g, 'first', 10, clientMessageId(), text + 'x', () => true));
+			const turn = groups.askVerification(g, 'first', 10, clientMessageId(), text, () => true);
+			await timeout(0);
+			const sent = sends.at(-1);
+			assert.ok(sent?.message === 'ask');
+			assert.strictEqual(sent.text, text);
+			if (mode === 'late') { turn.deadline = Date.now() - 1; }
+			const part = { type: 'text', text: mode === 'oversize' ? text + 'x' : text };
+			messages.push(message(turn, { parts: mode === 'multipart' ? [part, part] : [part] }));
+			change.fire();
+			change.fire();
+			assert.strictEqual(turn.status, mode === 'exact' ? 'answered' : 'skipped');
+			assert.strictEqual(g.posts.length, 2);
+			assert.strictEqual(g.posts.at(-1)?.text === text, mode === 'exact');
+		}
+		assert.strictEqual(sends.length, 4);
+	});
 
 	test('local posts, ordered questions and exact answers share context without conflating read state', async () => {
 		const { groups, g, messages, change, sends } = await setup();
