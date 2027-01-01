@@ -149,6 +149,10 @@ export class Meetings extends Disposable {
 			if (changed) { this.remember(); this.changed.fire(); }
 			const finished = m.groupId ? group && !group.queue.length && !this.reviewer.groups?.active(group)
 				: m.seats.every(s => s.questions.length < m.round || s.answers.length >= m.round);
+			if (finished && m.round === 1 && !m.seats.some(s => s.questions.length)) {
+				this.noInvitations(m);
+				return Infinity;
+			}
 			if (at >= m.deadline || finished) {
 				if (group) { this.reviewer.groups?.stop(group); }
 				m.stage = 'Review';
@@ -267,8 +271,7 @@ export class Meetings extends Disposable {
 		if (!this.current(m)) { return; }
 		if (!seats.some(s => s.questions.length === m.round)) {
 			if (m.round === 1) {
-				m.note ??= 'No invitations confirmed. Check Conversations before rescheduling.';
-				this.finish(m);
+				this.noInvitations(m);
 				return;
 			}
 			// Keep the first round available for minutes without announcing a new check-in.
@@ -347,6 +350,11 @@ export class Meetings extends Disposable {
 		finally {
 			if (this.current(m)) { this.finish(m); }
 		}
+	}
+
+	private noInvitations(m: Meeting) {
+		m.note ??= 'No invitations confirmed. Check Conversations before rescheduling.';
+		this.finish(m);
 	}
 
 	private finish(m: Meeting) {

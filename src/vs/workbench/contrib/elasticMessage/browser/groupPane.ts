@@ -1,6 +1,7 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
 import { $, addDisposableListener, append, clearNode, getWindow } from '../../../../base/browser/dom.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
@@ -37,6 +38,7 @@ export class GroupPane extends Disposable {
 	private frame = 0;
 	private raw = false;
 	constructor(parent: HTMLElement, private readonly group: Group, back: (() => void) | undefined, expand: (() => void) | undefined,
+		@IDialogService dialogs: IDialogService,
 		@IGroupChats private readonly groups: GroupChats,
 		@IInstantiationService private readonly services: IInstantiationService,
 		@INotificationService private readonly notify: INotificationService,
@@ -53,6 +55,16 @@ export class GroupPane extends Disposable {
 		});
 		if (expand) { this.button(bar, 'Expand', expand); }
 		const access = $('.dm-access');
+		const remove = this.button(access, 'Delete group…', async () => {
+			if (!groups.canDelete(group)) { return; }
+			const result = await dialogs.confirm({
+				message: 'Delete group “' + group.title + '”?',
+				detail: 'This removes the local conversation and draft. Broker history and saved meeting records remain.',
+				primaryButton: 'Delete group'
+			});
+			if (!result.confirmed || this._store.isDisposed) { return; }
+			if (!groups.deleteGroup(group)) { this.notify.warn('Group changed. Check the active meeting or turn.'); }
+		});
 		const compose = $('.dm-compose');
 		const help = $('.dm-hint', undefined, 'Select speakers in order to share excerpts. No speakers means a local post.');
 		const submit = this.button(compose, 'Post locally', () => groups.post(group, group.draft, group.order));
@@ -87,8 +99,9 @@ export class GroupPane extends Disposable {
 			const active = groups.active(group) ?? group.turns.findLast(t => groups.canCancel(group, t));
 			const decision = active?.sent && groups.direct.model.needsYou.find(q => q.id === active.sent);
 			const cancel = active && groups.canCancel(group, active);
+			remove.disabled = !groups.canDelete(group);
 			compose.hidden = this.transcript.hidden = this.actions.hidden = !scope;
-			this.status.textContent = !scope ? 'Select sona in this project and session to view the group.' :
+			this.status.textContent = !scope ? 'Group unavailable in this project or session.' :
 				[active?.note, group.feedback, group.queue.length ? 'Next · ' + group.queue.map(n => n.agent).join(' → ') : ''].filter(Boolean).join(' · ');
 			const key = JSON.stringify([scope?.access.state, connected, active?.status, active?.id, cancel, decision && decision.id, groups.direct.model.hasOlder, group.meeting, groups.direct.trusted]);
 			if (actionsKey !== key) {
@@ -101,6 +114,7 @@ export class GroupPane extends Disposable {
 					if (groups.direct.trusted) {
 						this.button(access, connected ? 'Manage access' : 'Connect as sona…', () => this.services.invokeFunction(manageAccess, groups.scope(group) ?? scope, !connected), this.tools);
 					}
+					append(access, remove);
 					if (active) {
 						append(this.actions, $('span', undefined, '@' + active.agent + ' · ' + active.status));
 						if (cancel) { this.button(this.actions, 'Cancel question', () => groups.cancel(group, active), this.tools); }
@@ -127,7 +141,7 @@ export class GroupPane extends Disposable {
 			}
 			submit.disabled = !scope || !group.draft.trim() || !groups.direct.trusted || !!group.order.length && (!connected || !!active || !!group.meeting);
 			submit.textContent = group.order.length ? 'Post and invite ' + group.order.length : 'Post locally';
-			if (!scope) { this.visible.disconnect(); clearNode(this.transcript); this.rows.clear(); this.last = ''; return; }
+			if (!scope) { this.text.value = ''; this.visible.disconnect(); clearNode(this.transcript); this.rows.clear(); this.last = ''; return; }
 			this.update();
 		};
 		this._register(groups.onDidChange(update));

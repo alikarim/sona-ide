@@ -125,7 +125,10 @@ export class DirectChatView extends ViewPane {
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
 		this.root = append(container, $('.sona-dm', { tabIndex: -1 }));
-		this._register(this.groups.onDidChange(() => { if (!this.selected) { this.showList(); } }));
+		this._register(this.groups.onDidChange(() => {
+			if (!this.selected) { this.showList(); }
+			else if (this.selected.agent.startsWith('#') && !this.groups.find(this.selected.agent.slice(1))) { this.back(); }
+		}));
 		this._register(this.chat.onDidChange(() => {
 			if (!this.selected) { this.showList(); }
 			else if (!this.chat.project(this.selected)) { this.back(); }

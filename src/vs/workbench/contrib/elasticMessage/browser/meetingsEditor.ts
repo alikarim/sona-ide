@@ -91,7 +91,8 @@ export class MeetingsEditor extends FormPane<MeetingsEdit> {
 
 	private async openGroup(id: string) {
 		const g = this.groups.find(id);
-		if (g) { (await this.views.openView<DirectChatView>(DirectChatView.ID, true))?.openGroup(g); }
+		if (!g) { await this.dialogs.info('This group was deleted or is unavailable in this project.'); return; }
+		(await this.views.openView<DirectChatView>(DirectChatView.ID, true))?.openGroup(g);
 	}
 
 	private start(rule: Schedule) {

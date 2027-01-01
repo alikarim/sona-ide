@@ -1,4 +1,5 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
+import { timeout } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -26,6 +27,8 @@ export class GroupChats extends Disposable {
 	private session = '';
 	private rooms: Group[] = [];
 	private readonly key = 'sona.groups.v1.';
+	private readonly removedKey = 'sona.groups.removedTurns.v1.';
+	private removed = new Set<string>();
 	constructor(
 		@IDirectMessages readonly direct: DirectMessages,
 		@IProjectState private readonly project: IProjectState,
@@ -96,8 +99,29 @@ export class GroupChats extends Disposable {
 		return g;
 	}
 
+	canDelete(g: Group) {
+		if (!this.scope(g) || !this.direct.trusted || g.meeting || g.queue.length || this.active(g)) { return false; }
+		// An expired turn can still be open at the broker.
+		const pending = [...this.direct.model.open, ...this.direct.model.needsYou];
+		return !g.turns.some(t => this.busy.has(t) || this.checking.has(t) || pending.some(q => q.id === t.sent));
+	}
+
+	deleteGroup(g: Group) {
+		if (!this.canDelete(g)) { return false; }
+		this.stop(g);
+		// Retain only broker IDs so deleted turns cannot resurface as direct messages.
+		for (const t of g.turns) {
+			if (t.sent) { this.removed.add(t.sent); }
+			if (t.cancelled) { this.removed.add(t.cancelled); }
+		}
+		this.storage.store(this.removedKey + this.session, JSON.stringify([...this.removed]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		this.rooms.splice(this.rooms.indexOf(g), 1);
+		this.persist();
+		return true;
+	}
+
 	private route() {
-		const ids = new Set<string>();
+		const ids = new Set(this.removed);
 		for (const g of this.rooms) {
 			for (const t of g.turns) {
 				for (const id of [t.id, t.sent, t.cancel, t.cancelled, t.answer]) {
@@ -109,7 +133,10 @@ export class GroupChats extends Disposable {
 	}
 
 	save(g: Group) {
-		if (!this.valid(g)) { return; }
+		if (this.valid(g)) { this.persist(); }
+	}
+
+	private persist() {
 		this.route();
 		this.storage.store(this.key + this.session, JSON.stringify(this.rooms), StorageScope.PROFILE, StorageTarget.MACHINE);
 		this.changed.fire();
@@ -270,28 +297,46 @@ export class GroupChats extends Disposable {
 		this.checking.add(t);
 		this.lookedUp.add(t);
 		const id = t.cancel ?? t.id;
+		const current = () => this.direct.model.state.connected && this.bound(g, t)?.folder === scope.folder &&
+			t.status === 'checking' && (t.cancel ?? t.id) === id && !this.busy.has(t);
 		try {
-			const receipt = await this.engine.clientAccess(g.session, scope.folder, 'sona', { kind: 'receipt', id, cancel: t.cancel ? t.sent : undefined });
-			if (!this.bound(g, t) || t.status !== 'checking' || receipt.project !== g.project || receipt.name !== 'sona' || receipt.state !== 'stored' && receipt.state !== 'absent' || receipt.id !== id) { return; }
-			if (receipt.state === 'stored' && matchesIntent(t, receipt.message, true)) {
-				this.accepted(t, receipt.message.id);
-			} else if (receipt.state === 'absent') {
+			for (const wait of [0, 250, 1000, 3000]) {
+				if (wait) { await timeout(wait); }
+				if (!current()) { return; }
+				const receipt = await this.engine.clientAccess(g.session, scope.folder, 'sona', { kind: 'receipt', id, cancel: t.cancel ? t.sent : undefined });
+				if (!current() || receipt.project !== g.project || receipt.name !== 'sona') { return; }
+				if (receipt.state !== 'stored' && receipt.state !== 'absent' && receipt.state !== 'unsettled') { return; }
+				if (receipt.id !== id) { return; }
+				if (receipt.state === 'unsettled') { continue; }
+				if (receipt.state === 'stored') {
+					if (matchesIntent(t, receipt.message, true)) { this.accepted(t, receipt.message.id); }
+					return;
+				}
 				this.stop(g);
 				if (t.cancel) {
 					t.cancel = undefined;
 					t.status = receipt.question === 'closed' ? 'expired' : 'waiting';
 					t.note = 'Cancellation absent · question ' + receipt.question;
+				} else if (t.supervised) {
+					t.status = 'skipped';
+					t.note = 'Invitation not sent.';
+					addPost(g, 'Sona', '@' + t.agent + ' skipped · ' + t.note, 'notice');
 				} else {
 					t.status = 'absent';
 					t.note = 'Not sent. Review before retrying.';
 				}
+				return;
 			}
-		} catch { t.note = 'Receipt unavailable. Check again after reconnecting.'; }
-		finally {
+			t.note = 'Receipt still unsettled. Check again later.';
+		} catch {
+			if (current()) { t.note = 'Receipt unavailable. Check again after reconnecting.'; }
+		} finally {
 			this.checking.delete(t);
-			this.save(g);
-			this.sync();
-			this.project.refresh();
+			if (this.valid(g)) {
+				this.save(g);
+				this.sync();
+				this.project.refresh();
+			}
 		}
 	}
 
@@ -300,11 +345,18 @@ export class GroupChats extends Disposable {
 		if (this.session !== this.sessions.id) {
 			this.session = this.sessions.id;
 			this.armed.clear();
-			this.rooms = this.storage.getObject<Group[]>(this.key + this.session, StorageScope.PROFILE) ?? [];
+			const saved = this.storage.getObject<Group[]>(this.key + this.session, StorageScope.PROFILE);
+			const removed = this.storage.getObject<string[]>(this.removedKey + this.session, StorageScope.PROFILE);
+			this.removed = new Set(Array.isArray(removed) ? removed.filter(messageId) : []);
+			this.rooms = Array.isArray(saved) ? saved.filter(g => g?.session === this.session && Array.isArray(g.members) &&
+				Array.isArray(g.posts) && Array.isArray(g.turns) && Array.isArray(g.queue) && Array.isArray(g.order)) : [];
 			for (const g of this.rooms) {
 				if (g.queue.length || g.meeting) { g.feedback = 'Interrupted. Review outstanding questions before inviting again.'; }
 				g.queue = [];
 				g.meeting = false;
+				for (const t of g.turns) {
+					if (t.supervised && t.status === 'absent') { t.status = 'skipped'; t.note = 'Invitation not sent.'; }
+				}
 			}
 			this.route();
 			this.changed.fire();

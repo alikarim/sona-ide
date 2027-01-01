@@ -10,7 +10,7 @@ import { IElasticMessageService, IEmMessage, IEmRequest } from '../../../../../p
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
-import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IAgentSessions } from '../../browser/agentSessions.js';
 import { DirectMessages } from '../../browser/directMessages.js';
 import { GroupChats } from '../../browser/groupChats.js';
@@ -38,15 +38,17 @@ suite('Group Chat', () => {
 		const messages: IEmMessage[] = [];
 		const state = { connected: true, agents, requests };
 		const direct = { onDidChange: change.event, projects: [scope], agents: () => agents.filter(a => a.project === scope.project),
-			trusted: true, model: { state, allAgents: agents, threads: [{ messages }], open: requests }, setGroupMessages() { }, async refresh() { } };
+			trusted: true, model: { state, allAgents: agents, threads: [{ messages }], open: requests, needsYou: [] }, setGroupMessages: sinon.spy(), async refresh() { } };
 		const project = { meeting: undefined as Set<string> | undefined, snapshot: { at: Date.now(), session: sessions.id, state, observations: new Map(agents.map(a => [a.name, 'no-shell'])) },
 			refresh() { }, onDidChange: Event.None };
 		const sends: Extract<ClientCommand, { kind: 'send' }>[] = [];
-		const behavior = { lose: false, receipt: undefined as IEmMessage | undefined };
+		const behavior = { lose: false, unsettled: 0, lookups: [] as string[], receipt: undefined as IEmMessage | undefined };
 		const engine = {
 			async clientAccess(_session: string, _folder: string, name: string, c: ClientCommand): Promise<ClientResult> {
 				assert.strictEqual(name, 'sona');
 				if (c.kind === 'receipt') {
+					behavior.lookups.push(c.id);
+					if (behavior.lookups.length <= behavior.unsettled) { return { ...identity, state: 'unsettled', id: c.id }; }
 					return behavior.receipt ? { ...identity, state: 'stored', message: behavior.receipt, id: c.id } : { ...identity, state: 'absent', id: c.id };
 				}
 				if (c.kind !== 'send') { throw new Error(c.kind); }
@@ -63,7 +65,7 @@ suite('Group Chat', () => {
 		const groups = await open();
 		const create = () => groups.create(scope, 'Grammar', ['first', 'second']);
 		const g = create();
-		return { groups, g, create, scope, agents, change, messages, sends, open, behavior, requests, state, sessions, project, storage, engine };
+		return { groups, g, create, direct, scope, agents, change, messages, sends, open, behavior, requests, state, sessions, project, storage, engine };
 	}
 
 	test('local posts, ordered questions and exact answers share context without conflating read state', async () => {
@@ -188,8 +190,54 @@ suite('Group Chat', () => {
 		}
 	});
 
-	test('scheduled paired meeting announces, skips an absent seat, follows up once and sends only individual decisions', async () => {
-		const { groups, agents, messages, sends, change, project, storage, sessions, engine } = await setup();
+	test('malformed storage does not break reopening the session', async () => {
+		const { groups, open, scope, storage } = await setup();
+		groups.dispose();
+		storage.store('sona.groups.v1.' + scope.session, '{"invalid":true}', StorageScope.PROFILE, StorageTarget.MACHINE);
+		const next = await open();
+		assert.deepStrictEqual(next.list(scope), []);
+		assert.ok(next.create(scope, 'New', ['first']));
+	});
+
+	test('delete rechecks the session, meeting, queue and pending turn and keeps broker envelopes out of DMs', async () => {
+		const { groups, g, create, change, sessions, messages, direct, open, storage } = await setup();
+		const other = create();
+		g.meeting = true;
+		assert.strictEqual(groups.deleteGroup(g), false);
+		g.meeting = false;
+		groups.post(g, 'Private prompt', g.members);
+		assert.strictEqual(groups.deleteGroup(g), false);
+		await timeout(0);
+		const t = g.turns[0];
+		messages.push(message(t));
+		change.fire();
+		assert.strictEqual(groups.deleteGroup(g), false);
+		await timeout(0);
+		assert.strictEqual(groups.deleteGroup(g), false);
+		messages.push(message(g.turns[1]));
+		change.fire();
+		assert.ok(groups.canDelete(g));
+		sessions.id = 'different';
+		assert.strictEqual(groups.deleteGroup(g), false);
+		sessions.id = 'abcd';
+		direct.trusted = false;
+		assert.strictEqual(groups.deleteGroup(g), false);
+		direct.trusted = true;
+		assert.ok(groups.deleteGroup(g));
+		assert.strictEqual(groups.find(g.id), undefined);
+		assert.strictEqual(groups.deleteGroup(g), false);
+		assert.throws(() => groups.post(g, 'Stale', []));
+		groups.dispose();
+		const next = await open();
+		assert.strictEqual(next.find(g.id), undefined);
+		assert.ok(next.find(other.id));
+		assert.ok(direct.setGroupMessages.lastCall.args[0].has(t.sent));
+		assert.ok(!storage.get('sona.groups.v1.abcd', StorageScope.PROFILE)!.includes('Private prompt'));
+	});
+
+	async function scheduled() {
+		const fixture = await setup();
+		const { groups, project, storage, sessions, engine } = fixture;
 		const info = sinon.spy();
 		const meetings = store.add(new Meetings(project as unknown as IProjectState, sessions as unknown as IAgentSessions,
 			storage, { stat: sinon.stub().resolves({}), writeFile: sinon.stub().resolves() } as unknown as IFileService,
@@ -199,6 +247,80 @@ suite('Group Chat', () => {
 		const rule: Schedule = { id: '1', name: 'Check-in', text: 'Dependencies', when: 'once', action: 'start_meeting', enabled: true,
 			meeting: { sender: '@sona', attendees: ['first', 'missing', 'second'], rounds: 2, facilitator: 'human' },
 			next: Date.now(), minutes: 1, cooldown: 1, count: 0, logOnly: false, max: 1 };
+		return { ...fixture, info, meetings, rule };
+	}
+
+	test('absent supervised invitations finish round one immediately and release all holds', async () => {
+		const { groups, meetings, rule, behavior, project, sends, info } = await scheduled();
+		behavior.lose = true;
+		assert.strictEqual(meetings.start(rule, Date.now(), () => rule.count++), undefined);
+		const live = meetings.active!;
+		const group = groups.find(live.groupId!)!;
+		await timeout(0);
+		assert.strictEqual(group.turns[0].status, 'skipped');
+		assert.strictEqual(groups.active(group), undefined);
+		assert.strictEqual(meetings.check(), Infinity);
+		assert.strictEqual(meetings.active, undefined);
+		assert.strictEqual(project.meeting, undefined);
+		assert.strictEqual(group.meeting, false);
+		assert.match(live.note!, /No invitations confirmed/);
+		assert.ok(!info.args.some(args => args[0].includes('Review minutes')));
+		await groups.retry(group, group.turns[0]);
+		assert.strictEqual(sends.length, 1);
+	});
+
+	test('a paired round with every seat skipped before dispatch ends without a review', async () => {
+		const { meetings, agents, rule, sends } = await scheduled();
+		assert.strictEqual(meetings.start(rule, Date.now(), () => {
+			for (const a of agents) { a.state = 'working'; }
+		}), undefined);
+		meetings.check();
+		assert.strictEqual(meetings.active, undefined);
+		assert.match(meetings.history[0].note!, /No invitations confirmed/);
+		assert.strictEqual(sends.length, 0);
+	});
+
+	test('unsettled lookups back off three times with the same ID and no new send', async () => {
+		const { groups, g, behavior, sends } = await setup();
+		const clock = sinon.useFakeTimers();
+		try {
+			behavior.lose = true;
+			behavior.unsettled = 3;
+			groups.post(g, 'Examples?', ['first']);
+			const t = g.turns[0];
+			await clock.tickAsync(249);
+			assert.strictEqual(behavior.lookups.length, 1);
+			await clock.tickAsync(1000);
+			assert.strictEqual(behavior.lookups.length, 2);
+			await clock.tickAsync(3000);
+			assert.strictEqual(behavior.lookups.length, 3);
+			await clock.tickAsync(1);
+			assert.deepStrictEqual(behavior.lookups, Array(4).fill(t.id));
+			assert.strictEqual(t.status, 'absent');
+			assert.strictEqual(sends.length, 1);
+		} finally { clock.restore(); }
+	});
+
+	test('stop receipt polling on a session change or after four unsettled lookups', async () => {
+		for (const switched of [true, false]) {
+			const { groups, g, behavior, sessions, sends } = await setup();
+			const clock = sinon.useFakeTimers();
+			try {
+				behavior.lose = true;
+				behavior.unsettled = 10;
+				groups.post(g, 'Examples?', ['first']);
+				await clock.tickAsync(1);
+				if (switched) { sessions.id = 'new'; }
+				await clock.tickAsync(10000);
+				assert.strictEqual(behavior.lookups.length, switched ? 1 : 4);
+				assert.strictEqual(g.turns[0].status, 'checking');
+				assert.strictEqual(sends.length, 1);
+			} finally { clock.restore(); }
+		}
+	});
+
+	test('scheduled paired meeting announces, skips an absent seat, follows up once and sends only individual decisions', async () => {
+		const { groups, agents, messages, sends, change, project, info, meetings, rule } = await scheduled();
 		agents[1].state = 'working';
 		assert.strictEqual(meetings.start(rule, Date.now(), () => rule.count++), undefined);
 		await timeout(0);

@@ -127,6 +127,10 @@ A receipt establishes a send. Only an answer advances that speaker’s excerpt h
 
 After a disconnect, reload or expired turn, inspect Chat before inviting again. A late answer can still appear. Remaining speakers require a new prompt. **Check again** looks up an uncertain send. If the broker confirms absence, **Retry invitation** reuses the same ID for a casual turn. Meeting and review questions require a new supervised action.
 
+An unsettled receipt gets up to three more lookups after 250 ms, 1 second and 3 seconds. These checks only read the receipt. A first round with no confirmed invitations ends as soon as all turns have been skipped.
+
+Use **Delete group…** to remove the local conversation and draft after a meeting or turn ends. Confirm the group name in the dialog. Broker history and saved meeting records remain. Sona keeps the sent question and cancellation IDs to exclude group traffic from direct messages.
+
 ## Meetings and approved questions
 
 Choose **sona · paired Chat client** in Meetings. **Start Now** opens the group with the agenda and speaker order. A scheduled meeting announces itself without taking focus. The scheduler checks attendance, pauses competing reminders and allows one optional follow-up. Check Meetings for absent workers, deadlines, draft minutes and automatic adjournment.

@@ -1689,6 +1689,7 @@ async function messagingAccess() {
 
 async function groups() {
 	await open();
+	if (pictures && !wide) { await page.evaluate(() => window.resizeTo(1480, 1040)); }
 	await start('Architect');
 	await start('Reviewer');
 	await command('Agents: Chat');
@@ -1723,7 +1724,12 @@ async function groups() {
 	await button('Post and invite 2', editor).click();
 	const first = await until('first turn', () => status().requests[0]);
 	ok('ordered group starts with one targeted question and prior local context', first.from === 'sona' && first.to === 'architect' && first.parts[0].text.includes('Cover blanks') && status().requests.length === 1);
-	await picture('group-turn');
+	await button('Cancel question').waitFor({ timeout: 6000 });
+	if (!await button('Delete group…').isDisabled()) { throw new Error('Active turn permits deletion'); }
+	if (pictures) {
+		await page.locator('.notifications-toasts').getByText(/Connected as sona in/).first().waitFor({ state: 'hidden', timeout: 15000 });
+		await picture('group-turn');
+	}
 	const reply = (q, text) => {
 		hook(q.to, 'tool');
 		tool(q.to, 'answer', { id: q.id, outcome: 'reply', text });
@@ -1748,7 +1754,7 @@ async function groups() {
 	await page.locator('.monaco-dialog-box .monaco-button:has-text("Send Invitations")').click();
 	await sidebar.locator('article').filter({ hasText: 'Grammar risks' }).waitFor({ timeout: 10000 });
 	const check = await until('meeting invitation', () => status().requests.find(r => r.parts[0].text.includes('Grammar risks')));
-	ok('Start Now opens the group and invites one attendee', check.from === 'sona' && status().requests.length === 3);
+	ok('Start Now opens a protected group and invites one attendee', await button('Delete group…').isDisabled() && check.from === 'sona' && status().requests.length === 3);
 	reply(check, 'One blocker');
 	const next = await until('next attendee', () => status().requests.find(r => r.to !== check.to && r.parts[0].text.includes('Grammar risks')));
 	ok('meeting attendees share only the meeting context', next.parts[0].text.includes('One blocker') && !next.parts[0].text.includes('Cover blanks'));
@@ -1762,7 +1768,10 @@ async function groups() {
 	ok('minutes appear in the group and release the speaker controls', await button('architect').isEnabled() && status().requests.length === 4);
 	await draft.fill('Afterwards');
 	await button('Post locally').click();
-	await picture('group-minutes');
+	if (pictures) {
+		await panel.locator('summary').filter({ hasText: 'Round 1 · Ended' }).click();
+		await picture('group-minutes');
+	}
 	// Restart only the broker belonging to this disposable profile. A late
 	// answer should still land in this group without advancing the queue.
 	await until('ready for a final prompt', () => ['architect', 'reviewer'].every(n => agent(n).state === 'idle'));
@@ -1793,7 +1802,14 @@ async function groups() {
 	await command('Agents: Chat');
 	await button('Open group Scope').click();
 	await sidebar.locator('article').filter({ hasText: 'Afterwards' }).waitFor();
-	ok('adjourned group remains available after reload with no replay', status().requests.length === 5 && (await sidebar.innerText()).includes('Missing cases'));
+	const restored = (await sidebar.innerText()).includes('Missing cases');
+	await button('Delete group…').click();
+	const dialog = page.locator('.monaco-dialog-box:visible');
+	await dialog.getByText('Cancel', { exact: true }).click({ timeout: 6000 });
+	await button('Delete group…').click();
+	await dialog.getByText('Delete group', { exact: true }).click({ timeout: 6000 });
+	await button('Open group Grammar').waitFor({ timeout: 6000 });
+	ok('adjourned group survives reload without replay until confirmed deletion', restored && status().requests.length === 5 && !await button('Open group Scope').count());
 }
 
 async function directMessages() {
