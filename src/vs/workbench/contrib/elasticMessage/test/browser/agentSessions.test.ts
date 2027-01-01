@@ -25,6 +25,8 @@ import { consensus } from '../../browser/reviews.js';
 import { approveDraft, markdown } from '../../browser/specs.js';
 import { emptyPlan, criteria, matchesTask, sprintTasks, checkPlan, IPlan, IPlanTask, layers, objective, situation, validPlan } from '../../browser/plan.js';
 import { AgentSessions, IKnownAgent, isRecord, refuseLinks, writeSessionFile } from '../../browser/agentSessions.js';
+import { prepareTeam, starterTeams } from '../../browser/teams.js';
+import { STANDARD_ROLES } from '../../browser/agentRoles.js';
 import { SessionFileProvider } from './sessionFileProvider.js';
 
 suite('Agent sessions', () => {
@@ -52,7 +54,7 @@ suite('Agent sessions', () => {
 				override async openWindow(what: unknown) { opened.push((what as { workspaceUri: URI }[])[0].workspaceUri); }
 			};
 			const recent = new class extends mock<IWorkspacesService>() { override async removeRecentlyOpened() { } };
-			const trust = new class extends mock<IWorkspaceTrustManagementService>() { override async setUrisTrust() { } };
+			const trust = new class extends mock<IWorkspaceTrustManagementService>() { override async setUrisTrust() { } override isWorkspaceTrusted() { return true; } };
 			const sessions = store.add(new AgentSessions(service, files, storage, new TestContextService(workspace), lifecycle, host, recent, trust, new NullLogService()));
 			await sessions.ready;
 			const close = async () => {
@@ -65,6 +67,27 @@ suite('Agent sessions', () => {
 		};
 		return { files, window, opened, open };
 	}
+
+	test('only one launch can claim a member and individual setup cannot take a pending worktree', async () => {
+		const { window } = computer();
+		const { sessions, close } = await window(testWorkspace(shop));
+		const template = starterTeams()[0];
+		const { members, plan } = prepareTeam(template, { roles: STANDARD_ROLES, models: [], context: '', gitRoot: true });
+		const agents = members.map(a => ({ ...a, folder: shop.toString() }));
+		const snapshot = { template, started: Date.now(), head: 'a'.repeat(40), branch: 'main', pending: agents.map(a => a.name), prepared: [] };
+		const install = () => sessions.installTeam(snapshot, agents, plan, () => true);
+		await Promise.all([install(), assert.rejects(install())]);
+		let prepared = false;
+		await assert.rejects(sessions.remember(agents[0], async () => { prepared = true; }), /pending/);
+		assert.strictEqual(prepared, false);
+		await assert.rejects(sessions.advanceTeam(snapshot, 'builder', 'launch', () => true));
+		await sessions.advanceTeam(snapshot, 'builder', 'prepared', () => true);
+		const base = sessions.record!.team!;
+		const claim = () => sessions.advanceTeam(base, 'builder', 'launch', () => true);
+		await Promise.all([claim(), assert.rejects(claim())]);
+		assert.deepStrictEqual(sessions.record!.team!.pending, ['reviewer']);
+		await close();
+	});
 
 	const step = (id: number, needs: number[] = []): IPlanTask => ({ id, title: 'Step ' + id, owner: 'a', doneWhen: 'Tests pass', done: false, needs });
 	const plan: IPlan = { next: 5, tasks: [step(1), step(2, [1]), step(3, [1]), step(4, [2, 3])] };

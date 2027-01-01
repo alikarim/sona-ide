@@ -156,6 +156,14 @@ export { SESSION_ID } from './sessionId.js';
  * Each session has its own store and broker. The paired sender can ask, inform and cancel its own questions.
  * Approval, revocation and operator decisions stay in the operator terminal.
  */
+export interface ITeamHost {
+	name: string;
+	host: string;
+	isolated: boolean;
+	prepared: boolean;
+	inference?: string;
+}
+
 export interface IElasticMessageService {
 	readonly _serviceBrand: undefined;
 	onDynamicDidChangeState(session: string): Event<IEmState>;
@@ -174,7 +182,8 @@ export interface IElasticMessageService {
 	getCandidateDesign(folder: string, commit: string): Promise<Record<string, string>>;
 	getCandidateDiff(folder: string, source: string, target: string, commit: string): Promise<readonly ICandidateFile[]>;
 	inspectWorktree(folder: string, session: string, name: string, removeHead?: string): Promise<{ path: string; head: string; reason: string }>;
-	agentWorktree(folder: string, session: string, name: string, create: boolean): Promise<string>;
+	checkTeam(folder: string, session: string, hosts: readonly ITeamHost[]): Promise<{ branch: string; head: string }>;
+	agentWorktree(folder: string, session: string, name: string, create: boolean, expectedHead?: string): Promise<string>;
 	getMergeBuild(folder: string, source: string, target: string): Promise<{ candidate: string; merged: boolean }>;
 	/** The folder with a folder for each session. */
 	getHome(): Promise<string>;

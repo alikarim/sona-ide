@@ -31,7 +31,7 @@ import { IAgentGoals } from './agentGoals.js';
 import { openChat } from './directChat.js';
 import { removeAgent, revealAgent, startAgent } from './agentTerminals.js';
 import { IAgentRoles } from './agentRoles.js';
-import { IAgentSessions } from './agentSessions.js';
+import { IAgentSessions, memberContext } from './agentSessions.js';
 import { editGoal, refreshInstructions, roleUpdate } from './goalFields.js';
 import { showConversation, showDecision } from './conversationViews.js';
 import { IProjectState } from './projectState.js';
@@ -287,7 +287,7 @@ export class AgentsView extends ElasticMessageView {
 					try {
 						if (!templates) { throw new Error(); }
 						if (!contexts.has(a.folder)) { contexts.set(a.folder, roles.context(a.folder)); }
-						if (roleUpdate(a.work!, templates, await contexts.get(a.folder)!)) {
+						if (roleUpdate(a.work!, templates, await contexts.get(a.folder)!, memberContext(sessions.record, a.name))) {
 							updates.set(a.name, localize('role.different', "Instructions differ"));
 						}
 					} catch {

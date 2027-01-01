@@ -3,7 +3,7 @@
 // usage: node sona/agents-test.mjs APP [PICTURES]    APP is Sona.app, or `dev` for the sources after `pnpm run transpile-client`
 // macOS asks for the login password when a new build wants the keychain, and Sona waits for the answer. So a stand-in is used; KEYCHAIN=real uses the real one.
 import { execFileSync, spawn } from 'child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import { cpus, loadavg } from 'os';
@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26').split(',');
+	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28').split(',');
 	const run = part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); });
 	const parts = await Promise.all(requested.filter(p => p !== '23' && p !== '24').map(run));
 	// Keep visible operator terminal scenarios in the foreground.
@@ -1309,6 +1309,17 @@ async function noProject() {
 	await nav('Models').click();
 	await page.locator('.tab.active:has-text("Models")').waitFor();
 	ok('model settings open without a project', true);
+	await command('Agents: Teams');
+	const teams = page.locator('.sona-teams:visible');
+	await teams.getByLabel('Team', { exact: true }).selectOption({ label: 'Review pair · Starter' });
+	await teams.getByRole('button', { name: 'Save Team as…' }).click();
+	const input = page.locator('.quick-input-widget:visible input').first();
+	await input.fill('Global review'); await input.press('Enter');
+	await teams.getByRole('button', { name: 'Delete Team…' }).waitFor();
+	ok('the personal library accepts worktree Teams without a project', JSON.parse(readFileSync(join(home, 'teams.json'), 'utf8')).teams[0].name === 'Global review');
+	await teams.getByRole('button', { name: 'Start Team…' }).click();
+	await teams.locator('.team-status').filter({ hasText: 'trusted workspace' }).waitFor();
+	ok('a project is required to start those members', await teams.getByRole('button', { name: 'Start members' }).isDisabled() && !existsSync(join(H, 'starts')));
 	quit(); await ended();
 	await open('.part.activitybar .action-label[aria-label^="Project"]', [shop]);
 	const labels = await page.locator('.part.activitybar .composite-bar .action-label').evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
@@ -1374,6 +1385,125 @@ exec sleep 120
 	await panel.getByText(/Keyboard checks passed/).first().waitFor({ timeout: 20000 });
 	ok('meeting records the answer against the original request', status().requests.some(q => q.id === question.id && q.state === 'answered'));
 	await picture('mixed-meeting');
+}
+
+async function launchTeam() {
+	const git = (...args) => execFileSync('git', ['-C', shop, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { encoding: 'utf8' }).trim();
+	git('init', '-q', '-b', 'trunk');
+	const commit = () => git('commit', '--no-gpg-sign', '--allow-empty', '-qm', 'fixture');
+	commit();
+	await open();
+	await navigate('Project', 'Teams');
+	const root = page.locator('.sona-teams:visible'), button = name => root.getByRole('button', { name, exact: true });
+	await root.getByLabel('Team', { exact: true }).selectOption({ label: 'Frontend feature · Starter' });
+	const review = async () => {
+		await button('Start Team…').click();
+		await root.getByLabel('Provider for @builder').selectOption('claude');
+		await button('Start 3 members').waitFor({ timeout: 10000 });
+		return (await root.locator('.team-status').innerText()).split(' · ')[1];
+	};
+	const id = await review();
+	const session = join(home, 'sessions', id), file = join(session, 'sona.json'), record = () => JSON.parse(readFileSync(file, 'utf8'));
+	const checkout = shop + '-sona-' + id + '-builder';
+	await picture('launch');
+	commit();
+	await button('Start 3 members').click();
+	const dialog = page.locator('.monaco-dialog-box');
+	await dialog.filter({ hasText: 'reviewed configuration changed' }).waitFor({ timeout: 10000 });
+	ok('HEAD changes invalidate the review before writing or starting', !existsSync(file) && !existsSync(checkout) && !existsSync(join(H, 'starts')));
+	await dialog.locator('.monaco-button').first().click();
+	await review();
+	const briefs = join(session, 'briefs'), blocked = join(briefs, 'reviewer');
+	mkdirSync(briefs, { recursive: true });
+	symlinkSync(join(shop, 'README.md'), blocked);
+	await button('Start 3 members').click();
+	await dialog.filter({ hasText: 'is a link' }).waitFor({ timeout: 12000 });
+	ok('a blocked brief leaves a recoverable snapshot and no attempted terminals', record().team.pending.length === 3 && existsSync(join(checkout, '.git')) && !existsSync(join(H, 'starts')) && readFileSync(join(shop, 'README.md'), 'utf8') === '# shop\n');
+	rmSync(blocked);
+	await dialog.locator('.monaco-button').first().click();
+	await button('Resume launch…').click();
+	await button('Start 3 members').waitFor({ timeout: 10000 });
+	ok('resume uses the frozen host and worktree', await root.getByLabel('Provider for @builder').isDisabled() && await root.getByLabel('Provider for @builder').inputValue() === 'claude');
+	await button('Start 3 members').click();
+	const names = ['lead', 'builder', 'reviewer'];
+	const ready = () => names.every(n => agent(n)?.state === 'idle');
+	await until('three members or launch error', async () => await dialog.isVisible() || ready());
+	if (await dialog.isVisible()) { throw new Error(await dialog.innerText()); }
+	const { agents, plan, team } = record();
+	ok('launch resolves task permissions and isolates the builder', existsSync(join(checkout, '.git')) && agents[1].tasksFrom.join() === 'lead' && agents.every(a => a.host === 'claude') && starts().length === 3);
+	ok('approved bindings and branch are saved before terminals', team.head === git('rev-parse', 'HEAD') && !team.pending.length && team.prepared.join() === 'builder' && plan.tasks[1].mr.target === 'trunk' && plan.tasks[1].mr.source === 'sona/' + id + '/builder' && plan.tasks[1].needs.join() === '1');
+	await command('Agents: Save Session as Team');
+	await root.locator('.team-message').filter({ hasText: 'Review the session copy' }).waitFor();
+	await button('Save Team as…').click();
+	const input = page.locator('.quick-input-widget:visible input').first();
+	await input.fill('Next project');
+	await input.press('Enter');
+	const personal = join(home, 'teams.json');
+	await until('session copy', () => existsSync(personal));
+	const text = readFileSync(personal, 'utf8'), copy = JSON.parse(text).teams[0];
+	ok('the copy carries slots, meetings and gates without runtime identifiers', copy.members[1].tasksFrom[0] === '@lead' && copy.orchestration.meetings[0].name === 'Kickoff' && copy.strategy.stages[1].reviewers.join() === '@reviewer' && ![id, H, team.head].some(s => text.includes(s)));
+	await until('all agents recorded', () => record().running.length === 3);
+	rmSync(personal);
+	quit(); await ended(); await open(); await sleep(1000); await choose('Builder');
+	await until('continued Team', () => starts().length === 6 && ready(), 60);
+	ok('Continue Session restores the same worktree and remapped hosts after deleting the library', sessions().every(s => s === session) && record().team.head === team.head && existsSync(join(checkout, '.git')) && starts().length === 6);
+}
+
+async function personalTeams() {
+	const file = join(home, 'teams.json'), library = () => JSON.parse(readFileSync(file, 'utf8'));
+	await open(); await navigate('Project', 'Teams');
+	const root = page.locator('.sona-teams:visible'), button = name => root.getByRole('button', { name, exact: true });
+	const nameItem = async (label, name) => {
+		await button(label).click();
+		const input = page.locator('.quick-input-widget:visible input').first();
+		await input.fill(name); await input.press('Enter');
+	};
+	const confirm = label => page.locator('.monaco-dialog-box .monaco-button').filter({ hasText: label }).first().click();
+	await root.getByLabel('Team', { exact: true }).selectOption({ label: 'Review pair · Starter' });
+	await root.locator('.team-status').filter({ hasText: 'Launch check' }).waitFor();
+	await nameItem('Save Team as…', 'Personal pair');
+	await button('Delete Team…').waitFor();
+	ok('save an isolated Team in a non-Git folder', library().teams[0].members[0].isolated);
+	await button('Strategy').click();
+	await root.getByLabel('Objective', { exact: true }).first().fill('');
+	await button('Members').click();
+	ok('an invalid Strategy does not block saving Members', await button('Save').isDisabled() && await button('Save component…').isEnabled());
+	await nameItem('Save component…', 'Pair');
+	await button('Delete component…').waitFor();
+	const data = library();
+	data.teams.push({ ...data.teams[0], name: 'Second window' });
+	writeFileSync(file, JSON.stringify(data));
+	await until('external Team', async () => await root.locator('select[aria-label=Team] option').filter({ hasText: 'Second window' }).count() === 1, 10);
+	await button('Strategy').click();
+	ok('library changes refresh the list while keeping a local draft', await root.getByLabel('Objective', { exact: true }).first().inputValue() === '');
+	await button('Members').click();
+	await root.getByLabel('Remind once for an assigned objective').first().check();
+	await nameItem('Save component…', 'Pair');
+	await confirm('Overwrite');
+	await root.locator('.team-message').filter({ hasText: 'Saved “Pair”' }).waitFor();
+	ok('overwrite replaces one component by name', library().components.length === 1 && library().components[0].value[0].remind);
+	await button('Delete component…').click();
+	await page.locator('.quick-input-list .monaco-list-row:visible').filter({ hasText: 'Pair' }).first().click();
+	await confirm('Delete');
+	await until('component deleted', () => !library().components.length);
+	await button('Delete Team…').click(); await confirm('Delete');
+	await until('personal Team deleted', () => library().teams.length === 1);
+	ok('deleting the component and Team preserves the other window’s entry', library().teams[0].name === 'Second window' && !existsSync(join(H, 'starts')));
+	const first = page;
+	await command('Agents: New Session');
+	page = await until('second project window', () => browser.contexts()[0].pages().find(p => p !== first && p.url().includes('workbench')));
+	await page.locator('.elastic-message-view:visible').first().waitFor({ timeout: 60000 });
+	await navigate('Project', 'Teams');
+	await page.locator('.sona-teams:visible').getByRole('button', { name: 'Save Team as…' }).click();
+	const input = page.locator('.quick-input-widget:visible input').first();
+	await input.fill('Shared planning'); await input.press('Enter');
+	await until('the second window’s save', async () => await root.locator('select[aria-label=Team] option').filter({ hasText: 'Shared planning' }).count() === 1);
+	ok('two open editors share personal Teams', library().teams.length === 2);
+	await command('Agents: Start Team');
+	await page.locator('.quick-input-list .monaco-list-row:visible').filter({ hasText: 'Shared planning' }).first().click();
+	await page.locator('.team-sheet h2').filter({ hasText: 'Shared planning' }).waitFor();
+	await page.locator('.team-sheet').getByRole('button', { name: 'Back to Teams' }).click();
+	ok('the Agents picker reviews the selected Team without launching on cancel', !existsSync(join(H, 'starts')));
 }
 
 async function teams() {
@@ -1900,6 +2030,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages, 25: teams, 26: mixedMeeting })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages, 25: teams, 26: mixedMeeting, 27: launchTeam, 28: personalTeams })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode && process.env.KEEP_TMP !== '1') { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

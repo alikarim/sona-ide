@@ -224,7 +224,7 @@ async function checkoutFor(agent: IKnownAgent, session: string, create: boolean,
 	return engine.agentWorktree(URI.parse(agent.folder).fsPath, session, agent.name, create);
 }
 
-async function inferenceFor(agent: IKnownAgent, engine: IElasticMessageService): Promise<string[] | undefined> {
+export async function inferenceFor(agent: IKnownAgent, engine: IElasticMessageService): Promise<string[] | undefined> {
 	if (agent.host === 'pi' && agent.inference) {
 		throw new Error('This preview session used a Pi model override. Start a Local Model or OpenAI-Compatible Server agent to continue with a managed model.');
 	}
@@ -233,7 +233,7 @@ async function inferenceFor(agent: IKnownAgent, engine: IElasticMessageService):
 	return engine.launchInference(agent.inference, agent.host === 'server');
 }
 
-async function openTerminal(project: IProjectState, agent: IKnownAgent, sessions: IAgentSessions, engine: IElasticMessageService, terminalService: ITerminalService, editorGroupsService: IEditorGroupsService, log: ILogService, others: boolean, checkout?: string, inference?: string[]): Promise<void> {
+export async function openTerminal(project: IProjectState, agent: IKnownAgent, sessions: IAgentSessions, engine: IElasticMessageService, terminalService: ITerminalService, editorGroupsService: IEditorGroupsService, log: ILogService, others: boolean, checkout?: string, inference?: string[], beforeCreate?: () => Promise<void>): Promise<void> {
 	const { mainPart } = editorGroupsService;
 	const beside = others && mainPart.contentDimension.width / (mainPart.count + 1) >= LEAST_WIDTH;
 	const session = sessions.id;
@@ -252,6 +252,10 @@ async function openTerminal(project: IProjectState, agent: IKnownAgent, sessions
 	const reach = supportsReach ? { via: 'sona', target: session + '/' + agent.name } : undefined;
 	const args = startArguments(sessions.home.fsPath, agent.host, agent.name, agent.tasksFrom, checkout, inference, reach);
 	const telemetry = telemetryLaunch(agent.host, args, launch);
+	if (beforeCreate) {
+		try { await beforeCreate(); }
+		catch (error) { release(); throw error; }
+	}
 	const terminal = await terminalService.createTerminal({
 		config: {
 			name: displayName(agent.name),
@@ -329,6 +333,7 @@ export class ContinueAgents extends Disposable implements IWorkbenchContribution
 			for (const [i, agent] of this.sessions.takeInterrupted().entries()) {
 				try {
 					const session = this.sessions.id;
+					if (this.sessions.record?.team && !this.trust.isWorkspaceTrusted()) { throw new Error('Trust the project before resuming Team members.'); }
 					const checkout = await checkoutFor(agent, session, false, this.engine, this.trust);
 					const inference = await inferenceFor(agent, this.engine);
 					if (this.sessions.id !== session) { return; }

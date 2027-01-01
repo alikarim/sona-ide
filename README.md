@@ -34,7 +34,7 @@ Open a project to see six Sona destinations in the Activity Bar. **Agents** incl
 
 ### Teams
 
-Open **Project → Teams** to save a [Team](sona/TEAMS.md) with reusable Context, Members, Strategy and Orchestration. Try the Frontend feature starter to see how the same member can own a stage, send meeting questions and delegate work. The preview checks the setup and saves a personal copy. Starting agents and scheduling meetings remain separate actions.
+Open **Project → Teams** to save a [Team](sona/TEAMS.md) with reusable Context, Members, Strategy and Orchestration. Try the Frontend feature starter to see how the same member can own a stage, send meeting questions and delegate work. Choose **Start Team…** to review providers, task permissions and worktrees before opening terminals. Assign objectives in Plan and enable meetings in Automation. **Save Session as Team…** creates a reusable draft from your current setup.
 
 ### Local models and servers
 

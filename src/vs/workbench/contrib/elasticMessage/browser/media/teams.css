@@ -29,11 +29,16 @@
 }
 
 .sona-teams .team-header .team-row {
-	align-items: end;
+	margin-bottom: 8px;
 }
 
 .sona-teams .team-header label {
-	flex: 1 1 170px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	white-space: nowrap;
+	flex: 0 1 300px;
+	margin: 0;
 }
 
 .sona-teams .team-status {
@@ -149,4 +154,19 @@
 .sona-teams :is(button, input, select, textarea):focus-visible {
 	outline: 1px solid var(--vscode-focusBorder);
 	outline-offset: 2px;
+}
+
+.sona-teams .team-header h2 {
+	margin: 0;
+	flex: 0 0 auto;
+}
+
+.sona-teams .team-header select {
+	flex: 1;
+	width: auto;
+	margin: 0;
+}
+
+.sona-teams .team-entry > .team-check {
+	margin-right: 16px;
 }

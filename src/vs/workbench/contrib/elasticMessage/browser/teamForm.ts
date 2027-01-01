@@ -25,8 +25,8 @@ export class TeamForm extends DisposableStore {
 		this.add(addDisposableListener(control, 'input', () => { update(control.value); this.changed(false); }));
 	}
 
-	select(parent: HTMLElement, label: string, value: string, options: readonly { id: string; label: string }[], update: (s: string) => void): HTMLSelectElement {
-		const field = append(parent, $('label', undefined, label));
+	select(parent: HTMLElement, label: string, value: string, options: readonly { id: string; label: string }[], update: (s: string) => void, showLabel = true): HTMLSelectElement {
+		const field = append(parent, $('label', undefined, showLabel ? label : ''));
 		const select = append(field, $<HTMLSelectElement>('select', { 'aria-label': label }));
 		if (!options.some(o => o.id === value)) { append(select, $('option', { value }, value ? 'Missing · ' + value : 'Choose…')); }
 		for (const o of options) { append(select, $('option', { value: o.id }, o.label)); }
@@ -78,13 +78,14 @@ export class TeamForm extends DisposableStore {
 				const item = this.entry(parent, '@' + m.slot, members, i);
 				const row = append(item, $('.team-grid'));
 				this.button(row, 'Rename slot…', () => rename('slot', m.slot));
-				this.select(row, 'Role', m.role, env.roles.map(r => ({ id: r.id, label: r.name })), s => { m.role = s; this.changed(false); });
+				this.select(row, 'Role', m.role, [{ id: 'none', label: 'No specialist role' }, ...env.roles.map(r => ({ id: r.id, label: r.name }))], s => { m.role = s; this.changed(false); });
 				this.select(row, 'Host', m.host, HOSTS, s => { m.host = s; m.model = ''; this.changed(true); });
 				if (m.host === 'model' || m.host === 'server') {
 					const models = env.models.filter(v => (v.runtime === 'API') === (m.host === 'server'));
 					this.select(row, 'Configured model', m.model, models.map(v => ({ id: v.id, label: v.name })), s => { m.model = s; this.changed(false); });
 				}
 				this.toggle(item, 'Separate Git worktree', m.isolated, b => m.isolated = b);
+				this.toggle(item, 'Remind once for an assigned objective', !!m.remind, b => m.remind = b);
 				this.references(item, 'Accept tasks from', m.tasksFrom, slots.filter(s => s !== '@' + m.slot));
 			});
 			this.button(parent, 'Add member', () => {
@@ -115,12 +116,16 @@ export class TeamForm extends DisposableStore {
 		} else {
 			const { meetings, alerts } = orchestration;
 			const schedules = [{ id: 'manual', label: 'Manual' }, { id: 'once', label: 'Once after start' }, { id: 'interval', label: 'Recurring' }];
-			append(parent, $('p.detail', undefined, 'Meetings use a separate sender and a human facilitator. Schedules are relative to session start.'));
+			append(parent, $('p.detail', undefined, 'Choose a worker to send questions. Orchestrator minutes require a configured review model. Schedules are relative to session start.'));
 			meetings.forEach((m, i) => {
 				const item = this.entry(parent, 'Meeting ' + (i + 1), meetings, i);
 				const row = append(item, $('.team-grid'));
 				this.text(row, 'Meeting name', m.name, s => m.name = s);
-				field(row, 'Sender', m.sender, slots, s => m.sender = s);
+				field(row, 'Sender', m.sender ?? '', slots, s => m.sender = s);
+				this.select(row, 'Facilitator', m.facilitator ?? 'human', [{ id: 'human', label: 'Human' }, { id: 'orchestrator', label: 'Orchestrator' }], s => {
+					m.facilitator = s === 'human' ? 'human' : 'orchestrator';
+					this.changed(false);
+				});
 				field(row, 'Rounds', String(m.rounds), ['1', '2'], s => m.rounds = s === '1' ? 1 : 2);
 				this.select(row, 'Schedule', m.when, schedules, s => { m.when = s as typeof m.when; this.changed(true); });
 				if (m.when !== 'manual') { this.text(row, m.when === 'once' ? 'Delay (minutes)' : 'Every (minutes)', String(m.minutes), s => m.minutes = Number(s)); }

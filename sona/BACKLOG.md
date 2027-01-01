@@ -29,7 +29,7 @@ Ideas for Sona that are not decided or designed yet.
 
 ## Teams
 
-[Project → Teams](TEAMS.md) previews a personal configuration and saves named copies of four components. The next step is a launch sheet that resolves one snapshot, checks current capabilities and shows the proposed permissions before starting any member. Preserve enough state to recover a partial launch. Capture settings from existing sessions without copying live requests, grants, schedules or results.
+[Project → Teams](TEAMS.md) supports personal components, reviewed launches, explicit recovery of pending members and session capture. Before sharing Teams through a repository, define a portable format and require a trusted workspace and a visible review of imported instructions, permissions and automation.
 
 Keep group membership separate from delegation rights. Move meeting questions and approved Orchestrator asks to the paired client before removing the worker sender. Compare Teams against the same external evaluation cases before recommending configurations.
 

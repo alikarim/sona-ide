@@ -22,6 +22,7 @@ import { IWorkspaceTrustManagementService } from '../../../../platform/workspace
 import { IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IPlan, checkPlan, emptyPlan, validPlan } from './plan.js';
+import { snapshotShape, TeamSnapshot } from './teamSchema.js';
 import { HOSTS, isAgentName, supportsWorktree } from './agentNames.js';
 import { ILifecycleService, StartupKind } from '../../../services/lifecycle/common/lifecycle.js';
 
@@ -60,6 +61,7 @@ export interface IKnownAgent {
 
 /** What Sona keeps about a session beside the store of the engine. A plan can be saved before the first agent starts. */
 export interface ISessionRecord {
+	readonly team?: TeamSnapshot;
 	readonly folders: readonly string[];
 	readonly used: number;
 	readonly agents: readonly IKnownAgent[];
@@ -95,6 +97,8 @@ export interface IAgentSessions {
 	readonly record: ISessionRecord | undefined;
 	/** The agents to start again because the person continues this session. Answers once. */
 	takeInterrupted(): readonly IKnownAgent[];
+	installTeam(team: TeamSnapshot, agents: readonly IKnownAgent[], plan: IPlan, current: () => boolean): Promise<void>;
+	advanceTeam(team: TeamSnapshot, name: string, step: 'prepared' | 'launch', current: () => boolean): Promise<void>;
 	remember(agent: IKnownAgent, prepare?: () => Promise<void>): Promise<void>;
 	noteRunning(names: readonly string[]): void;
 	setRemoved(names: readonly string[]): void;
@@ -122,11 +126,18 @@ export function isRecord(record: unknown): record is ISessionRecord {
 	const all = <T>(value: unknown, is: (one: T) => boolean) => Array.isArray(value) && value.every(is);
 	const folder = (value: unknown) => { try { return text(value) && URI.parse(value, true).scheme === Schemas.file; } catch { return false; } };
 	const work = (value: Partial<IAgentWork> | undefined) => value === undefined || !!value && [value.role, value.roleId ?? '', value.instructions ?? '', value.reviewRound ?? '', value.objective, value.doneWhen].every(text) && (value.planTask === undefined || Number.isSafeInteger(value.planTask) && value.planTask > 0) && [value.remind, value.reached ?? false, value.reminded ?? false].every(is => typeof is === 'boolean');
-	const { folders, used, agents, running, removed, goal, plan } = (record ?? {}) as Partial<ISessionRecord>;
+	const { folders, used, agents, running, removed, goal, plan, team } = (record ?? {}) as Partial<ISessionRecord>;
 	return all(folders, folder) && !!folders?.length && typeof used === 'number' && all(running, isAgentName) && all(removed, isAgentName) && text(goal ?? '') && (plan === undefined || validPlan(plan))
-		&& Array.isArray(agents) && new Set(agents.map(agent => agent?.name)).size === agents.length
+		&& Array.isArray(agents) && (team === undefined || snapshotShape(team)
+			&& [team.pending, team.prepared].every(list => new Set(list).size === list.length && list.every(name => agents.some(a => a?.name === name))))
+		&& new Set(agents.map(agent => agent?.name)).size === agents.length
 		// It works in a folder of the session, which the list shows, and nowhere else.
 		&& all<IKnownAgent>(agents, agent => !!agent && (agent.isolated === undefined || agent.isolated === false || agent.isolated === true && supportsWorktree(agent.host)) && (agent.inference === undefined || ['model', 'server', 'pi'].includes(agent.host) && typeof agent.inference === 'string' && /^[a-f0-9]{24}$/.test(agent.inference)) && isAgentName(agent.name) && HOSTS.some(({ id }) => id === agent.host) && all(agent.tasksFrom, isAgentName) && folders.includes(agent.folder) && isPlainFolder(URI.parse(agent.folder)) && work(agent.work));
+}
+
+export function memberContext(record: ISessionRecord | undefined, name: string): string {
+	const template = record?.team?.template;
+	return template?.members.some(m => m.slot === name) ? template.context : '';
 }
 
 /** A terminal puts something else in place of `${...}` in its folder, so an agent would not work where Sona says. */
@@ -218,7 +229,7 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		const record = await this.read(id);
 		this._id = id;
 		this._record = record;
-		this.interrupted = start && record ? record.agents.filter(agent => record.running.includes(agent.name)) : [];
+		this.interrupted = start && record ? record.agents.filter(agent => record.running.includes(agent.name) && !record.team?.pending.includes(agent.name)) : [];
 		this.starting.clear();
 		this.interrupted.forEach(({ name }) => this.starting.add(name));
 		this.storageService.store(SESSION, id, StorageScope.WORKSPACE, StorageTarget.MACHINE);
@@ -324,15 +335,45 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		return agents;
 	}
 
+	/** No existing plan, roster or automation is replaced. The entire reviewed
+	 * configuration is committed with one atomic record write before launching. */
+	async installTeam(team: TeamSnapshot, agents: readonly IKnownAgent[], plan: IPlan, current: () => boolean): Promise<void> {
+		checkPlan(plan);
+		await this.change(before => {
+			if (this._record || !current() || !this.trustService.isWorkspaceTrusted() ||
+				!isRecord({ ...before, team, agents, plan }) || !equals(team.pending, agents.map(a => a.name))) {
+				throw new Error('The session changed or is in use. Choose a new session and review the Team again.');
+			}
+			return { team, agents, plan };
+		}, true, async () => {
+			if (await this.fileService.exists(joinPath(this.home, RECORD))) { throw new Error('This session already has a record. Choose a new session.'); }
+		});
+	}
+
+	async advanceTeam(team: TeamSnapshot, name: string, step: 'prepared' | 'launch', current: () => boolean): Promise<void> {
+		await this.change(before => {
+			const member = before.agents.find(a => a.name === name);
+			if (!current() || !this.trustService.isWorkspaceTrusted() || before.team !== team || !team.pending.includes(name) || before.removed.includes(name) ||
+				!member || (step === 'prepared' ? !member.isolated || team.prepared.includes(name) : !!member.isolated !== team.prepared.includes(name))) {
+				throw new Error('The Team changed. Review the remaining members before continuing.');
+			}
+			return { team: step === 'prepared' ? { ...team, prepared: [...team.prepared, name] } :
+				{ ...team, pending: team.pending.filter(n => n !== name) } };
+		});
+	}
+
 	remember(agent: IKnownAgent, prepare?: () => Promise<void>): Promise<void> {
-		this.starting.add(agent.name);
 		return this.change(({ folders, agents }) => {
 			const work = agent.work ?? agents.find(({ name }) => name === agent.name)?.work;
 			return {
 				folders: [...new Set([...folders, agent.folder])],
 				agents: [...agents.filter(({ name }) => name !== agent.name), work ? { ...agent, work } : agent]
 			};
-		}, false, prepare).catch(error => { this.starting.delete(agent.name); throw error; });
+		}, false, async () => {
+			if (this._record?.team?.pending.includes(agent.name)) { throw new Error('Resume the pending launch from Teams.'); }
+			this.starting.add(agent.name);
+			await prepare?.();
+		}).catch(error => { this.starting.delete(agent.name); throw error; });
 	}
 
 	noteRunning(names: readonly string[]): void {

@@ -7,7 +7,7 @@ import { Composer } from './composer.js';
 import { candidateDiff } from './candidateDiff.js';
 import { candidateDesign } from './candidateDesign.js';
 import { URI } from '../../../base/common/uri.js';
-import { agentWorktree, inspectWorktree, listenerWorktrees } from './agentWorktree.js';
+import { agentWorktree, inspectWorktree, listenerWorktrees, teamBase } from './agentWorktree.js';
 import { measureReview } from './telemetryMetrics.js';
 import { InferencePool } from './inference.js';
 import type { IModelSettings } from '../common/inference.js';
@@ -26,7 +26,7 @@ import { equals } from '../../../base/common/objects.js';
 import { join } from '../../../base/common/path.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
-import { IElasticMessageService, IEmAgent, IEmDraft, IProcessReport, IEmMessage, IEmPage, IEmRequest, IEmState, SESSION_ID } from '../common/elasticMessage.js';
+import { IElasticMessageService, IEmAgent, IEmDraft, IProcessReport, IEmMessage, IEmPage, IEmRequest, IEmState, ITeamHost, SESSION_ID } from '../common/elasticMessage.js';
 import { TelemetryCollector } from './telemetryCollector.js';
 import { listProcesses, parse as parseProcesses } from './agentCommands.js';
 import { ListenerDirectories, ProcessInventory, scanProcesses } from './processInventory.js';
@@ -447,8 +447,25 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		});
 	}
 
-	agentWorktree(folder: string, session: string, name: string, create: boolean) {
-		return agentWorktree(folder, session, name, create);
+	async checkTeam(folder: string, session: string, hosts: readonly ITeamHost[]) {
+		for (const entry of hosts) {
+			if (entry.inference) {
+				await this.inference.checkLaunch(entry.inference, entry.host === 'server');
+				continue;
+			}
+			if (!['claude', 'codex', 'agy', 'pi'].includes(entry.host)) { throw new Error('Unsupported Team host.'); }
+			const executable = await Promise.all((process.env['PATH'] ?? '').split(':').filter(p => p.startsWith('/')).map(async dir => {
+				const file = join(dir, entry.host);
+				try { await promises.access(file, constants.X_OK); return (await promises.stat(file)).isFile(); }
+				catch { return false; }
+			}));
+			if (!executable.some(Boolean)) { throw new Error('Cannot find ' + entry.host + ' on PATH for @' + entry.name + '. Remap the provider or install it.'); }
+		}
+		return teamBase(folder, session, hosts.filter(m => m.isolated));
+	}
+
+	agentWorktree(folder: string, session: string, name: string, create: boolean, expectedHead?: string) {
+		return agentWorktree(folder, session, name, create, expectedHead);
 	}
 
 	getMergeBuild(folder: string, source: string, target: string) {

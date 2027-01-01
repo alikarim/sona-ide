@@ -3,10 +3,13 @@ import * as assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { HOSTS, supportsWorktree } from '../../browser/agentNames.js';
 import { STANDARD_ROLES } from '../../browser/agentRoles.js';
+import { isRecord } from '../../browser/agentSessions.js';
+import { captureTeam, initialAutomation, pendingMembers } from '../../browser/teamSession.js';
+import { roleUpdate } from '../../browser/goalFields.js';
 import { unavailable } from '../../browser/eventRules.js';
 import { IProjectSnapshot, observed } from '../../browser/projectState.js';
 import { Library, parseLibrary, revisedLibrary } from '../../browser/teamLibrary.js';
-import { prepareTeam, renameBinding, starterTeams, Team, TeamEnvironment } from '../../browser/teams.js';
+import { prepareTeam, renameBinding, starterTeams, Team, TeamEnvironment, validateTemplate } from '../../browser/teams.js';
 
 suite('Teams', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -30,6 +33,17 @@ suite('Teams', () => {
 		assert.deepStrictEqual(team, original);
 	});
 
+	test('checking or refreshing a role keeps the Team context that was approved for the session', () => {
+		const [, team] = starterTeams();
+		const work = prepareTeam(team, env).members[0].work;
+		assert.strictEqual(roleUpdate(work, env.roles, env.context, team.context), undefined);
+		const roles = env.roles.map(r => ({ ...r, instructions: 'New role instructions' }));
+		const update = roleUpdate(work, roles, env.context, team.context);
+		assert.ok(update?.instructions?.includes('New role instructions'));
+		assert.ok(update?.instructions?.includes('narrow layouts'));
+		assert.throws(() => roleUpdate(work, roles, '## interface\nConflict', team.context), /Both contexts/);
+	});
+
 	test('a planning team works without Git or a configured model', () => {
 		const planning = starterTeams()[2];
 		const preview = prepareTeam(planning, { ...env, gitRoot: false });
@@ -40,7 +54,7 @@ suite('Teams', () => {
 
 	test('validates slot references, ownership, stage order, schedules and budgets as one unit', () => {
 		const changes: ((team: Team) => void)[] = [
-			t => t.members[0].slot = 'builder', t => t.members[0].slot = 'sona', t => t.members[0].role = 'missing',
+			t => t.members[2].role = 'architect', t => t.members[0].slot = 'builder', t => t.members[0].slot = 'sona', t => t.members[0].role = 'missing',
 			t => t.members[0].tasksFrom.push('@lead'), t => t.members[1].tasksFrom.push('@lead'), t => t.members[1].tasksFrom.push('@unknown'),
 			t => t.strategy.stages[0].owner = 'lead', t => t.strategy.stages[1].reviewers = ['@builder'],
 			t => t.strategy.stages[0].needs = ['build'], t => t.strategy.stages[1].needs = ['bad'],
@@ -137,5 +151,93 @@ suite('Teams', () => {
 			{ ...empty, components: [{ kind: 'context', name: 'x', value: {} }] }]) {
 			assert.throws(() => parseLibrary(JSON.stringify(data)));
 		}
+	});
+
+	test('validates reusable parts independently and resolves bindings at composition', () => {
+		const [, team] = starterTeams();
+		team.members[0].role = 'custom';
+		validateTemplate(team);
+		assert.throws(() => prepareTeam(team, env), /role/);
+		team.members.length = 0;
+		validateTemplate(team, 'strategy');
+		validateTemplate(team, 'orchestration');
+		assert.throws(() => validateTemplate(team, 'members'), /members/);
+		team.strategy.stages.length = 0;
+		validateTemplate(team, 'orchestration');
+		team.orchestration.meetings[0].attendees = ['bad'];
+		assert.throws(() => validateTemplate(team, 'orchestration'), /worker slot/);
+	});
+
+	test('legacy optional fields and unbound senders survive save, with a worker required to start', () => {
+		const [, team] = starterTeams();
+		const m = team.orchestration.meetings[0];
+		delete team.members[0].remind;
+		delete m.sender;
+		validateTemplate(team);
+		assert.deepStrictEqual(revisedLibrary(empty, team).teams[0], team);
+		assert.throws(() => prepareTeam(team, env), /worker sender/);
+		m.sender = '@lead';
+		m.when = 'once';
+		m.minutes = 0;
+		assert.throws(() => validateTemplate(team), /Delay must be/);
+		m.when = 'interval';
+		assert.throws(() => validateTemplate(team), /Interval must be/);
+		m.minutes = 5;
+		m.facilitator = 'orchestrator';
+		team.members[1].remind = true;
+		const result = prepareTeam(team, env, { session: 'abcd1234', branch: 'trunk' });
+		assert.strictEqual(result.plan.tasks[1].mr?.target, 'trunk');
+		assert.strictEqual(result.plan.tasks[1].mr?.source, 'sona/abcd1234/builder');
+		assert.deepStrictEqual(result.members.map(a => a.work.remind), [false, true, false]);
+		assert.strictEqual(result.rules[0].meeting?.facilitator, 'orchestrator');
+		assert.throws(() => prepareTeam(team, env, { session: 'abcd1234', branch: '' }));
+	});
+
+	test('deletion and component replacement require the exact previous value', () => {
+		const [team] = starterTeams();
+		const a = { kind: 'context', name: 'Standards', value: 'First' } as const;
+		const b = { ...a, value: 'Second' };
+		const first = revisedLibrary(revisedLibrary(empty, team), a);
+		const second = revisedLibrary(first, b, a);
+		assert.throws(() => revisedLibrary(second, a, a), /changed/);
+		assert.throws(() => revisedLibrary(second, undefined, a), /changed/);
+		const remaining = revisedLibrary(second, undefined, b);
+		assert.deepStrictEqual(remaining.teams, [team]);
+		assert.throws(() => revisedLibrary(remaining, undefined, b), /changed/);
+		assert.deepStrictEqual(revisedLibrary(remaining, undefined, team), empty);
+	});
+
+	test('session snapshots restore paused configuration and capture strips runtime state', () => {
+		const [, template] = starterTeams();
+		const meeting = template.orchestration.meetings[0];
+		meeting.when = 'once';
+		meeting.minutes = 12;
+		meeting.facilitator = 'orchestrator';
+		template.members[1].remind = true;
+		const started = 1700000000000;
+		const team = { template, started, branch: 'private-base', head: 'c'.repeat(40), pending: ['builder'], prepared: ['builder'] };
+		const { schedules, review } = initialAutomation(team);
+		assert.ok(!review.enabled && schedules.every(s => !s.enabled && !s.count));
+		assert.strictEqual(schedules[0].next, started + 720000);
+		const { members, plan } = prepareTeam(template, env, { session: 'abcd1234', branch: team.branch });
+		const folder = 'file:///secret';
+		const record = { team, folders: [folder], used: started, agents: members.map(a => ({ ...a, folder })), running: ['lead'], removed: [], plan };
+		assert.ok(isRecord(JSON.parse(JSON.stringify(record))));
+		assert.deepStrictEqual(pendingMembers(record, team), [record.agents[1]]);
+		assert.throws(() => pendingMembers({ ...record, agents: record.agents.map(a => ({ ...a, tasksFrom: [] })) }, team), /changed/);
+		assert.throws(() => pendingMembers({ ...record, removed: ['builder'] }, team), /changed/);
+		assert.ok(!isRecord({ ...record, team: { ...team, pending: ['unknown'] } }));
+		assert.ok(!isRecord({ ...record, team: { ...team, head: '../fake' } }));
+		const extra = { ...schedules[1], action: 'instruct_agent' as const, name: 'Private', text: 'private instructions' };
+		const { team: copy, skipped } = captureTeam(record, [...schedules, extra], review, started + 60001);
+		assert.deepStrictEqual(skipped, ['Private']);
+		assert.strictEqual(copy.orchestration.meetings[0].minutes, 11);
+		assert.strictEqual(copy.orchestration.meetings[0].facilitator, 'orchestrator');
+		assert.strictEqual(copy.orchestration.alerts[0].target, 'stage-2');
+		assert.strictEqual(copy.members[1].remind, true);
+		assert.deepStrictEqual(copy.strategy.stages[1].needs, ['stage-1']);
+		assert.ok(![team.head, team.branch, folder, 'abcd1234', 'private instructions', 'next', String(started)].some(t => JSON.stringify(copy).includes(t)));
+		validateTemplate(copy);
+		assert.strictEqual(captureTeam(record, schedules, review, started + 720000).team.orchestration.meetings[0].when, 'manual');
 	});
 });

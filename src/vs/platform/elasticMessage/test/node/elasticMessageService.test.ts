@@ -286,6 +286,14 @@ suite('ElasticMessageService', () => {
 		await assert.rejects(channel.call('window:1', 'getTelemetry', ['abcd', 501]));
 		await assert.rejects(channel.call('window:1', 'stopTelemetry', ['efgh']));
 		await assert.rejects(channel.call('window:1', 'getMessages', ['abcd', -1]));
+		const member = { name: 'builder', host: 'pi', isolated: true, prepared: false };
+		assert.strictEqual(await channel.call('window:1', 'checkTeam', ['/shop', 'abcd', [member]]), true);
+		await assert.rejects(channel.call('window:2', 'checkTeam', ['/shop', 'abcd', [member]]));
+		await assert.rejects(channel.call('window:1', 'checkTeam', ['/other', 'abcd', [member]]));
+		for (const members of [[], [member, member], [{ ...member, host: '../bin' }], [{ ...member, host: 'model', inference: 'a'.repeat(24) }], [{ ...member, name: '../x' }]]) {
+			await assert.rejects(channel.call('window:1', 'checkTeam', ['/shop', 'abcd', members]));
+		}
+		await assert.rejects(channel.call('window:1', 'agentWorktree', ['/shop', 'abcd', 'test', true, '--bad']));
 		await assert.rejects(channel.call('window:1', 'agentWorktree', ['/other', 'abcd', 'test', true]));
 		await assert.rejects(channel.call('window:1', 'getCandidateDiff', ['/other', 'a', 'b', 'a'.repeat(40)]));
 		await assert.rejects(channel.call('window:1', 'getCandidateDiff', ['/shop', 'a', 'b', 'HEAD']));
