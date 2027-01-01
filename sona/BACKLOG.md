@@ -4,9 +4,9 @@ Ideas for Sona that are not decided or designed yet.
 
 ## An agent asks for another visible agent
 
-**Seen on 2026-12-27.** A Codex agent made a helper with its own `spawn_agent`, and listed it next to the other agents as an equal one. It is not one: it runs hidden inside the agent that made it. Sona does not show it, nobody can write to it or give it a task, and it ends with its maker.
+A helper that Codex creates with `spawn_agent` has no separate entry in Sona. Other agents cannot send it messages or assign it tasks through Elastic Message.
 
-**Wanted.** An agent can ask for a real agent: with its own terminal in Sona, a name, a place in the list, and messages and tasks over Elastic Message like every other.
+Let an agent ask the user to start a teammate with its own visible terminal, name and Elastic Message inbox.
 
 **How it could work**
 
@@ -35,15 +35,9 @@ Group Chat, Meetings and approved Orchestrator questions support the paired `son
 
 ## Goals for agents
 
-**The idea, 2026-12-27.** Every agent knows its context from the top down: the goal of the whole project, the part it belongs to, its own role, its goals and objectives. This has a proper structure. Sona makes it hold in an efficient way and reminds the agents, by a schedule, in a loop or otherwise.
+Agents can lose track of the project goal or stop while an objective is still open. Sona already supports a session goal, customizable roles and an objective with a completion criterion for each agent. You can enable a single reminder for an idle agent. See [Goals and roles: what each agent is there for](../README.md#goals-and-roles-what-each-agent-is-there-for).
 
-**Why.** Agents drift away from what they were to do, and they often become idle.
-
-Events now supports triggers and one-time or recurring schedules. The supervised Orchestrator reviews project changes. [Meetings](README.md#meetings) supports agenda-based check-ins, follow-ups and minutes.
-
-**Built first**: the goal of a session, and role, objective and "reached when" for each agent; one reminder at most, off by default. See "Goals" in the README.
-
-**Then:** roles with instructions, chosen from a list, and a page to write them. See "Roles" in the README.
+Use Events for triggers and one-time or recurring schedules. The supervised Orchestrator reviews project changes. [Meetings](README.md#meetings) supports agenda-based check-ins, follow-ups and minutes.
 
 **Left out for now**
 
@@ -62,11 +56,13 @@ The Tasks page shows requests between agents. The Plan page now holds the person
 - All sessions of a project together.
 - What an agent used of the person's plan for a task. The programs do not say it for each task.
 
+When reviewing a [Goal planning](README.md#goal-planning) proposal, how often do people need to add missing requirements, remove unnecessary tasks or correct dependencies? How often does verification reveal follow-up work?
+
 ## More for the Monitor page
 
-Built first on 2026-12-27; see "Monitor" in the README. Left out for now:
+See [Monitor: what is going on](../README.md#monitor-what-is-going-on) for current capabilities.
 
-- Verify live tool activity and subagent lifecycles. Looked up on 2026-12-27, not tried with real agents:
+- Verify which tool and subagent events Sona can observe during live sessions.
   - Claude Code has the hooks `SubagentStart` and `SubagentStop` (`agent_id`, `agent_type`), `PreToolUse` with `tool_name`, and at `Stop` a list `background_tasks`. Its documentation does not say whether background subagents are in that list.
   - Codex's app server has items `subAgentActivity` (started, interacted, interrupted, completed) and `collabAgentToolCall` with the state of each agent, in the types that version 0.180.0 writes.
   - Our adapters leave subagents out on purpose, because messages go to the main conversation. That stays. They would only note names, counts and times for Sona, in a file of the session, and nothing in the protocol.
@@ -78,7 +74,3 @@ Built first on 2026-12-27; see "Monitor" in the README. Left out for now:
 
 - Exercise the opt-in Developer ID build and notarization with a distribution certificate on a release Mac. See [release checks](RELEASE.md).
 - Session subscriptions check project folders reported by the main process, reject mismatched stored sessions and limit calls per window. Sona-managed workspace windows are bound to their session by the workspace path reported by the main process. In ordinary folder windows a compromised renderer with access to the same project may still select another inactive session of that project. A stronger boundary would require main-process ownership of session selection.
-
-## An agent that proposes a plan
-
-[Goal planning](README.md#goal-planning) supports manual and model-assisted proposals, review, Team formation and assignment through Plan. Measure how often people correct missing requirements, unnecessary work or dependencies before adoption, and how often the recorded verification results lead to follow-up work.

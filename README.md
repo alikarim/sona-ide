@@ -287,7 +287,6 @@ The aim: **you say what is to be achieved, several agents work on it, and at any
 The next ideas, none of them promised:
 
 - **See deeper:** what an agent does at this moment, and its subagents.
-- **A planner:** an agent proposes objectives and roles. You change and approve them before anyone gets one.
 - **Agents that outlive the window:** they work on after Sona quits.
 
 The [backlog](sona/BACKLOG.md) and the [notes on sessions](sona/README.md#agents-in-terminals) say more.
@@ -303,4 +302,4 @@ Sona is a changed copy of [Code - OSS](https://github.com/microsoft/vscode), the
 ## License
 
 - **Code - OSS**, with the few files of it that Sona changes: [MIT License](LICENSE.txt), Copyright (c) Microsoft Corporation. Notices of other parts: [ThirdPartyNotices.txt](ThirdPartyNotices.txt).
-- **Sona's own files**, which are `sona/`, `src/vs/platform/elasticMessage/`, `src/vs/workbench/contrib/elasticMessage/`, this file, `CONTRIBUTING.md`, `SECURITY.md`, and the swan wherever it stands (`sona/icon.sh` names the files): [Apache License 2.0](sona/LICENSE), Copyright 2026 Ali Karim and contributors.
+- **Sona's own files**, which are `sona/`, `src/vs/platform/elasticMessage/`, `src/vs/workbench/contrib/elasticMessage/`, this file, `CONTRIBUTING.md`, `SECURITY.md`, and the swan wherever it stands (`sona/icon.sh` names the files): [Apache License 2.0](sona/LICENSE), Copyright 2026–2027 Ali Karim and contributors.
