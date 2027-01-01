@@ -15,6 +15,9 @@ await build({
 });
 await copyFile(join(here, 'merge-check.sh'), join(bin, 'merge-check'));
 await chmod(join(bin, 'merge-check'), 0o755);
+await copyFile(join(here, 'check-task.mjs'), join(bin, 'check-task.mjs'));
+await copyFile(join(here, 'task-check.sh'), join(bin, 'task-check'));
+await chmod(join(bin, 'task-check'), 0o755);
 await copyFile(join(here, 'cli.mjs'), join(bin, 'cli.mjs'));
 if (process.argv[2]) {
 	// Keep the OS shell command installer and existing bin/code links working.

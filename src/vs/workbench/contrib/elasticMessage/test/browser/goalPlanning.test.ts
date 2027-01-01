@@ -1,6 +1,8 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
 import * as assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { generateUuid } from '../../../../../base/common/uuid.js';
+import { IVerificationAttempt } from '../../browser/taskEvidence.js';
 import { briefOf, LONGEST_BRIEF } from '../../browser/agentGoals.js';
 import { scopeWarnings } from '../../browser/verification.js';
 import { STANDARD_ROLES } from '../../browser/agentRoles.js';
@@ -219,6 +221,16 @@ suite('Goal planning', () => {
 		const brief = briefOf(d.goal, { ...agents[1].work, objective: objective(task), doneWhen: criteria(plan, task) });
 		assert.ok(brief.includes('SPEC-001 v1 V-006') && brief.includes('src/enrollment/'));
 		assert.ok(brief.length < LONGEST_BRIEF / 2, String(brief.length));
+		const verification: IVerificationAttempt[] = Array.from({ length: 49 }, (_, i) => ({
+			id: generateUuid(), at: i + 1, verifier: 'You', confirmedBy: 'You', links: task.links!, failureStage: 'implementation',
+			checks: task.checks!.map(check => ({ check, status: 'fail', summary: 'attempt-' + i + ' ' + 'x'.repeat(975) }))
+		}));
+		const repair = { ...task, verification };
+		const next = { ...plan, tasks: [...plan.tasks.slice(0, 5), repair] };
+		checkPlan(next);
+		checkBriefs(d.goal, next, agents, 1);
+		const retry = briefOf(d.goal, { ...agents[1].work, objective: objective(repair), doneWhen: criteria(next, repair) });
+		assert.ok(retry.includes('attempt-48') && !retry.includes('attempt-47') && retry.length < 7000, String(retry.length));
 	});
 
 	test('append preserves prior verification and allocates distinct task and spec IDs', () => {

@@ -1121,6 +1121,10 @@
 .sona-plan .lanes { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 12px; }
 .sona-plan section { flex: 1 0 235px; }
 .sona-plan article, .sona-plan fieldset { border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); border-radius: 8px; padding: 14px; margin: 10px 0; background: var(--vscode-sideBar-background); }
+.sona-plan .scope-warning { color: var(--vscode-editorWarning-foreground); overflow-wrap: anywhere; }
+.sona-plan details { margin: 8px 0; overflow-wrap: anywhere; }
+.sona-plan summary { cursor: pointer; }
+.sona-plan pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
 .sona-plan article p { margin: 7px 0 3px; }
 .sona-plan .tag { font-family: var(--monaco-monospace-font); color: var(--vscode-descriptionForeground); }
 .sona-plan .status { font-weight: 600; color: var(--vscode-descriptionForeground); }

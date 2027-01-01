@@ -22,6 +22,8 @@ import { IWorkspaceTrustManagementService } from '../../../../platform/workspace
 import { IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IPlan, checkPlan, emptyPlan, validPlan } from './plan.js';
+import { preserveHistory } from './taskEvidence.js';
+import { commitId } from '../../../../platform/elasticMessage/common/taskScope.js';
 import { snapshotShape, TeamSnapshot } from './teamSchema.js';
 import { HOSTS, isAgentName, supportsWorktree } from './agentNames.js';
 import { ILifecycleService, StartupKind } from '../../../services/lifecycle/common/lifecycle.js';
@@ -38,6 +40,7 @@ export interface IAgentWork {
 	readonly objective: string;
 	/** Only for objectives explicitly assigned from this session’s plan. */
 	readonly planTask?: number;
+	readonly assignmentBase?: string;
 	readonly reviewRound?: string;
 	/** How one can tell that it is reached. */
 	readonly doneWhen: string;
@@ -108,7 +111,7 @@ export interface IAgentSessions {
 	setRemoved(names: readonly string[]): void;
 	ensureRecord(): Promise<void>;
 	setGoal(goal: string): Promise<void>;
-	savePlan(plan: IPlan, base: IPlan, current?: () => boolean, initialGoal?: string): Promise<void>;
+	savePlan(plan: IPlan, base: IPlan, current?: () => boolean, initialGoal?: string, finish?: { owner: string; work: IAgentWork; passed: boolean }): Promise<void>;
 	publishReminder(agent: string, work: IAgentWork, current: () => boolean, publish: () => Promise<void>): Promise<boolean>;
 	/** Of an agent that was started here. */
 	setWork(agent: string, work: IAgentWork, goal?: string, expected?: IAgentWork, current?: () => boolean): Promise<void>;
@@ -129,7 +132,7 @@ export function isRecord(record: unknown): record is ISessionRecord {
 	const text = (value: unknown): value is string => typeof value === 'string';
 	const all = <T>(value: unknown, is: (one: T) => boolean) => Array.isArray(value) && value.every(is);
 	const folder = (value: unknown) => { try { return text(value) && URI.parse(value, true).scheme === Schemas.file; } catch { return false; } };
-	const work = (value: Partial<IAgentWork> | undefined) => value === undefined || !!value && [value.role, value.roleId ?? '', value.instructions ?? '', value.reviewRound ?? '', value.objective, value.doneWhen].every(text) && (value.planTask === undefined || Number.isSafeInteger(value.planTask) && value.planTask > 0) && [value.remind, value.reached ?? false, value.reminded ?? false].every(is => typeof is === 'boolean');
+	const work = (value: Partial<IAgentWork> | undefined) => value === undefined || !!value && [value.role, value.roleId ?? '', value.instructions ?? '', value.reviewRound ?? '', value.objective, value.doneWhen].every(text) && (value.assignmentBase === undefined || commitId(value.assignmentBase)) && (value.planTask === undefined || Number.isSafeInteger(value.planTask) && value.planTask > 0) && [value.remind, value.reached ?? false, value.reminded ?? false].every(is => typeof is === 'boolean');
 	const { folders, used, agents, running, removed, goal, plan, team } = (record ?? {}) as Partial<ISessionRecord>;
 	return all(folders, folder) && !!folders?.length && typeof used === 'number' && all(running, isAgentName) && all(removed, isAgentName) && text(goal ?? '') && (plan === undefined || validPlan(plan))
 		&& Array.isArray(agents) && (team === undefined || snapshotShape(team)
@@ -287,7 +290,7 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		await this.change(() => ({}));
 	}
 
-	async savePlan(plan: IPlan, base: IPlan, current?: () => boolean, initialGoal?: string): Promise<void> {
+	async savePlan(plan: IPlan, base: IPlan, current?: () => boolean, initialGoal?: string, finish?: { owner: string; work: IAgentWork; passed: boolean }): Promise<void> {
 		checkPlan(plan);
 		if (!this._record && !this.folders().length) {
 			throw new Error('Open a project folder to save a plan.');
@@ -298,7 +301,18 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 				throw new Error('Plan changed. Reopen the current plan and reapply your edits.');
 			}
 			if (initialGoal !== undefined && before.goal && before.goal !== initialGoal) { throw new Error('The session goal changed.'); }
-			return { ...initialGoal !== undefined ? { goal: initialGoal } : {}, plan: before.plan && !equals(scope(before.plan), scope(plan)) ? resetReviews(plan) : plan };
+			preserveHistory(base, plan);
+			// Commit the evidence and release the exact assignment in one queued session write.
+			if (finish && before.agents.find(a => a.name === finish.owner)?.work !== finish.work) { throw new Error('The assignment changed during verification.'); }
+			// A reopened task needs a new assignment. Leave any later objective of the same owner alone.
+			const reopened = new Set(base.tasks.filter(t => t.done && plan.tasks.some(n => n.id === t.id && !n.done)).map(t => t.id));
+			const agents = finish || reopened.size ? before.agents.map(a => {
+				if (finish?.owner === a.name && finish.passed) { return { ...a, work: { ...finish.work, reached: true, reminded: false } }; }
+				if (!a.work || (finish?.owner !== a.name && (!a.work.planTask || !reopened.has(a.work.planTask)))) { return a; }
+				const { role, roleId, instructions } = a.work;
+				return { ...a, work: { role, roleId, instructions, objective: '', doneWhen: '', remind: false } };
+			}) : before.agents;
+			return { agents, ...initialGoal !== undefined ? { goal: initialGoal } : {}, plan: before.plan && !equals(scope(before.plan), scope(plan)) ? resetReviews(plan) : plan };
 		}, true);
 	}
 
@@ -489,7 +503,7 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 
 // Finishing a sibling or opening another review leaves the agreed scope unchanged.
 function scope(plan: IPlan) {
-	return { ...plan, specs: undefined, tasks: plan.tasks.map(t => ({ ...t, done: false, evidence: undefined, mr: t.mr && { ...t.mr, round: undefined } })) };
+	return { ...plan, specs: undefined, tasks: plan.tasks.map(t => ({ ...t, done: false, evidence: undefined, verification: undefined, legacyCompletion: undefined, prerequisiteDecisions: undefined, planningHold: undefined, mr: t.mr && { ...t.mr, round: undefined } })) };
 }
 
 function resetReviews(plan: IPlan): IPlan {

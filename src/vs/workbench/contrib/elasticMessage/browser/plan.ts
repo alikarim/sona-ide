@@ -3,6 +3,7 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+import { blocked, checkHistory, failedBrief, TaskEvidence } from './taskEvidence.js';
 import { checkLine, contractLines, line, TaskContract } from './verification.js';
 import { checkSpecs, IDocument, linked, taskChecks } from './specs.js';
 import { isAgentName } from './agentNames.js';
@@ -16,7 +17,7 @@ export interface IMergeRequest {
 	readonly round?: { readonly id: string; readonly candidate: string; readonly brief?: string; readonly goal: string };
 }
 
-export interface IPlanTask extends TaskContract {
+export interface IPlanTask extends TaskContract, TaskEvidence {
 	readonly id: number;
 	readonly title: string;
 	readonly owner: string;
@@ -104,6 +105,7 @@ export function checkPlan(plan: IPlan): void {
 		}
 	}
 	checkSpecs(plan);
+	checkHistory(plan);
 	if (plan.tasks.some(t => t.done && !t.evidence && needsEvidence(plan, t))) {
 		throw new Error('Record the verification evidence before completing the planned task.');
 	}
@@ -111,7 +113,7 @@ export function checkPlan(plan: IPlan): void {
 }
 
 export function needsEvidence(plan: IPlan, t: IPlanTask): boolean {
-	return !!t.checks?.length || linked(plan, t).some(r => plan.specs?.[r.index].history[0].planningReview !== undefined);
+	return !!t.verification?.length || !!t.legacyCompletion || !!t.checks?.length || linked(plan, t).some(r => plan.specs?.[r.index].history[0].planningReview !== undefined);
 }
 
 export function validPlan(value: unknown): value is IPlan {
@@ -140,32 +142,29 @@ export function sprintTasks(plan: IPlan): Set<number> {
 
 export function criteria(plan: IPlan, t: IPlanTask, includeSubmission = true): string {
 	const references = linked(plan, t).map(({ key, item }) => [key, item.rule, 'Given ' + item.given, 'When ' + item.when, 'Then ' + item.then, item.test && 'Test ' + item.test, item.design && 'Design ' + item.design].filter(Boolean).join(' '));
-	return [t.doneWhen, ...references, ...contractLines(t), ...taskChecks(plan, t).map(c => checkLine(c.key, c.check)), plan.sprintGoal && sprintTasks(plan).has(t.id) && 'Sprint goal: ' + plan.sprintGoal,
+	return [t.doneWhen, failedBrief(plan, t), ...references, ...contractLines(t), ...taskChecks(plan, t).map(c => checkLine(c.key, c.check)), plan.sprintGoal && sprintTasks(plan).has(t.id) && 'Sprint goal: ' + plan.sprintGoal,
 		plan.definition && 'Definition of Done: ' + plan.definition,
 		includeSubmission && t.mr && `Submit ${t.mr.source} into ${t.mr.target} for unanimous review by ${t.mr.reviewers.join(', ')}. Report the commit and checks. Do not merge.`].filter(Boolean).join(' · ');
 }
 
 export function matchesTask(t: IPlanTask, work: IAgentWork | undefined, plan: IPlan = emptyPlan): boolean {
-	return !linked(plan, t).some(r => !r.current) && work?.planTask === t.id && work.objective === objective(t) && work.doneWhen === criteria(plan, t);
+	return !blocked(plan, t) && work?.planTask === t.id && work.objective === objective(t) && work.doneWhen === criteria(plan, t);
 }
 
 export function situation(plan: IPlan, task: IPlanTask, state: IEmState, work: IAgentWork | undefined) {
-	const missing = task.needs.filter(id => !plan.tasks.find(t => t.id === id)?.done);
+	const hold = blocked(plan, task);
 	const agent = state.agents.find(a => a.name === task.owner);
 	if (task.done) {
 		return { status: 'Done', reason: 'Verified by you' };
 	}
-	if (missing.length) {
-		return { status: 'Waiting', reason: 'Waiting for ' + missing.map(id => 'T' + id).join(', ') };
+	if (hold) {
+		return { status: work?.planTask === task.id ? 'Assigned' : 'Waiting', reason: hold };
 	}
 	if (matchesTask(task, work, plan)) {
 		return { status: 'Assigned', reason: work?.reached ? 'Ready for verification' : !state.connected || !agent || agent.state === 'gone' ? 'Owner offline' : 'Current objective' };
 	}
 	if (work?.planTask === task.id && work.objective === objective(task)) {
 		return { status: 'Assigned', reason: 'Criteria changed. Withdraw and reassign.' };
-	}
-	if (linked(plan, task).some(r => !r.current)) {
-		return { status: 'Waiting', reason: 'Edit the task to review updated requirements' };
 	}
 	if (!task.owner) {
 		return { status: 'Waiting', reason: 'Choose an owner' };

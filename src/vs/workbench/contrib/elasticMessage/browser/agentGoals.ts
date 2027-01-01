@@ -9,13 +9,16 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
-import { IEmRequest } from '../../../../platform/elasticMessage/common/elasticMessage.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { IElasticMessageService, IEmRequest } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { LONGEST_BRIEF } from './roleContext.js';
-import { IAgentSessions, IAgentWork, refuseLinks, writeSessionFile } from './agentSessions.js';
-import { IPlan, matchesTask } from './plan.js';
+import { IAgentSessions, IAgentWork, ISessionRecord, refuseLinks, writeSessionFile } from './agentSessions.js';
+import { scopeWarnings } from './verification.js';
+import { IPlan, IPlanTask, matchesTask, situation } from './plan.js';
 import { IProjectState, Observation } from './projectState.js';
 import { IHealthHistory } from './healthHistory.js';
 
@@ -36,6 +39,8 @@ export interface IAgentGoals {
 	setSessionGoal(goal: string, adoption?: { plan: IPlan; base: IPlan; current: () => boolean }): Promise<void>;
 	set(agent: string, goal: string, work: IAgentWork, current?: () => boolean): Promise<void>;
 	setReached(agent: string, reached: boolean): Promise<void>;
+	/** Refresh the brief and reminders after a plan write also changed the objective. */
+	afterObjectiveChange(agent: string, reached: boolean): Promise<void>;
 	/** Wakes an agent that rests, with one short text. It costs a turn. */
 	remind(agent: string, feedback?: string, automatic?: () => boolean, beforePublish?: () => Promise<void>): Promise<void>;
 	/** Rewrite the current assignment without cancelling pending feedback. */
@@ -89,6 +94,16 @@ interface IRest {
 	stopped: boolean;
 }
 
+export function dispatchWarnings(record: ISessionRecord, task: IPlanTask): string[] {
+	const owner = record.agents.find(a => a.name === task.owner);
+	if (!owner || owner.isolated || !task.writeScope?.length) { return []; }
+	return record.agents.flatMap(a => {
+		if (!a.work?.planTask || a.isolated || a.folder !== owner.folder || a.name === owner.name || record.removed.includes(a.name)) { return []; }
+		const other = record.plan?.tasks.find(t => t.id === a.work?.planTask && !t.done && t.owner === a.name);
+		return other ? scopeWarnings([task, other]) : [];
+	});
+}
+
 export class AgentGoals extends Disposable implements IAgentGoals {
 
 	declare readonly _serviceBrand: undefined;
@@ -106,6 +121,9 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 		@IHealthHistory private readonly history: IHealthHistory,
 		@IFileService private readonly fileService: IFileService,
 		@ILogService private readonly logService: ILogService,
+		@IElasticMessageService private readonly engine: IElasticMessageService,
+		@IDialogService private readonly dialogs: IDialogService,
+		@IWorkspaceTrustManagementService private readonly trust: IWorkspaceTrustManagementService,
 	) {
 		super();
 		this._register(sessions.onDidChange(() => { this.rests.clear(); this._onDidChange.fire(); }));
@@ -155,8 +173,27 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 		const others = goal !== this.goal;
 		const before = this.workOf(agent);
 		const same = before && before.objective === work.objective && before.doneWhen === work.doneWhen && (!work.planTask || work.planTask === before.planTask);
+		// Manual assignment, Assign & start and approved Orchestrator assignments share this guard.
+		if (work.planTask && !same) {
+			const record = this.sessions.record;
+			const task = record?.plan?.tasks.find(t => t.id === work.planTask);
+			const owner = record?.agents.find(a => a.name === agent);
+			if (!record?.plan || !task || task.owner !== agent || !owner || !matchesTask(task, work, record.plan)) { throw new Error('Review the current task before assigning.'); }
+			const prior = current;
+			current = () => (!prior || prior()) && this.trust.isWorkspaceTrusted() && this.sessions.record === record &&
+				situation(record.plan!, task, this.project.snapshot.state, before).status === 'Ready';
+			if (!current()) { throw new Error('The assignment is no longer ready in this trusted project.'); }
+			const warnings = dispatchWarnings(record, task);
+			if (warnings.length && !(await this.dialogs.confirm({ type: 'warning', message: 'Overlapping writes in a shared checkout',
+				detail: [URI.parse(owner.folder).fsPath, ...warnings].join('\n'), primaryButton: 'Assign anyway' })).confirmed) {
+				throw new Error('Assignment cancelled.');
+			}
+			if (!current()) { throw new Error('The assignment changed during confirmation.'); }
+			const checkout = await this.engine.getTaskCheckout(URI.parse(owner.folder).fsPath, this.sessions.id, owner.name, { isolated: !!owner.isolated, paths: [] });
+			work = { ...work, assignmentBase: checkout.head };
+		}
 		// What was reached, and that it was reminded, belongs to the objective before.
-		await this.sessions.setWork(agent, { ...work, planTask: work.planTask ?? (same ? before.planTask : undefined), reviewRound: work.reviewRound ?? (same ? before.reviewRound : undefined), reached: same && before.reached, reminded: same && !others && before.reminded }, goal, undefined, current);
+		await this.sessions.setWork(agent, { ...work, planTask: work.planTask ?? (same ? before.planTask : undefined), assignmentBase: work.assignmentBase ?? (same ? before.assignmentBase : undefined), reviewRound: work.reviewRound ?? (same ? before.reviewRound : undefined), reached: same && before.reached, reminded: same && !others && before.reminded }, goal, undefined, current);
 		if (!same || others) {
 			this.rests.delete(agent);
 		}
@@ -171,12 +208,16 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 		const work = this.workOf(agent);
 		if (work) {
 			await this.sessions.setWork(agent, { ...work, reached, reminded: false }, undefined, work);
-			if (reached) { this.history.record(agent, 'reached'); }
-			this.rests.delete(agent);
-			await this.prepare(agent);
-			this.look();
-			this._onDidChange.fire();
+			await this.afterObjectiveChange(agent, reached);
 		}
+	}
+
+	async afterObjectiveChange(agent: string, reached: boolean): Promise<void> {
+		if (reached) { this.history.record(agent, 'reached'); }
+		this.rests.delete(agent);
+		await this.prepare(agent);
+		this.look();
+		this._onDidChange.fire();
 	}
 
 	private outdated(name: string, work: IAgentWork): boolean {

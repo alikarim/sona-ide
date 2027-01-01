@@ -68,6 +68,7 @@ suite('ElasticMessageModel', () => {
 			clientAccess: async () => { throw new Error('Disabled'); },
 			onDynamicDidChangeState: () => state.event,
 			onDynamicDidReceiveMessages: () => messages.event,
+			getTaskCheckout: async () => { throw new Error('No repository'); },
 			getCandidateDiff: async () => [],
 			getCandidateDesign: async () => ({}),
 			getInferenceCatalog: async () => { throw new Error('Unavailable'); },

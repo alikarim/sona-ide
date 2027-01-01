@@ -298,6 +298,11 @@ suite('ElasticMessageService', () => {
 		}
 		await assert.rejects(channel.call('window:1', 'agentWorktree', ['/shop', 'abcd', 'test', true, '--bad']));
 		await assert.rejects(channel.call('window:1', 'agentWorktree', ['/other', 'abcd', 'test', true]));
+		const audit = { isolated: false, paths: ['src/'] };
+		assert.strictEqual(await channel.call('window:1', 'getTaskCheckout', ['/shop', 'abcd', 'test', audit]), true);
+		for (const args of [['/other', 'abcd', 'test', audit], ['/shop', 'efgh', 'test', audit], ['/shop', 'abcd', 'test', { ...audit, paths: ['../'] }], ['/shop', 'abcd', 'test', { ...audit, base: 'HEAD' }]]) {
+			await assert.rejects(channel.call('window:1', 'getTaskCheckout', args));
+		}
 		await assert.rejects(channel.call('window:1', 'getCandidateDiff', ['/other', 'a', 'b', 'a'.repeat(40)]));
 		await assert.rejects(channel.call('window:1', 'getCandidateDiff', ['/shop', 'a', 'b', 'HEAD']));
 		await assert.rejects(channel.call('window:1', 'getCandidateDesign', ['/other', 'a'.repeat(40)]));

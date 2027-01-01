@@ -11,6 +11,7 @@ import type { INativeHostService } from '../../native/common/native.js';
 import { isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 import { isStoredWorkspaceFolder, toWorkspaceFolders } from '../../workspaces/common/workspaces.js';
 import { isClientCommand, participant } from '../common/clientAccess.js';
+import { validScopeRequest } from '../common/taskScope.js';
 import { SESSION_ID } from '../common/elasticMessage.js';
 
 const windowId = /^window:([1-9][0-9]*)$/;
@@ -167,6 +168,7 @@ export class ElasticMessageChannel implements IServerChannel {
 					new Set(c.map(m => m.name)).size === c.length && await folder() && owns(b);
 				break;
 			case 'agentWorktree': allowed = (args.length === 4 || args.length === 5 && typeof args[4] === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(args[4])) && typeof d === 'boolean' && typeof c === 'string' && owns(b) && await folder() && owns(b); break;
+			case 'getTaskCheckout': allowed = args.length === 4 && owns(b) && agent(c) && validScopeRequest(d) && await folder() && owns(b); break;
 			case 'getCandidateDiff': allowed = args.length === 4 && typeof b === 'string' && typeof c === 'string' && typeof d === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(d) && await folder(); break;
 			case 'getCandidateDesign': allowed = args.length === 2 && typeof b === 'string' && await folder(); break;
 			case 'getMergeBuild': allowed = args.length === 3 && typeof b === 'string' && typeof c === 'string' && await folder(); break;
