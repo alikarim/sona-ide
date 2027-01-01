@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 export interface IReviewResponse {
+	readonly truncated?: boolean;
 	readonly text: string;
 	readonly tokens?: number;
 	readonly cost?: number;

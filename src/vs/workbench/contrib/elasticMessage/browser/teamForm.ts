@@ -17,7 +17,7 @@ export class TeamForm extends DisposableStore {
 		return b;
 	}
 
-	private text(parent: HTMLElement, label: string, value: string, update: (s: string) => void, rows = 0): void {
+	text(parent: HTMLElement, label: string, value: string, update: (s: string) => void, rows = 0): void {
 		const field = append(parent, $('label', undefined, label));
 		const control = rows ? append(field, $<HTMLTextAreaElement>('textarea', { rows })) : append(field, $<HTMLInputElement>('input'));
 		control.value = value;
@@ -35,7 +35,7 @@ export class TeamForm extends DisposableStore {
 		return select;
 	}
 
-	private toggle(parent: HTMLElement, label: string, checked: boolean, update: (checked: boolean) => void): void {
+	toggle(parent: HTMLElement, label: string, checked: boolean, update: (checked: boolean) => void): void {
 		const field = append(parent, $('label.team-check'));
 		const box = append(field, $<HTMLInputElement>('input', { type: 'checkbox', 'aria-label': label }));
 		box.checked = checked;
@@ -78,7 +78,7 @@ export class TeamForm extends DisposableStore {
 				const item = this.entry(parent, '@' + m.slot, members, i);
 				const row = append(item, $('.team-grid'));
 				this.button(row, 'Rename slot…', () => rename('slot', m.slot));
-				this.select(row, 'Role', m.role, [{ id: 'none', label: 'No specialist role' }, ...env.roles.map(r => ({ id: r.id, label: r.name }))], s => { m.role = s; this.changed(false); });
+				this.select(row, 'Role', m.role, [{ id: 'none', label: 'No specialist role' }, ...env.roles.map(r => ({ id: r.id, label: r.name }))], s => { m.role = s; this.changed(true); });
 				this.select(row, 'Host', m.host, HOSTS, s => { m.host = s; m.model = ''; this.changed(true); });
 				if (m.host === 'model' || m.host === 'server') {
 					const models = env.models.filter(v => (v.runtime === 'API') === (m.host === 'server'));

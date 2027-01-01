@@ -18,6 +18,7 @@ import { Action2 } from '../../../../platform/actions/common/actions.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -35,9 +36,11 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { IElasticMessageService, IEmMessage } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { linked, requirements } from './specs.js';
+import { checkLine, contractKeys, contractLabels, contractLines, scopeWarnings } from './verification.js';
+import { contractSection, entries } from './verificationForm.js';
+import { linked, requirements, taskChecks, verificationLinks } from './specs.js';
 import { consensus } from './reviews.js';
-import { criteria, matchesTask, sprintTasks, emptyPlan, IPlan, IPlanTask, layers, objective, situation } from './plan.js';
+import { criteria, matchesTask, sprintTasks, needsEvidence, validEvidence, emptyPlan, IPlan, IPlanTask, layers, objective, situation } from './plan.js';
 
 interface PlanEdit {
 	kind: 'task' | 'check' | 'feedback' | 'goal' | 'sprint';
@@ -78,6 +81,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		group: IEditorGroup,
 		@ITelemetryService telemetry: ITelemetryService,
 		@IThemeService theme: IThemeService,
+		@IQuickInputService private readonly quick: IQuickInputService,
 		@ICommandService private readonly commands: ICommandService,
 		@IStorageService private readonly reviewStorage: IStorageService,
 		@IEditorService private readonly editors: IEditorService,
@@ -197,7 +201,13 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		const head = append(this.content, $('.line'));
 		append(head, $('h2', undefined, 'Plan'));
 		append(head, $('span.detail', undefined, `${tasks.filter(t => t.done).length} of ${tasks.length} verified`));
+		this.button(head, 'Plan from goal…', () => this.commands.executeCommand('elasticMessage.goalPlanning'));
 		this.button(head, '+ Add task', () => this.edit(), true);
+		if (this.sessions.record?.team?.pending.length) {
+			const pending = append(this.content, $('.line'));
+			append(pending, $('span.detail', undefined, 'Some Team members have not started. Inspect Agents before resuming.'));
+			this.button(pending, 'Open Teams', () => this.commands.executeCommand('elasticMessage.teams'));
+		}
 		const goal = append(this.content, $('.line.goal'));
 		append(goal, $('strong', undefined, this.goals.goal || 'No session goal yet'));
 		this.button(goal, 'Edit goal', () => this.editGoal());
@@ -229,6 +239,9 @@ export class PlanEditor extends FormPane<PlanEdit> {
 			for (const { name, items } of groups) {
 				const lane = append(body, $('section'));
 				append(lane, $('h3', undefined, name + ' · ' + items.length));
+				if (this.view === 'Dependencies') {
+					for (const warning of scopeWarnings(items)) { append(lane, $('p.detail', undefined, warning)); }
+				}
 				items.forEach(t => this.card(lane, t));
 			}
 		}
@@ -259,8 +272,14 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		}
 		append(card, $('p', undefined, (t.owner ? displayName(t.owner) : 'Unassigned') + ' · ' + reason));
 		append(card, $('.detail', undefined, 'Verify — ' + t.doneWhen));
+		for (const detail of contractLines(t)) { append(card, $('.detail', undefined, detail)); }
+		if (t.checks?.length) {
+			append(card, $('strong', undefined, 'Verification Plan'));
+			for (const c of taskChecks(this.plan, t)) { append(card, $('.detail', undefined, checkLine(c.key, c.check))); }
+		}
+		if (t.evidence) { append(card, $('.detail', undefined, 'Evidence' + (t.checks?.length ? ' for ' + t.checks.join(', ') : '') + ' · ' + t.evidence)); }
 		for (const ref of linked(this.plan, t)) {
-			append(card, $('.detail', undefined, ref.key + ' · ' + ref.item.rule + (ref.current ? '' : t.done ? ' · Older version, assess follow-up' : ' · Superseded, review and relink')));
+			append(card, $('.detail', undefined, ref.key + ' · ' + ref.item.rule + (ref.item.test ? ' · Check ' + ref.item.test : '') + (ref.current ? '' : t.done ? ' · Older version, assess follow-up' : ' · Superseded, review and relink')));
 		}
 		if (t.needs.length) {
 			const deps = append(card, $('.line.deps', undefined, 'Requires'));
@@ -278,6 +297,17 @@ export class PlanEditor extends FormPane<PlanEdit> {
 				if (!this.plan.tasks.includes(t) || this.state(t).status !== 'Assigned') { throw new Error('The objective has changed.'); }
 				const plan = this.plan;
 				const session = this.sessions.id;
+				let evidence: string | undefined;
+				if (needsEvidence(plan, t)) {
+					evidence = (await this.quick.input({
+						title: 'Verify T' + t.id + ' · ' + t.title,
+						prompt: t.checks?.length ? 'Record results for ' + t.checks.join(', ') + '. Omit secrets.' : 'Record the check you verified and its result. Omit secrets.',
+						placeHolder: 'Check result, artifact or review reference',
+						validateInput: async v => validEvidence(v) ? undefined : 'Enter one line of up to 2,000 characters without control characters.'
+					}))?.trim();
+					if (!evidence) { return; }
+					if (session !== this.sessions.id || this.plan !== plan) { throw new Error('The plan changed during verification.'); }
+				}
 				if (t.mr) {
 					const build = await this.checkBuild(t);
 					if (!build.merged || !await this.confirmVotes(t, session) || build.candidate !== t.mr.round?.candidate || !this.accepted(t)) {
@@ -289,7 +319,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 				}
 				await this.goals.setReached(t.owner, true);
 				if (session !== this.sessions.id || this.plan !== plan || this.state(t).status !== 'Assigned') { throw new Error('The plan changed. Review it again.'); }
-				await this.sessions.savePlan({ ...plan, tasks: plan.tasks.map(item => item === t ? { ...item, done: true } : item) }, plan);
+				await this.sessions.savePlan({ ...plan, tasks: plan.tasks.map(item => item === t ? { ...item, done: true, evidence } : item) }, plan);
 			}, true);
 			complete.disabled = !matchesTask(t, this.goals.workOf(t.owner), this.plan) || (!!t.mr && !this.accepted(t));
 			if (matchesTask(t, this.goals.workOf(t.owner), this.plan)) {
@@ -636,15 +666,45 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		const refs = append(this.content, $('fieldset', undefined, $('legend', undefined, 'Approved requirements')));
 		const links = new Set<string>();
 		const previous = task ? linked(plan, task) : [];
-		for (const ref of requirements(plan).filter(r => r.current)) {
+		const current = requirements(plan).filter(r => r.current);
+		for (const ref of current) {
 			const label = append(refs, $('label'));
 			const check = append(label, $<HTMLInputElement>('input', { type: 'checkbox' }));
 			check.checked = previous.some(r => r.index === ref.index && r.number === ref.number);
 			if (check.checked) { links.add(ref.key); }
-			this.controls.add(addDisposableListener(check, 'change', () => check.checked ? links.add(ref.key) : links.delete(ref.key)));
+			this.controls.add(addDisposableListener(check, 'change', () => {
+				if (check.checked) { links.add(ref.key); } else { links.delete(ref.key); }
+				refreshChecks();
+			}));
 			append(label, $('span', undefined, ref.key + ' · ' + ref.item.rule));
 		}
-		refs.hidden = !refs.querySelector('input');
+		refs.hidden = !current.length;
+		const verification = append(this.content, $('fieldset', undefined, $('legend', undefined, 'Verification Plan')));
+		const keys = new Set(current.map(r => r.key));
+		const options = verificationLinks(plan).filter(c => c.requirements.some(k => keys.has(k))).map(c => {
+			const label = append(verification, $('label'));
+			const box = append(label, $<HTMLInputElement>('input', { type: 'checkbox' }));
+			append(label, $('span', undefined, checkLine(c.key, c.check)));
+			box.checked = task?.checks?.includes(c.key) ?? false;
+			box.disabled = !c.requirements.some(k => task?.links?.includes(k));
+			return { ...c, box };
+		});
+		verification.hidden = !options.length;
+		const refreshChecks = () => {
+			for (const { requirements, box } of options) {
+				const enabled = requirements.some(k => links.has(k));
+				if (!enabled || box.disabled) { box.checked = enabled; }
+				box.disabled = !enabled;
+			}
+		};
+		refreshChecks();
+		const section = contractSection(this.content, task ?? {});
+		const details = contractKeys.map(key => {
+			const label = append(section, $('label.field', undefined, contractLabels[key]));
+			const field = append(label, $<HTMLTextAreaElement>('textarea', { rows: 2, 'aria-label': contractLabels[key] }));
+			field.value = task?.[key]?.join('\n') ?? '';
+			return { key, field };
+		});
 		const deps = append(this.content, $('fieldset', undefined, $('legend', undefined, 'Depends on')));
 		const selected = new Set(task?.needs);
 		for (const other of plan.tasks.filter(t => t !== task)) {
@@ -662,7 +722,10 @@ export class PlanEditor extends FormPane<PlanEdit> {
 			if (mr && !mr.reviewers.every(name => this.reviewers(owner.value).includes(name))) {
 				throw new Error('Select reviewers other than the owner in the same folder.');
 			}
-			const item = { links: [...links], sprint: sprint.checked, mr, id: task?.id ?? plan.next, title: title.value.trim(), doneWhen: done.value.trim(), owner: owner.value, needs: [...selected], done: false };
+			const checks = options.filter(c => c.box.checked && c.requirements.some(k => links.has(k))).map(c => c.key);
+			if (task?.checks?.length && !checks.length) { throw new Error('Choose a current requirement and verification check for this task.'); }
+			const contract = Object.fromEntries(details.filter(d => d.field.value.trim()).map(d => [d.key, entries(d.field.value)]));
+			const item = { ...contract, ...checks.length ? { checks } : {}, links: [...links], sprint: sprint.checked, mr, id: task?.id ?? plan.next, title: title.value.trim(), doneWhen: done.value.trim(), owner: owner.value, needs: [...selected], done: false };
 			await this.sessions.savePlan(task ? { ...plan, tasks: plan.tasks.map(t => t === task ? item : t) } : { ...plan, next: plan.next + 1, tasks: [...plan.tasks, item] }, plan);
 			this.endEdit();
 		}, true);

@@ -74,6 +74,10 @@ export interface ISessionRecord {
 	readonly plan?: IPlan;
 }
 
+export function canFormTeam(record: ISessionRecord | undefined) {
+	return !record || (!record.plan || equals(record.plan, emptyPlan)) && !record.team && !record.agents.length && !record.running.length && !record.removed.length;
+}
+
 export interface IEarlierSession extends ISessionRecord {
 	readonly id: string;
 	/** Another window shows it. */
@@ -97,14 +101,14 @@ export interface IAgentSessions {
 	readonly record: ISessionRecord | undefined;
 	/** The agents to start again because the person continues this session. Answers once. */
 	takeInterrupted(): readonly IKnownAgent[];
-	installTeam(team: TeamSnapshot, agents: readonly IKnownAgent[], plan: IPlan, current: () => boolean): Promise<void>;
+	installTeam(team: TeamSnapshot, agents: readonly IKnownAgent[], plan: IPlan, current: () => boolean, goal?: string): Promise<void>;
 	advanceTeam(team: TeamSnapshot, name: string, step: 'prepared' | 'launch', current: () => boolean): Promise<void>;
 	remember(agent: IKnownAgent, prepare?: () => Promise<void>): Promise<void>;
 	noteRunning(names: readonly string[]): void;
 	setRemoved(names: readonly string[]): void;
 	ensureRecord(): Promise<void>;
 	setGoal(goal: string): Promise<void>;
-	savePlan(plan: IPlan, base: IPlan, current?: () => boolean): Promise<void>;
+	savePlan(plan: IPlan, base: IPlan, current?: () => boolean, initialGoal?: string): Promise<void>;
 	publishReminder(agent: string, work: IAgentWork, current: () => boolean, publish: () => Promise<void>): Promise<boolean>;
 	/** Of an agent that was started here. */
 	setWork(agent: string, work: IAgentWork, goal?: string, expected?: IAgentWork, current?: () => boolean): Promise<void>;
@@ -283,7 +287,7 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 		await this.change(() => ({}));
 	}
 
-	async savePlan(plan: IPlan, base: IPlan, current?: () => boolean): Promise<void> {
+	async savePlan(plan: IPlan, base: IPlan, current?: () => boolean, initialGoal?: string): Promise<void> {
 		checkPlan(plan);
 		if (!this._record && !this.folders().length) {
 			throw new Error('Open a project folder to save a plan.');
@@ -293,7 +297,8 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 			if (current && !current() || (before.plan ?? emptyPlan) !== base) {
 				throw new Error('Plan changed. Reopen the current plan and reapply your edits.');
 			}
-			return { plan: before.plan && !equals(scope(before.plan), scope(plan)) ? resetReviews(plan) : plan };
+			if (initialGoal !== undefined && before.goal && before.goal !== initialGoal) { throw new Error('The session goal changed.'); }
+			return { ...initialGoal !== undefined ? { goal: initialGoal } : {}, plan: before.plan && !equals(scope(before.plan), scope(plan)) ? resetReviews(plan) : plan };
 		}, true);
 	}
 
@@ -337,15 +342,17 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 
 	/** No existing plan, roster or automation is replaced. The entire reviewed
 	 * configuration is committed with one atomic record write before launching. */
-	async installTeam(team: TeamSnapshot, agents: readonly IKnownAgent[], plan: IPlan, current: () => boolean): Promise<void> {
+	async installTeam(team: TeamSnapshot, agents: readonly IKnownAgent[], plan: IPlan, current: () => boolean, goal?: string): Promise<void> {
 		checkPlan(plan);
 		await this.change(before => {
-			if (this._record || !current() || !this.trustService.isWorkspaceTrusted() ||
+			const occupied = this._record && (goal === undefined || !canFormTeam(before) || before.goal && goal !== before.goal);
+			if (occupied || !current() || !this.trustService.isWorkspaceTrusted() ||
 				!isRecord({ ...before, team, agents, plan }) || !equals(team.pending, agents.map(a => a.name))) {
 				throw new Error('The session changed or is in use. Choose a new session and review the Team again.');
 			}
-			return { team, agents, plan };
+			return { team, agents, plan, goal };
 		}, true, async () => {
+			if (this._record && goal !== undefined && canFormTeam(this._record) && JSON.stringify(this._record) === JSON.stringify(await this.read(this.id))) { return; }
 			if (await this.fileService.exists(joinPath(this.home, RECORD))) { throw new Error('This session already has a record. Choose a new session.'); }
 		});
 	}
@@ -482,7 +489,7 @@ export class AgentSessions extends Disposable implements IAgentSessions {
 
 // Finishing a sibling or opening another review leaves the agreed scope unchanged.
 function scope(plan: IPlan) {
-	return { ...plan, specs: undefined, tasks: plan.tasks.map(t => ({ ...t, done: false, mr: t.mr && { ...t.mr, round: undefined } })) };
+	return { ...plan, specs: undefined, tasks: plan.tasks.map(t => ({ ...t, done: false, evidence: undefined, mr: t.mr && { ...t.mr, round: undefined } })) };
 }
 
 function resetReviews(plan: IPlan): IPlan {

@@ -81,16 +81,4 @@ Built first on 2026-12-27; see "Monitor" in the README. Left out for now:
 
 ## An agent that proposes a plan
 
-**The idea, 2026-12-27.** From the goal of the session to an objective for each agent.
-
-1. The person writes the goal of the session.
-2. An agent that the person chooses proposes a plan: a few objectives, for each the role it needs, who takes it, what it depends on, and how to tell that it is reached.
-3. Sona shows it as a draft. The person changes it, approves it or refuses it.
-4. Only then does each agent get its objective. When the person says that one is reached, Sona offers the next.
-
-**Has to hold**
-
-- Agents propose, the person approves. Otherwise agents could give each other work without end.
-- A plan is short, about three to seven objectives. Long ones are soon out of date.
-
-**First:** see in daily use whether objectives keep agents on their way. A planner helps only if they do.
+[Goal planning](README.md#goal-planning) supports manual and model-assisted proposals, review, Team formation and assignment through Plan. Measure how often people correct missing requirements, unnecessary work or dependencies before adoption, and how often the recorded verification results lead to follow-up work.

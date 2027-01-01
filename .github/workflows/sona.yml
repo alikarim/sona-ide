@@ -94,3 +94,4 @@ jobs:
           PARTS=11,14 node sona/agents-test.mjs "$app"
           PARTS=25,26,27,28 node sona/agents-test.mjs "$app"
           PARTS=29,30 node sona/agents-test.mjs "$app"
+          PARTS=31,32 node sona/agents-test.mjs "$app"
