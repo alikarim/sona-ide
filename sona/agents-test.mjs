@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24').split(',');
+	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26').split(',');
 	const run = part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); });
 	const parts = await Promise.all(requested.filter(p => p !== '23' && p !== '24').map(run));
 	// Keep visible operator terminal scenarios in the foreground.
@@ -1318,6 +1318,109 @@ async function noProject() {
 	await picture('23-with-project');
 }
 
+async function mixedMeeting() {
+	// Local stand-ins invoke the bundled hooks from the correct process trees.
+	for (const host of ['agy', 'pi']) {
+		const input = host === 'agy' ? { conversationId: 'local', rootConversationId: 'local' } : { reason: 'startup', idle: true };
+		writeFileSync(join(H, 'bin', host), `#!/bin/sh
+set -eu
+for S in "${home}"/sessions/*; do [ ! -S "$S/broker.sock" ] || break; done
+echo "$S" >> "${H}/homes"
+echo '${JSON.stringify(input)}' | "${EM}" --home "$S" hook ${host} start
+if [ "${host}" = pi ]; then
+  "${EM}" --home "$S" hook pi wait </dev/null > "${H}/wake"
+  echo '{"point":"idle"}' | "${EM}" --home "$S" hook pi take > "${H}/delivery.tmp"
+  mv "${H}/delivery.tmp" "${H}/delivery"
+  while [ ! -f "${H}/confirmed" ]; do sleep 0.1; done
+  "${EM}" --home "$S" hook pi confirm < "${H}/confirm"
+  "${EM}" --home "$S" mcp < "${H}/reply"
+fi
+exec sleep 120
+`, { mode: 0o755 });
+	}
+	await open();
+	for (const [host, name] of [['Antigravity', 'lead'], ['Pi', 'tester']]) {
+		await command('Agents: Start Agent');
+		const form = page.locator('.sona-start-agent:visible');
+		await form.getByLabel('Provider', { exact: true }).selectOption(host);
+		await form.locator('input[aria-label="Name"]').fill(name);
+		await form.locator('.monaco-button:has-text("Start Agent")').click();
+		await until(host + ' reports idle', () => agent(name)?.state === 'idle');
+	}
+	await command('Agents: Monitor');
+	await page.locator('.monitor-tabs button:text-is("Processes")').click();
+	for (const name of ['lead', 'tester']) {
+		await page.locator('.sona-live .terminal-activity').filter({ hasText: 'PID ' + agent(name).pid }).waitFor({ timeout: 30000 });
+		await page.locator('.sona-live .inventory tr').filter({ has: page.getByRole('rowheader', { name, exact: false }) }).filter({ hasText: 'confirmed · tree' }).first().waitFor({ timeout: 30000 });
+	}
+	await command('Agents: Meetings');
+	const panel = page.locator('.sona-meetings:visible');
+	const click = name => panel.getByRole('button', { name, exact: true }).click();
+	await click('New Meeting');
+	await panel.getByLabel('Meeting name').fill('Check attendance');
+	await panel.getByLabel('Agenda').fill('Which checks ran?');
+	await panel.getByLabel('Send as').selectOption('lead');
+	await click('Select all');
+	await click('Start Now');
+	await page.locator('.monaco-dialog-box .monaco-button:has-text("Send Invitations")').waitFor();
+	ok('mixed meeting waits for the person', !status().requests.length);
+	await page.locator('.monaco-dialog-box .monaco-button:has-text("Send Invitations")').click();
+	const question = await until('Antigravity question to Pi', () => status().requests.find(q => q.from === 'lead' && q.to === 'tester' && q.kind === 'ask'));
+	const delivery = await until('Pi receives meeting through adapter', () => JSON.parse(readFileSync(join(H, 'delivery'), 'utf8')));
+	ok('Pi waiter woke for the agenda', delivery.text.includes('Which checks ran?') && !!delivery.receipt);
+	writeFileSync(join(H, 'reply'), JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'answer', arguments: { id: question.id, outcome: 'reply', text: 'Keyboard checks passed.' } } }) + '\n');
+	writeFileSync(join(H, 'confirm'), JSON.stringify({ receipt: delivery.receipt }));
+	writeFileSync(join(H, 'confirmed'), '');
+	await panel.getByText(/Keyboard checks passed/).first().waitFor({ timeout: 20000 });
+	ok('meeting records the answer against the original request', status().requests.some(q => q.id === question.id && q.state === 'answered'));
+	await picture('mixed-meeting');
+}
+
+async function teams() {
+	execFileSync('git', ['init', '-q', '-b', 'main', shop]);
+	const file = join(home, 'teams.json'), library = () => JSON.parse(readFileSync(file, 'utf8'));
+	await open();
+	await navigate('Project', 'Teams');
+	const root = page.locator('.sona-teams:visible'), status = root.locator('.team-status');
+	const button = name => root.getByRole('button', { name, exact: true });
+	const team = root.getByLabel('Team', { exact: true });
+	const saveAs = async (label, name) => {
+		await button(label).click();
+		const input = page.locator('.quick-input-widget:visible input').first();
+		await input.fill(name);
+		await input.press('Enter');
+		await root.locator('.team-message').filter({ hasText: 'Saved “' + name + '”' }).waitFor();
+	};
+	await status.filter({ hasText: 'Compatible' }).waitFor();
+	ok('Team preview opens without writing personal configuration', !existsSync(file));
+	await team.selectOption({ label: 'Frontend feature · Starter' });
+	await status.filter({ hasText: '3 members' }).waitFor();
+	await picture('teams');
+	await button('Orchestration').click();
+	await root.getByLabel('Schedule').selectOption('interval');
+	await root.getByLabel('Every (minutes)').fill('0');
+	ok('preflight blocks invalid meeting cadence', await button('Save Team as…').isDisabled());
+	await root.getByLabel('Every (minutes)').fill('45');
+	await saveAs('Save component…', 'Weekly review');
+	ok('standalone schedule stores an interval and no active timer', library().teams.length === 0 && library().components[0].value.meetings[0].minutes === 45 && !('next' in library().components[0].value.meetings[0]));
+	await saveAs('Save Team as…', 'UI review');
+	ok('Team stores slot references without starting agents', library().teams[0].members[1].tasksFrom[0] === '@lead' && !existsSync(join(H, 'starts')));
+	await button('Strategy').click();
+	await root.getByLabel('Objective', { exact: true }).first().fill('Specify keyboard navigation');
+	await navigate('Project', 'Roles');
+	await navigate('Project', 'Teams');
+	ok('draft survives changing editors', await root.getByLabel('Objective', { exact: true }).first().inputValue() === 'Specify keyboard navigation');
+	await button('Save').click();
+	await until('updated personal Team', () => library().teams[0].strategy.stages[0].title === 'Specify keyboard navigation');
+	await team.selectOption({ label: 'Review pair · Starter' });
+	await status.filter({ hasText: '2 members' }).waitFor();
+	await button('Orchestration').click();
+	await button('Use from…').click();
+	await page.locator('.quick-input-list .monaco-list-row:visible').filter({ hasText: 'Weekly review' }).first().click();
+	await status.filter({ hasText: 'Unknown slot' }).waitFor();
+	ok('unresolved component bindings block a save and leave the saved Team alone', await button('Save Team as…').isDisabled() && library().teams.length === 1 && !existsSync(join(H, 'starts')));
+}
+
 async function navigation() {
 	await open();
 	const button = name => page.locator(`.part.activitybar .action-item:has(.action-label[aria-label^="${name}"])`).first();
@@ -1325,7 +1428,7 @@ async function navigation() {
 	await button('Plan').waitFor();
 	const labels = await page.locator('.part.activitybar .composite-bar .action-item .action-label').evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
 	ok('six project destinations lead the activity bar', ['Agents', 'Project', 'Design', 'Plan', 'Automation', 'Monitor'].every((name, index) => labels[index]?.startsWith(name)));
-	ok('grouped pages do not occupy extra buttons', ['Roles','Preview','Models','Tasks','Meetings','Needs You'].every(name => !labels.some(l => l?.startsWith(name))));
+	ok('grouped pages do not occupy extra buttons', ['Roles','Teams','Preview','Models','Tasks','Meetings','Needs You'].every(name => !labels.some(l => l?.startsWith(name))));
 	await navigate('Plan', 'Agent delegations');
 	await page.locator('.tab.active:has-text("Tasks")').waitFor();
 	await button('Project').focus();
@@ -1797,6 +1900,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages, 25: teams, 26: mixedMeeting })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode && process.env.KEEP_TMP !== '1') { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

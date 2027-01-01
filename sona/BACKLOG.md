@@ -27,6 +27,12 @@ Ideas for Sona that are not decided or designed yet.
 - Whether Sona should also show the hidden helpers of Claude Code and Codex, marked as such and only to look at.
 - What happens with it when the one that asked has ended.
 
+## Teams
+
+[Project → Teams](TEAMS.md) previews a personal configuration and saves named copies of four components. The next step is a launch sheet that resolves one snapshot, checks current capabilities and shows the proposed permissions before starting any member. Preserve enough state to recover a partial launch. Capture settings from existing sessions without copying live requests, grants, schedules or results.
+
+Keep group membership separate from delegation rights. Move meeting questions and approved Orchestrator asks to the paired client before removing the worker sender. Compare Teams against the same external evaluation cases before recommending configurations.
+
 ## Goals for agents
 
 **The idea, 2026-12-27.** Every agent knows its context from the top down: the goal of the whole project, the part it belongs to, its own role, its goals and objectives. This has a proper structure. Sona makes it hold in an efficient way and reminds the agents, by a schedule, in a loop or otherwise.
