@@ -1,4 +1,4 @@
-<p align="center"><img src="sona/icon.png" width="112" alt="Sona's icon: a white swan with a crown on black"></p>
+<p align="center"><img src="sona/banner.png" width="100%" alt=""></p>
 
 # Sona
 
