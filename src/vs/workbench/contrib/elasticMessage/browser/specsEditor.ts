@@ -26,6 +26,9 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { IAgentSessions } from './agentSessions.js';
 import { pageHeight, sectionBar } from './pages.js';
 import { emptyPlan, IPlan } from './plan.js';
+import { TeamForm } from './teamForm.js';
+import { blankCheck, EditableCheck } from './verification.js';
+import { verificationForm } from './verificationForm.js';
 import { approveDraft, IRequirement, ISpec, linked, markdown, reqId, specId } from './specs.js';
 
 interface Draft { session: string; index: number; original: string; spec: ISpec }
@@ -203,7 +206,7 @@ export class SpecsEditor extends EditorPane {
 		append(this.content, $('h2', undefined, specId(index) + ' · Draft v' + ((doc?.history.length ?? 0) + 1)));
 		const field = (parent: HTMLElement, name: string, value = '', placeholder = '') => {
 			const label = append(parent, $('label.field', undefined, name));
-			const input = name === 'Title' || name.startsWith('Test reference') || name === 'Objective'
+			const input = name === 'Title' || name.startsWith('Test reference') || name.startsWith('Design decision') || name === 'Objective'
 				? append(label, $<HTMLInputElement>('input', { type: 'text', 'aria-label': name, placeholder }))
 				: append(label, $<HTMLTextAreaElement>('textarea', { rows: 3, 'aria-label': name, placeholder }));
 			input.value = value;
@@ -213,9 +216,25 @@ export class SpecsEditor extends EditorPane {
 		const objective = field(this.content, 'Objective', current?.objective);
 		const list = append(this.content, $('div'));
 		const rows: { group: HTMLElement; read: () => IRequirement; up: HTMLButtonElement; down: HTMLButtonElement; remove: HTMLButtonElement }[] = [];
-		const collect = (): ISpec => ({ title: title(), objective: objective(), requirements: rows.map(r => r.read()) });
+		let checks: EditableCheck[] | undefined = current?.verification?.map(c => ({ ...c, requirements: [...c.requirements], invariants: [...c.invariants] }));
+		const collect = (): ISpec => ({ title: title(), objective: objective(), requirements: rows.map(r => r.read()),
+			...checks ? { verification: structuredClone(checks) } : {} });
 		const changed = () => input.update({ session, index, original, spec: collect() });
 		this.controls.add(addDisposableListener(this.content, 'input', changed));
+		const panel = append(this.content, $('.sona-teams'));
+		const local = this.controls.add(new MutableDisposable<TeamForm>());
+		const refresh = () => {
+			clearNode(panel);
+			const form = local.value = new TeamForm(changed);
+			const ids = rows.map(row => reqId(row.read().number!));
+			const redraw = () => { refresh(); changed(); };
+			if (checks) {
+				for (const c of checks) { c.requirements = c.requirements.filter(id => ids.includes(id)); }
+				verificationForm(panel, form, checks, ids, redraw);
+			} else {
+				form.button(panel, 'Add Verification Plan', () => { checks = [blankCheck(1, ids.length === 1 ? ids : [])]; redraw(); });
+			}
+		};
 		const update = () => rows.forEach((item, i) => {
 			item.up.disabled = i === 0;
 			item.down.disabled = i === rows.length - 1;
@@ -232,22 +251,22 @@ export class SpecsEditor extends EditorPane {
 			const given = field(group, 'Given', r?.given, 'Starting condition');
 			const when = field(group, 'When', r?.when, 'Event');
 			const then = field(group, 'Then', r?.then, 'Observable result');
-			const test = field(group, doc?.history[0]?.planningReview ? 'Test reference or verification method' : 'Test reference (optional)', r?.test);
+			const test = field(group, doc?.history[0]?.planningReview && !checks ? 'Test reference or verification method' : 'Test reference (optional)', r?.test);
 			const design = field(group, 'Design decision and rationale (optional)', r?.design);
 			const move = (delta: number) => {
 				const at = rows.findIndex(item => item.group === group);
 				const [row] = rows.splice(at, 1);
 				if (delta) { rows.splice(at + delta, 0, row); } else { group.remove(); }
-				update(); changed();
+				update(); refresh(); changed();
 			};
 			rows.push({ group, read: () => ({ number, rule: rule(), given: given(), when: when(), then: then(), test: test(), ...design() ? { design: design() } : {} }),
 				up: this.button(group, 'Move up', () => move(-1)), down: this.button(group, 'Move down', () => move(1)),
 				remove: this.button(group, 'Delete requirement', () => move(0)) });
 		};
 		if (current) { current.requirements.forEach((r, i) => add(r.number ?? i, r)); } else { add(next++); }
-		update();
+		update(); refresh();
 		const row = append(this.content, $('.line'));
-		this.button(row, '+ Requirement', () => { add(next++); update(); changed(); });
+		this.button(row, '+ Requirement', () => { add(next++); update(); refresh(); changed(); });
 		this.button(row, 'Save draft', async () => {
 			const plan = this.plan;
 			const specs = [...plan.specs ?? []];

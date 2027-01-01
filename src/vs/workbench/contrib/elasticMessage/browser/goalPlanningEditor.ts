@@ -14,6 +14,7 @@ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IElasticMessageService } from '../../../../platform/elasticMessage/common/elasticMessage.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -34,6 +35,7 @@ import { IAgentGoals } from './agentGoals.js';
 import { approvedPlan, blankDraft, blankRule, checkBriefs, checkDraft, GoalDraft, isDraft, proposalPrompt, proposeTeam, readProposal, readReview, reviewPrompt, WorkReview } from './goalPlanning.js';
 import { objectives, scenarios, workSummary } from './goalPlanningForm.js';
 import { emptyPlan, IPlan, layers } from './plan.js';
+import { scopeWarnings, contractLines } from './verification.js';
 import { renameBinding, slotName, Team, TeamEnvironment, validateTemplate } from './teams.js';
 
 const steps = ['Goal', 'Specs', 'Tasks', 'Review', 'Team', 'Plan'] as const;
@@ -90,6 +92,7 @@ export class GoalPlanningEditor extends EditorPane {
 		@ICommandService private readonly commands: ICommandService,
 		@IElasticMessageService private readonly engine: IElasticMessageService,
 		@IFileService private readonly files: IFileService,
+		@IQuickInputService private readonly quick: IQuickInputService,
 		@IDialogService private readonly dialogs: IDialogService,
 		@IWorkspaceTrustManagementService private readonly trust: IWorkspaceTrustManagementService
 	) {
@@ -258,8 +261,8 @@ export class GoalPlanningEditor extends EditorPane {
 			const prompt = planning ? proposalPrompt(draft, env.roles, s.markers) : reviewPrompt(draft);
 			if (prompt.length > 20000) { throw new Error('Shorten the proposal or review by hand. The model input exceeds 20,000 characters.'); }
 			const external = model.runtime === 'API';
-			const detail = (planning ? 'A valid response replaces the proposed scenarios and tasks. ' : 'This reviews only the proposed work. ') +
-				'One tool-free request, up to ' + (planning ? 2048 : 512) + ' output tokens. ' +
+			const detail = (planning ? 'A valid response replaces the proposed scenarios, verification plan and tasks. ' : 'This reviews only the proposed work. ') +
+				'One tool-free request, up to ' + (planning ? 4096 : 512) + ' output tokens. ' +
 				(external ? 'The configured server receives this text and may charge for it.' : 'Runs locally.') + '\n\n' + prompt;
 			if (!(await this.dialogs.confirm({ message: 'Send to ' + model.name + '?', detail, primaryButton: 'Send' })).confirmed) {
 				status.textContent = ''; return;
@@ -268,7 +271,8 @@ export class GoalPlanningEditor extends EditorPane {
 			const response = planning ? await this.engine.reviewProject(s.session, model.id, external, prompt, 'plan')
 				: await this.engine.reviewProject(s.session, model.id, external, prompt);
 			if (!active() || !this.current(s)) { throw new Error('The session changed. Response discarded.'); }
-			if (!response.text) { throw new Error('The model returned an empty or truncated response. Your draft was kept.'); }
+			if (response.truncated) { throw new Error('The model response was truncated at the output limit. Shorten the request or split the work. Your draft was kept.'); }
+			if (!response.text) { throw new Error('The model returned an empty or unsupported response. Your draft was kept.'); }
 			const usage = (response.tokens ? response.tokens + ' tokens' : 'Usage unavailable') + (response.cost ? ' · $' + response.cost : '');
 			if (planning) {
 				s.draft = readProposal(response.text, draft, env.roles);
@@ -301,7 +305,9 @@ export class GoalPlanningEditor extends EditorPane {
 				} else {
 					form.text(body, 'Session goal', draft.goal, v => draft.goal = v);
 				}
-				const stored = this.storage.getObject<object>(saveKey, StorageScope.WORKSPACE);
+				const saved = this.storage.getObject<object>(saveKey, StorageScope.WORKSPACE);
+				// Earlier local drafts retain their text and need checks before review.
+				const stored = saved && !Object.hasOwn(saved, 'verification') ? { ...saved, verification: [] } : saved;
 				if (isDraft(stored)) {
 					form.button(body, 'Restore saved draft', async () => {
 						if (tab.draft && !(await this.dialogs.confirm({ message: 'Replace these edits with the saved draft?', primaryButton: 'Restore' })).confirmed) { return; }
@@ -361,7 +367,7 @@ export class GoalPlanningEditor extends EditorPane {
 				}
 				const row = append(decision, $('.team-row'));
 				form.button(row, 'Approve as human', () => {
-					s.review = { draft: structuredClone(draft), approved: true, by: 'You', summary: 'Reviewed the proposed requirements, scenarios and tasks.' };
+					s.review = { draft: structuredClone(draft), approved: true, by: 'You', summary: 'Reviewed the proposed requirements, scenarios, checks and tasks.' };
 					redraw();
 				});
 				selectModel(row, 'Review model');
@@ -373,15 +379,10 @@ export class GoalPlanningEditor extends EditorPane {
 				const team = s.team;
 				if (team) {
 					append(body, $('p.detail', undefined, 'One initial member per requested role. Choose providers, checkouts and permissions. Add seats to split work within a role.'));
-					form.render(body, 'members', team, env, (kind, old) => {
-						if (!team.members.some(m => m.slot === old)) { return; }
-						const row = append(body, $('.team-row'));
-						let slot = old;
-						form.text(row, 'New slot name', slot, value => slot = value);
-						form.button(row, 'Apply name', () => {
-							try { renameBinding(team, kind, old, slot); edit(true); } catch (e) { problem(e); }
-						});
-						row.scrollIntoView();
+					form.render(body, 'members', team, env, async (kind, old) => {
+						const slot = await this.quick.input({ prompt: 'New slot name', value: old });
+						if (!slot || !active()) { return; }
+						try { renameBinding(team, kind, old, slot); edit(true); } catch (e) { problem(e); }
 					});
 				} else {
 					append(body, $('p.detail', undefined, 'Select owners from this folder in the current session. Suggested matches use the role ID. Leave an owner open to choose later in Plan.'));
@@ -410,9 +411,12 @@ export class GoalPlanningEditor extends EditorPane {
 					groups.forEach((wave, i) => {
 						const card = append(body, $('section.team-entry'));
 						append(card, $('h3', undefined, 'Stage ' + (i + 1)));
+						for (const warning of scopeWarnings(wave)) { append(card, $('p.team-message', undefined, warning)); }
 						for (const task of wave) {
 							append(card, $('p', undefined, 'T' + task.id + ' · ' + task.title + ' · ' + (task.owner ? '@' + task.owner : 'Unassigned')));
 							append(card, $('p.detail', undefined, [task.needs.length ? 'After ' + task.needs.map(n => 'T' + n).join(', ') : 'No prerequisites', task.links?.join(', '), task.doneWhen].join(' · ')));
+							append(card, $('p.detail', undefined, 'Checks · ' + task.checks?.join(', ')));
+							for (const line of contractLines(task)) { append(card, $('p.detail', undefined, line)); }
 						}
 					});
 					append(body, $('p.detail', undefined, 'Choose Assign in Plan to give a ready task to its owner. Each prerequisite needs verification first.'));

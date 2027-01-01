@@ -104,6 +104,15 @@
 	margin: 0;
 }
 
+.sona-teams h3.verification-title {
+	margin-top: 20px;
+}
+
+.sona-goal-planning .team-body > .team-row + button.primary,
+.sona-specs .sona-teams .team-row:last-child {
+	margin-block: 12px;
+}
+
 .sona-teams label {
 	display: block;
 	min-width: 0;

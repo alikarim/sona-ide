@@ -373,8 +373,8 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		if (this.reviewing.has(session)) { throw new Error('Review already in progress.'); }
 		this.reviewing.add(session);
 		try {
-			const { text, tokens, cost } = await this.inference.review(id, external, prompt, purpose);
-			return { text, ...measureReview(tokens, cost) };
+			const { text, tokens, cost, truncated } = await this.inference.review(id, external, prompt, purpose);
+			return { text, ...truncated ? { truncated } : {}, ...measureReview(tokens, cost) };
 		}
 		finally { this.reviewing.delete(session); }
 	}

@@ -1130,7 +1130,7 @@
 .sona-plan .actions:not(:empty), .sona-plan .deps { margin-top: 12px; }
 .sona-plan .deps button { padding: 1px 6px; }
 .sona-plan .field { display: grid; gap: 6px; margin: 16px 0; }
-.sona-plan input[type=text], .sona-plan select { width: 100%; box-sizing: border-box; padding: 8px; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); border-radius: 4px; }
+.sona-plan input[type=text], .sona-plan select, .sona-plan .field textarea { width: 100%; box-sizing: border-box; padding: 8px; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); border-radius: 4px; }
 .sona-plan fieldset label { display: flex; gap: 7px; padding: 4px 0; }
 .sona-plan .notice:not(:empty) { color: var(--vscode-errorForeground); margin-bottom: 12px; }
 .sona-plan .empty { padding: 24px 0; }

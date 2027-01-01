@@ -3,6 +3,8 @@ import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { URI } from '../../../../base/common/uri.js';
 import type { WorkReview } from './goalPlanning.js';
 import { HOSTS } from './agentNames.js';
+import { taskChecks } from './specs.js';
+import { checkLine, contractLines } from './verification.js';
 import { TeamForm } from './teamForm.js';
 import { LaunchReview, teamLauncher } from './teamLaunch.js';
 import { TeamSnapshot } from './teamSchema.js';
@@ -83,6 +85,8 @@ export function launchSheet(page: HTMLElement, form: TeamForm, options: SheetOpt
 			for (const task of result.plan.tasks) {
 				append(plan, $('p', undefined, '#' + task.id + ' · ' + task.title + ' · @' + task.owner + (task.needs.length ? ' · after ' + task.needs.join(', ') : '') + ' · ' + task.doneWhen));
 				if (task.links?.length) { append(plan, $('p.detail', undefined, task.links.join(' · '))); }
+				for (const line of contractLines(task)) { append(plan, $('p.detail', undefined, line)); }
+				for (const c of taskChecks(result.plan, task)) { append(plan, $('p.detail', undefined, checkLine(c.key, c.check))); }
 				if (task.mr) { append(plan, $('p', undefined, task.mr.source + ' → ' + task.mr.target + ' · approval from ' + task.mr.reviewers.join(', '))); }
 			}
 			const briefs = append(preview, $('details.team-entry'));

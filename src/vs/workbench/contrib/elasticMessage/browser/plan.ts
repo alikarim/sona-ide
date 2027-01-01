@@ -3,7 +3,8 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
-import { checkSpecs, IDocument, linked } from './specs.js';
+import { checkLine, contractLines, line, TaskContract } from './verification.js';
+import { checkSpecs, IDocument, linked, taskChecks } from './specs.js';
 import { isAgentName } from './agentNames.js';
 import type { IAgentWork } from './agentSessions.js';
 import type { IEmState } from '../../../../platform/elasticMessage/common/elasticMessage.js';
@@ -15,7 +16,7 @@ export interface IMergeRequest {
 	readonly round?: { readonly id: string; readonly candidate: string; readonly brief?: string; readonly goal: string };
 }
 
-export interface IPlanTask {
+export interface IPlanTask extends TaskContract {
 	readonly id: number;
 	readonly title: string;
 	readonly owner: string;
@@ -54,6 +55,8 @@ export function layers(plan: IPlan): IPlanTask[][] {
 	return result;
 }
 
+export const validEvidence = (v: unknown) => line(v, 2000) && !!v.trim();
+
 export function checkPlan(plan: IPlan): void {
 	if (!plan || !Number.isSafeInteger(plan.next) || plan.next < 1 || !Array.isArray(plan.tasks)) {
 		throw new Error('Cannot read this plan.');
@@ -74,7 +77,7 @@ export function checkPlan(plan: IPlan): void {
 		if (![t.title, t.doneWhen].every(v => typeof v === 'string' && v.trim())) {
 			throw new Error('Enter an objective and a completion criterion.');
 		}
-		if (t.evidence !== undefined && (!t.done || typeof t.evidence !== 'string' || !t.evidence.trim() || t.evidence.length > 2000 || /[\r\n]/.test(t.evidence))) {
+		if (t.evidence !== undefined && (!t.done || !validEvidence(t.evidence))) {
 			throw new Error('Enter a short verification note for the completed task.');
 		}
 		if (t.sprint !== undefined && typeof t.sprint !== 'boolean') {
@@ -108,7 +111,7 @@ export function checkPlan(plan: IPlan): void {
 }
 
 export function needsEvidence(plan: IPlan, t: IPlanTask): boolean {
-	return linked(plan, t).some(r => plan.specs?.[r.index].history[0].planningReview !== undefined);
+	return !!t.checks?.length || linked(plan, t).some(r => plan.specs?.[r.index].history[0].planningReview !== undefined);
 }
 
 export function validPlan(value: unknown): value is IPlan {
@@ -137,7 +140,7 @@ export function sprintTasks(plan: IPlan): Set<number> {
 
 export function criteria(plan: IPlan, t: IPlanTask, includeSubmission = true): string {
 	const references = linked(plan, t).map(({ key, item }) => [key, item.rule, 'Given ' + item.given, 'When ' + item.when, 'Then ' + item.then, item.test && 'Test ' + item.test, item.design && 'Design ' + item.design].filter(Boolean).join(' '));
-	return [t.doneWhen, ...references, plan.sprintGoal && sprintTasks(plan).has(t.id) && 'Sprint goal: ' + plan.sprintGoal,
+	return [t.doneWhen, ...references, ...contractLines(t), ...taskChecks(plan, t).map(c => checkLine(c.key, c.check)), plan.sprintGoal && sprintTasks(plan).has(t.id) && 'Sprint goal: ' + plan.sprintGoal,
 		plan.definition && 'Definition of Done: ' + plan.definition,
 		includeSubmission && t.mr && `Submit ${t.mr.source} into ${t.mr.target} for unanimous review by ${t.mr.reviewers.join(', ')}. Report the commit and checks. Do not merge.`].filter(Boolean).join(' · ');
 }
