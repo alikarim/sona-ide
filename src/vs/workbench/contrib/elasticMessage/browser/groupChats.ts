@@ -172,6 +172,23 @@ export class GroupChats extends Disposable {
 		return post;
 	}
 
+	/** A single supervised ask uses the exact preview, without the discussion excerpt formatter or an automatic queue. */
+	askVerification(g: Group, agent: string, pid: number, id: string, text: string, valid: () => boolean): Invitation {
+		const access = this.access([agent]);
+		if (!access || access.scope !== this.scope(g) || g.members.length !== 1 || g.members[0] !== agent ||
+			!messageId(id) || !text.trim() || text.length > 4000 || this.active(g) || g.meeting || g.queue.length ||
+			g.turns.some(t => !t.verification || t.id === id) || this.reason(g, agent, pid) || !valid()) {
+			throw new Error('Review the request, assignment, verifier and messaging access again.');
+		}
+		const prompt = addPost(g, 'sona', text);
+		const turn: Invitation = { id, agent, pid, text, prompt: prompt.id, excerpts: [prompt.id], supervised: true,
+			verification: true, deadline: Date.now() + 120000, status: 'checking' };
+		this.armed.set(g, access.ticket);
+		g.turns.push(turn);
+		void this.send(g, turn, valid);
+		return turn;
+	}
+
 	stop(g: Group) {
 		g.queue = [];
 		this.armed.delete(g);

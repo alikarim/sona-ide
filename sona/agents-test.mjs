@@ -11,9 +11,9 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33').split(',');
+	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34').split(',');
 	const run = part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); });
-	const foreground = ['23', '24', '29', '30', '33'];
+	const foreground = ['23', '24', '29', '30', '33', '34'];
 	const parts = await Promise.all(requested.filter(p => !foreground.includes(p)).map(run));
 	// Keep visible operator terminal scenarios in the foreground.
 	for (const part of foreground) { if (requested.includes(part)) { parts.push(await run(part)); } }
@@ -26,7 +26,7 @@ const H = realpathSync(mkdtempSync('/tmp/sona-t')), shop = join(H, 'shop'), home
 // Cases 9 and 15 click Activity Bar buttons that overflow on short displays.
 // Case 11 needs the review toolbar and feedback visible above the merge check terminal.
 // Case 24 keeps the sidebar and the expanded conversation visible together.
-const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '11', '15', '24', '29', '30', '31', '32', '33'].includes(process.env.PART);
+const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '11', '15', '24', '29', '30', '31', '32', '33', '34'].includes(process.env.PART);
 writeFileSync(join(shop, 'README.md'), '# shop\n'); writeFileSync(join(H, 'data/User/settings.json'), JSON.stringify({ ...wide ? { 'window.zoomLevel': -3, 'window.newWindowDimensions': 'maximized' } : {}, 'files.simpleDialog.enable': process.env.PART === '15', 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom' }));
 // Stands in for Claude Code: notes how it was started, reports its conversation, then runs what the test writes into its file.
 writeFileSync(join(H, 'bin/claude'), `#!/bin/sh
@@ -1671,6 +1671,14 @@ async function verification() {
 	for (const [key, value] of [['Specification title', 'Export'], ['Given', 'An accented name'], ['When', 'Exported as CSV'], ['Then', 'The name matches exactly'],
 		['Check title', 'Text round trip'], ['Verification method', 'Compare the exported name with the original'], ['Expected evidence', 'Identical UTF-8 bytes'], ['Check invariants (one per line)', 'No missing accents']]) { await field(key).fill(value); }
 	await field('Check kind').selectOption('command');
+	if (process.env.PART === '34') {
+		for (const title of ['Header', 'Column order', 'Newline']) {
+			await click('Add verification check');
+			await field('Check title').last().fill(title);
+			await field('Verification method').last().fill('Inspect the CSV ' + title);
+			await field('Expected evidence').last().fill('Matches the reference sample');
+		}
+	}
 	await click('Continue to Tasks');
 	await click('Add task');
 	await field('Requested role').last().selectOption('tester');
@@ -1679,6 +1687,11 @@ async function verification() {
 		await field('Done when').nth(i).fill('The exported name is unchanged');
 		await view.getByText('Task details · optional').nth(i).click();
 		await field('Write scope (advisory)').nth(i).fill(i ? 'src/export.test.ts' : 'src/');
+	}
+	if (process.env.PART === '34') {
+		await field('Invariants').first().fill('Keep the first row');
+		await field('Deliverables').first().fill('CSV writer');
+		await view.locator('fieldset').filter({ hasText: 'Wait for completed tasks' }).last().getByRole('checkbox').check();
 	}
 	for (const name of ['Continue to Review', 'Approve as human', 'Continue to Team']) { await click(name); }
 	for (const picker of await field('Host').all()) { await picker.selectOption('claude'); }
@@ -1695,6 +1708,7 @@ async function verification() {
 	const brief = () => readFileSync(join(session, 'briefs/developer'), 'utf8');
 	await assign(1);
 	await until('captured baseline', () => record().agents[0].work.assignmentBase === head);
+	if (process.env.PART === '34') { return independentVerification({ plan, task, session, saved, record, confirm }); }
 	await assign(2);
 	await page.getByText('Overlapping writes in a shared checkout', { exact: true }).waitFor({ timeout: 8000 });
 	await picture('verification-overlap');
@@ -1805,6 +1819,122 @@ async function verification() {
 	ok('verification against v2 preserves all v1 attempts', saved().verification.length === 6 && JSON.stringify(attempt) === JSON.stringify(saved().verification[1]) && saved().verification[5].checks[0].check === 'SPEC-001 v2 V-001');
 	await task(1).locator('.verification-history').nth(1).locator('summary').click();
 	await picture('verification-history');
+}
+
+async function independentVerification({ plan, task, session, saved, record, confirm }) {
+	const button = name => plan.getByRole('button', { name, exact: true });
+	const request = () => task(1).getByText('Request verification…').click({ timeout: 9000 });
+	const questions = () => status().requests.filter(r => r.from === 'sona' && r.kind === 'ask');
+	const input = page.locator('.quick-input-widget input:visible').first();
+	const choices = page.locator('.quick-input-list .monaco-list-row:visible');
+	await request();
+	await plan.getByText(/Connect as sona in Chat/).waitFor({ timeout: 6000 });
+	ok('unpaired verification sends nothing', !questions().length);
+	await command('Agents: Direct Messaging Access');
+	await until('access for sona', async () => await input.inputValue() === 'sona', 8);
+	await input.press('Enter');
+	await choices.filter({ hasText: 'Connect as sona' }).first().click();
+	await operatorReply(session, 'allow pair_', 'yes');
+	writeFileSync(join(shop, 'README.md'), 'Shared edit');
+	const begin = async () => {
+		await until('tester ready', () => agent('tester')?.state === 'idle');
+		await request();
+		await choices.filter({ hasText: '@tester' }).waitFor({ timeout: 9000 });
+		if (await choices.filter({ hasText: '@developer' }).count()) { throw new Error('Owner offered as verifier'); }
+		await choices.filter({ hasText: '@tester' }).click();
+		await button('Send batch 1…').waitFor({ timeout: 7000 });
+	};
+	const send = async i => {
+		const count = questions().length;
+		const el = button('Send batch ' + i + '…');
+		await el.click({ timeout: 12000 });
+		await confirm('Send batch');
+		const next = await until('exact new verification question', () => questions()[count], 10);
+		const text = next.parts[0].text;
+		const body = JSON.parse(text.split('\n').at(-1));
+		if (next.to !== 'tester' || !text.includes(next.id) || text.length > 4000 || !text.includes('No sandbox') ||
+			body.owner !== 'developer' || body.scope.outside.join() !== 'README.md' || body.invariants[0] !== 'Keep the first row' ||
+			body.deliverables[0] !== 'CSV writer' || body.requirements[0].id !== 'SPEC-001 v1 REQ-001' || body.checks.length !== body.keys.length) {
+			throw new Error('Wrong verifier, scope or incomplete criteria');
+		}
+		return { ...next, keys: body.keys };
+	};
+	const reply = async (q, failure = false, wrong = false) => {
+		const checks = q.keys.map((check, i) => ({ check, status: failure && !i ? 'fail' : 'pass', summary: failure && !i ? 'Missing CSV header' : 'Matches the sample' }));
+		const text = JSON.stringify({ turn: wrong ? 'other' : q.id, checks, ...failure ? { failureStage: 'implementation' } : {} });
+		hook('tester', 'tool');
+		tool('tester', 'answer', { id: q.id, outcome: 'reply', text });
+		hook('tester', 'stop');
+		await until('answer received by broker', () => questions().some(r => r.id === q.id && r.state === 'answered'), 12);
+	};
+	await begin();
+	ok('owner excluded and both complete batches previewed before sending', !questions().length && await button('Send batch 2…').isDisabled() &&
+		await plan.locator('pre.verifier-message').count() === 2 && (await plan.innerText()).includes('No sandbox'));
+	if (pictures) {
+		await page.locator('.notifications-toasts').getByText(/Connected as sona in/).first().waitFor({ state: 'hidden', timeout: 15000 });
+		await picture('independent-preview');
+	}
+	await button('Send batch 1…').click();
+	await confirm('Cancel');
+	ok('cancelling a send creates no question', !questions().length);
+	const bad = await send(1);
+	ok('paired ask matches the approved preview exactly', bad.parts[0].text === await plan.locator('pre.verifier-message').first().textContent());
+	await reply(bad, false, true);
+	await plan.getByText(/Cannot use this reply/).waitFor({ timeout: 9000 });
+	ok('wrong turn cannot unlock the next batch or propose a verdict', await button('Send batch 2…').isDisabled() && await button('Review findings…').isDisabled() && !saved().verification);
+	await button('Back to Plan').click();
+	const review = async failure => {
+		await begin();
+		const first = await send(1);
+		const total = questions().length;
+		await reply(first, failure);
+		await until('second batch eligible', async () => await button('Send batch 2…').isEnabled(), 10);
+		if (total !== questions().length || !await button('Review findings…').isDisabled()) { throw new Error('Automatic second question or partial findings'); }
+		const second = await send(2);
+		if ([...first.keys, ...second.keys].join() !== saved().checks.join()) { throw new Error('Dropped or duplicated checks'); }
+		await reply(second);
+		await button('Review findings…').click({ timeout: 10000 });
+		await plan.getByText(/Proposal from @tester/).waitFor({ timeout: 9000 });
+	};
+	await review(false);
+	ok('all passes await human confirmation and the dependent stays gated', !saved().done && !saved().verification && record().agents[0].work.planTask === 1);
+	writeFileSync(join(shop, 'new-file.txt'), 'State changed after the proposal');
+	await button('Record results…').click();
+	await plan.getByText(/Stale verification/).waitFor({ timeout: 8000 });
+	ok('changed checkout rejects a previously complete proposal', !saved().verification);
+	await button('Cancel').click();
+	rmSync(join(shop, 'new-file.txt'));
+	await review(true);
+	ok('failure route is a proposal only', !saved().verification && await plan.getByLabel('Failure stage').inputValue() === 'implementation');
+	await picture('independent-proposal');
+	await button('Record results…').click();
+	await confirm('Cancel');
+	ok('declining the route keeps the assignment', !saved().verification && record().agents[0].work.planTask === 1);
+	await button('Record results…').click();
+	await confirm('Reopen task');
+	await until('confirmed failure', () => saved().verification?.length === 1);
+	const attempt = saved().verification[0];
+	ok('confirmation binds both broker exchanges to the recorded verdict', attempt.proposal.messages.length === 2 && attempt.confirmedBy === 'You' && attempt.verifier === '@tester' &&
+		attempt.failureStage === 'implementation' && !record().agents[0].work.planTask && !saved().done);
+	await task(1).getByRole('button', { name: /^Assign to / }).click();
+	await review(false);
+	await button('Record results…').click();
+	await confirm('Complete task');
+	await until('operator released T2', async () => saved().done && await task(2).getAttribute('data-state') === 'Ready');
+	ok('only confirmed v1 passes release the dependent without dispatching', saved().verification.length === 2 && saved().verification[1].checks.length === 4 &&
+		!record().agents[1].work.planTask && questions().length === 7 && !existsSync(join(H, 'ran')));
+	await task(1).locator('.verification-history').last().locator('summary').click();
+	await picture('independent-history');
+	const exchange = saved().verification[1].proposal.messages[1];
+	await command('Developer: Reload Window');
+	await sleep(2500);
+	await window();
+	await command('Agents: Plan');
+	const history = page.locator('.sona-plan:visible article[data-task="1"] .verification-history').last();
+	await history.locator('summary').click({ timeout: 12000 });
+	const detail = await history.innerText();
+	ok('reload retains confirmed exchange IDs without resending', detail.includes(exchange.request) && detail.includes(exchange.reply) &&
+		detail.includes('Proposed by @tester · confirmed by You') && questions().length === 7);
 }
 
 async function launchTeam() {
@@ -2575,6 +2705,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages, 25: teams, 26: mixedMeeting, 27: launchTeam, 28: personalTeams, 29: groups, 30: orchestrator, 31: goalPlanning, 32: deferredPlan, 33: verification })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages, 25: teams, 26: mixedMeeting, 27: launchTeam, 28: personalTeams, 29: groups, 30: orchestrator, 31: goalPlanning, 32: deferredPlan, 33: verification, 34: verification })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode && process.env.KEEP_TMP !== '1') { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

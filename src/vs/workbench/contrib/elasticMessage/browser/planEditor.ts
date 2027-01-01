@@ -28,6 +28,10 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { briefOf, IAgentGoals, LONGEST_BRIEF } from './agentGoals.js';
 import { equals } from '../../../../base/common/objects.js';
 import { acceptPrerequisite, IVerificationAttempt, recordAttempt, reopen, reopenSet, revisions, singleLine, specFailures, stalePrerequisites } from './taskEvidence.js';
+import { unavailable } from './eventRules.js';
+import { GroupChats, IGroupChats } from './groupChats.js';
+import { verificationBatches } from './independentVerification.js';
+import { requestView, sameBinding, sameFindings, verifierBinding, VerifierRequest } from './verifierRequest.js';
 import { history, runVisibleCheck, scopeSummary, VerificationEdit, verificationView } from './verificationView.js';
 import { IAgentSessions, IAgentWork } from './agentSessions.js';
 import { IProjectState } from './projectState.js';
@@ -47,7 +51,8 @@ import { criteria, matchesTask, sprintTasks, needsEvidence, checkPlan, emptyPlan
 
 interface PlanEdit {
 	verification?: VerificationEdit;
-	kind: 'verification' | 'task' | 'check' | 'feedback' | 'goal' | 'sprint';
+	request?: VerifierRequest;
+	kind: 'request' | 'verification' | 'task' | 'check' | 'feedback' | 'goal' | 'sprint';
 	session: string;
 	plan: IPlan;
 	task?: IPlanTask;
@@ -97,6 +102,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		@IWorkspaceTrustManagementService private readonly trust: IWorkspaceTrustManagementService,
 		@ITerminalService private readonly terminals: ITerminalService,
 		@IProjectState private readonly projectState: IProjectState,
+		@IGroupChats private readonly groups: GroupChats,
 	) {
 		super(PlanEditor.ID, group, telemetry, theme, reviewStorage);
 		this._register(sessions.onDidChangePlan(() => this.refresh()));
@@ -116,7 +122,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		if (!this.ready || !draft) { this.refresh(); return; }
 		const { kind, session, plan, task, goal } = draft.data;
 		if (session !== this.sessions.id || plan !== this.plan || goal !== this.goals.goal ||
-			((kind === 'check' || kind === 'verification') && !this.trust.isWorkspaceTrusted())) {
+			((kind === 'check' || kind === 'verification' || kind === 'request') && !this.trust.isWorkspaceTrusted())) {
 			this.editing = true;
 			this.reset();
 			this.unavailable(this.content, draft);
@@ -127,6 +133,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 			case 'goal': this.editGoal(); break;
 			case 'sprint': this.editSprint(); break;
 			case 'feedback': this.editFeedback(task!); break;
+			case 'request': this.requestForm(task!, draft.data.request!); break;
 			case 'verification': this.verifyForm(task!, draft.data.verification!); break;
 			case 'check': this.editCheck(task!); break;
 		}
@@ -325,6 +332,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 				if (t.mr && !this.accepted(t) || !needsEvidence(this.plan, t) && !t.writeScope?.length) {
 					this.button(actions, 'Review evidence…', () => this.startVerification(t));
 				}
+				this.button(actions, 'Request verification…', () => this.requestVerification(t));
 				this.button(actions, 'Send feedback & resume', () => this.editFeedback(t));
 			}
 			this.button(actions, 'Refresh brief', async () => {
@@ -399,14 +407,67 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		this.verifyForm(t, { work, checkout, runs: new Map() });
 	}
 
+	private async requestVerification(t: IPlanTask): Promise<void> {
+		if ((t.verification?.length ?? 0) >= 50) { throw new Error('Verification history full. Create a follow-up task.'); }
+		const folder = this.project(t);
+		const plan = this.plan;
+		const work = this.goals.workOf(t.owner);
+		await this.groups.direct.refresh();
+		if (!work || plan !== this.plan || work !== this.goals.workOf(t.owner)) { throw new Error('The assignment changed.'); }
+		if (!this.groups.direct.projects.some(p => p.folder === folder && p.name === 'sona' && p.access.state === 'open')) {
+			throw new Error('Connect as sona in Chat for this folder before requesting verification.');
+		}
+		const choices = (this.sessions.record?.agents ?? []).flatMap(a => {
+			const binding = verifierBinding(this.sessions, this.projectState, this.groups, t, folder, a.name);
+			return binding && !unavailable(this.projectState.snapshot, a.name, 'message') ?
+				[{ label: '@' + a.name, description: a.work?.role || a.host, binding }] : [];
+		});
+		if (!choices.length) { throw new Error('Choose another idle worker in this project with no open objective or request. Check worker availability and pairing.'); }
+		const choice = await this.quick.pick(choices, { placeHolder: 'Independent verifier for T' + t.id + ' · excludes the task owner' });
+		if (!choice) { return; }
+		const checkout = await this.checkout(t, work);
+		const request = { binding: choice.binding, checkout, batches: verificationBatches(plan, t, checkout) };
+		if (!this.liveRequest(t, request)) { throw new Error('Project, verifier or assignment changed.'); }
+		this.requestForm(t, request);
+	}
+
+	private liveRequest(t: IPlanTask, request: VerifierRequest): boolean {
+		const { binding, group } = request;
+		return this.trust.isWorkspaceTrusted() && (!group || this.groups.find(group.id) === group) &&
+			sameBinding(binding, verifierBinding(this.sessions, this.projectState, this.groups, t, binding.folder, binding.verifier));
+	}
+
+	private async recheckRequest(t: IPlanTask, request: VerifierRequest): Promise<void> {
+		await this.groups.direct.refresh();
+		if (!this.liveRequest(t, request)) { throw new Error('Stale verification. Check the pairing, verifier, assignment and revision again.'); }
+		const checkout = await this.checkout(t, request.binding.work);
+		if (!this.liveRequest(t, request) || !equals(checkout, request.checkout)) {
+			throw new Error('Stale verification. The assignment or checkout changed. Start a fresh verification.');
+		}
+	}
+
+	private requestForm(t: IPlanTask, request: VerifierRequest): void {
+		this.beginEdit('request', t);
+		this.page.scrollTop = 0;
+		this.pending!.request = request;
+		this.editor?.update({ data: this.pending!, values: [] });
+		requestView(this.content, this.controls, t, request, this.groups, this.projectState, this.dialogs, this.button.bind(this),
+			() => this.liveRequest(t, request), () => this.recheckRequest(t, request), proposal => {
+				this.endEdit();
+				this.verifyForm(t, { work: request.binding.work, checkout: request.checkout, runs: new Map(), proposal });
+			}, () => this.endEdit());
+	}
+
 	private verifyForm(t: IPlanTask, edit: VerificationEdit): void {
 		this.beginEdit('verification', t);
+		this.page.scrollTop = 0;
 		this.pending!.verification = edit;
 		const plan = this.plan;
 		const session = this.sessions.id;
 		const current = () => session === this.sessions.id && plan === this.plan && this.trust.isWorkspaceTrusted() &&
-			edit.work === this.goals.workOf(t.owner) && matchesTask(t, edit.work, plan);
+			edit.work === this.goals.workOf(t.owner) && matchesTask(t, edit.work, plan) && (!edit.proposal || this.liveRequest(t, edit.proposal.request));
 		const recheck = async () => {
+			if (edit.proposal) { return this.recheckRequest(t, edit.proposal.request); }
 			if (!current()) { throw new Error('Assignment changed. Reopen verification.'); }
 			const checkout = await this.checkout(t, edit.work);
 			if (!equals(checkout, edit.checkout)) {
@@ -425,7 +486,9 @@ export class PlanEditor extends FormPane<PlanEdit> {
 			const results = view.read();
 			await recheck();
 			const { audit, head, baseline } = edit.checkout;
-			const attempt: IVerificationAttempt = { ...results, id: generateUuid(), at: Date.now(), verifier: 'You', confirmedBy: 'You',
+			const verifier = edit.proposal && sameFindings(edit.proposal, results) ? '@' + edit.proposal.source.agent : 'You';
+			const attempt: IVerificationAttempt = { ...results, id: generateUuid(), at: Date.now(), verifier, confirmedBy: 'You',
+				...edit.proposal ? { proposal: edit.proposal.source } : {},
 				links: t.links ?? [], scope: audit, ...head ? { commit: head } : {}, ...baseline ? { baseline } : {} };
 			const next = recordAttempt(plan, t, attempt);
 			checkPlan(next);
@@ -435,7 +498,8 @@ export class PlanEditor extends FormPane<PlanEdit> {
 				stage === 'planning' ? 'Review plan' : 'Record attempt';
 			const answer = await this.dialogs.confirm({
 				message: action + ' for T' + t.id + '?',
-				detail: [scopeSummary(audit), ...attempt.checks.map(c => c.check + ' · ' + c.status + ' · ' + c.summary),
+				detail: [...edit.proposal ? ['Proposal from @' + edit.proposal.source.agent + (verifier === 'You' ? ' · edited by you' : '')] : [],
+					scopeSummary(audit), ...attempt.checks.map(c => c.check + ' · ' + c.status + ' · ' + c.summary),
 					stage ? 'Withdraw the objective and keep this attempt for review.' : passed ? 'Mark verified and release eligible dependents.' : 'Keep the assignment open.'].join('\n'),
 				primaryButton: action
 			});
@@ -460,6 +524,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		}, true);
 		this.button(row, 'Cancel', () => this.endEdit());
 		this.track(this.content, this.pending!, this.editor?.draft);
+		if (edit.proposal) { this.content.dispatchEvent(new Event('input')); }
 	}
 
 	private async assign(t: IPlanTask, start = false): Promise<void> {

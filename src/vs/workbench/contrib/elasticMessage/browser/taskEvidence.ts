@@ -1,5 +1,6 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
 import { equals } from '../../../../base/common/objects.js';
+import { messageId, participant } from '../../../../platform/elasticMessage/common/clientAccess.js';
 import { commitId, IScopeAudit } from '../../../../platform/elasticMessage/common/taskScope.js';
 import type { IPlan, IPlanTask } from './plan.js';
 import { requirements, specId, verificationLinks } from './specs.js';
@@ -16,7 +17,13 @@ export interface ICheckResult {
 	readonly command?: string;
 }
 
+export interface IVerifierSource {
+	readonly agent: string;
+	readonly messages: readonly { readonly request: string; readonly reply: string }[];
+}
+
 export interface IVerificationAttempt {
+	readonly proposal?: IVerifierSource;
 	readonly id: string;
 	readonly at: number;
 	readonly verifier: string;
@@ -62,10 +69,15 @@ const checkShape = fields({
 	output: v => typeof v === 'string' && v.length <= 4000 && !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(v),
 	command: v => singleLine(v, 1000)
 });
+const sourceShape = fields({
+	agent: v => participant(v) && v !== 'sona',
+	messages: v => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every(fields({ request: messageId, reply: messageId })) &&
+		new Set(v.flatMap(m => [m.request, m.reply])).size === 2 * v.length
+});
 const attemptShape = fields({
 	id: v => typeof v === 'string' && /^[a-f0-9-]{36}$/.test(v), at: positive, verifier: v => singleLine(v, 80),
 	confirmedBy: v => v === 'You', links: refs, checks: v => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every(checkShape)
-}, { baseline: commitId, commit: commitId, scope: scopeShape, failureStage: v => v === 'planning' || v === 'specification' || v === 'implementation' });
+}, { proposal: sourceShape, baseline: commitId, commit: commitId, scope: scopeShape, failureStage: v => v === 'planning' || v === 'specification' || v === 'implementation' });
 const decisionShape = fields({ prerequisite: positive, previousRefs: refs, currentRefs: refs, decision: v => v === 'accept', reason: v => singleLine(v, 500), at: positive });
 
 export function resultKeys(task: IPlanTask): readonly string[] {
@@ -88,6 +100,9 @@ export function checkHistory(plan: IPlan): void {
 			throw new Error('Use up to 50 distinct verification attempts and a single-line summary of up to 1,000 characters per check.');
 		}
 		for (const a of t.verification as readonly IVerificationAttempt[]) {
+			if (a.proposal && (a.proposal.messages.length > a.checks.length || a.verifier !== 'You' && a.verifier !== '@' + a.proposal.agent)) {
+				throw new Error('Invalid verifier attribution.');
+			}
 			const audit = a.scope;
 			if (audit && (audit.status === 'unavailable' && audit.total !== 0 || audit.changed.length !== Math.min(audit.total, 200) || audit.truncated !== (audit.total > 200) ||
 				(audit.outside.length > 0) !== (audit.status === 'outside') || audit.outside.some(path => !audit.changed.includes(path)))) {

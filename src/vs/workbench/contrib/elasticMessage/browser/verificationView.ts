@@ -11,16 +11,18 @@ import type { IAgentWork } from './agentSessions.js';
 import type { IPlan, IPlanTask } from './plan.js';
 import { linked, taskChecks } from './specs.js';
 import { FailureStage, ICheckResult, resultKeys, singleLine } from './taskEvidence.js';
+import type { Proposal } from './verifierRequest.js';
 import { contractLines } from './verification.js';
 
 type Run = Required<Pick<ICheckResult, 'command' | 'output' | 'exitCode'>>;
 export interface VerificationEdit {
+	readonly proposal?: Proposal;
 	readonly work: IAgentWork;
 	checkout: ITaskCheckout;
 	readonly runs: Map<string, Run>;
 }
 
-type Button = (parent: HTMLElement, label: string, click: () => void | Promise<void>, primary?: boolean) => HTMLButtonElement;
+export type Button = (parent: HTMLElement, label: string, click: () => void | Promise<void>, primary?: boolean) => HTMLButtonElement;
 
 export function scopeSummary(a: IScopeAudit): string {
 	const source = a.source === 'candidate' ? 'Candidate compared with its first parent' : a.source === 'worktree' ?
@@ -41,6 +43,10 @@ export function history(card: HTMLElement, task: IPlanTask) {
 		const row = append(card, $('details.verification-history'));
 		append(row, $('summary', undefined, 'Attempt ' + (i + 1) + ' · ' + (a.failureStage ? 'Failed · ' + a.failureStage :
 			a.checks.every(c => c.status === 'pass') ? 'Passed' : 'Inconclusive') + ' · ' + a.verifier + ' · ' + new Date(a.at).toLocaleString()));
+		if (a.proposal) {
+			append(row, $('p.detail', undefined, 'Proposed by @' + a.proposal.agent + ' · confirmed by ' + a.confirmedBy + (a.verifier === 'You' ? ' with edits' : '')));
+			for (const m of a.proposal.messages) { append(row, $('div.detail', undefined, m.request + ' → ' + m.reply)); }
+		}
 		if (a.commit) { append(row, $('p.detail', undefined, (a.baseline ? a.baseline + ' → ' : '') + a.commit)); }
 		if (a.scope) {
 			append(row, $('p.detail', undefined, scopeSummary(a.scope)));
@@ -93,6 +99,9 @@ const linePath = (s: string) => singleLine(s, 4096) && !s.includes('$' + '{');
 export function verificationView(parent: HTMLElement, plan: IPlan, task: IPlanTask, edit: VerificationEdit, button: Button,
 	run: (command: string) => Promise<Run | undefined>) {
 	append(parent, $('h2', undefined, 'Verify T' + task.id + ' · ' + task.title));
+	if (edit.proposal) {
+		append(parent, $('p.scope-warning', undefined, 'Proposal from @' + edit.proposal.source.agent + ' · Review each finding and the failure stage. You decide whether to record or route this work.'));
+	}
 	append(parent, $('p', undefined, task.doneWhen));
 	for (const r of linked(plan, task)) {
 		append(parent, $('p.detail', undefined, r.key + ' · ' + r.item.rule + ' · Given ' + r.item.given + ' · When ' + r.item.when + ' · Then ' + r.item.then));
@@ -151,6 +160,11 @@ export function verificationView(parent: HTMLElement, plan: IPlan, task: IPlanTa
 		const status = append(append(card, $('label.field', undefined, 'Result')), $<HTMLSelectElement>('select', { 'aria-label': 'Result for ' + key }));
 		for (const value of ['inconclusive', 'pass', 'fail']) { append(status, $('option', { value }, value)); }
 		const summary = append(append(card, $('label.field', undefined, 'Evidence summary')), $<HTMLTextAreaElement>('textarea', { rows: 2, 'aria-label': 'Evidence for ' + key }));
+		const proposed = edit.proposal?.checks.find(p => p.check === key);
+		if (proposed) {
+			status.value = proposed.status;
+			summary.value = proposed.summary;
+		}
 		return (): ICheckResult => {
 			if (!singleLine(summary.value, 1000)) { throw new Error('Enter one line of evidence for ' + key + ' up to 1,000 characters without control characters.'); }
 			return { check: key, status: status.value as ICheckResult['status'], summary: summary.value.trim(), ...edit.runs.get(key) };
@@ -160,6 +174,7 @@ export function verificationView(parent: HTMLElement, plan: IPlan, task: IPlanTa
 	for (const [value, label] of [['', 'Choose for failures…'], ['implementation', 'Implementation · reopen for the owner'], ['specification', 'Specification · revise affected requirements'], ['planning', 'Planning · review dependencies and scope']]) {
 		append(stage, $('option', { value }, label));
 	}
+	if (edit.proposal?.failureStage) { stage.value = edit.proposal.failureStage; }
 	return { renderAudit, read: () => {
 		const checks = rows.map(read => read());
 		if (checks.some(c => c.status === 'fail') !== !!stage.value) { throw new Error('Choose a failure stage only when a check fails.'); }

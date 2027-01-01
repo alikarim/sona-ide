@@ -26,6 +26,7 @@ export interface Invitation {
 	status: 'checking' | 'absent' | 'waiting' | 'answered' | 'skipped' | 'cancelled' | 'expired';
 	note?: string;
 	supervised?: boolean;
+	verification?: boolean;
 	deadline: number;
 }
 
@@ -91,7 +92,14 @@ export function matchesIntent(turn: Invitation, m: IEmMessage, receipt: boolean)
 export function settle(group: Group, turn: Invitation, m: IEmMessage): boolean {
 	if (!turn.sent || turn.answer || !group.members.includes(turn.agent) || m.kind !== 'reply' || m.reply_to !== turn.sent ||
 		m.from !== turn.agent || m.to.length !== 1 || m.to[0] !== 'sona' || group.posts.some(p => p.id === m.id)) { return false; }
-	const text = m.parts.filter(p => p.type === 'text').map(p => p.text).join('\n').slice(0, 4000) || '(No text)';
+	if (turn.verification && (turn.status !== 'waiting' || turn.deadline <= Date.now() || turn.cancel ||
+		m.parts.length !== 1 || m.parts[0].type !== 'text' || !m.parts[0].text || m.parts[0].text.length > 4000)) {
+		turn.note = 'Verification rejected. Expected one timely text reply of at most 4,000 characters.';
+		turn.status = 'skipped';
+		addPost(group, 'Sona', turn.note, 'notice');
+		return true;
+	}
+	const text = turn.verification ? m.parts[0].text! : m.parts.filter(p => p.type === 'text').map(p => p.text).join('\n').slice(0, 4000) || '(No text)';
 	addPost(group, m.from, text, 'answer', m);
 	turn.answer = m.id;
 	turn.status = 'answered';
