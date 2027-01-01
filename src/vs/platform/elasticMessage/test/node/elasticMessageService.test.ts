@@ -274,6 +274,9 @@ suite('ElasticMessageService', () => {
 		await assert.rejects(channel.call('window:2', 'prepareComposer', ['abcd', 'model']));
 		const review = ['abcd', 'a'.repeat(24), false, 'Review'];
 		assert.strictEqual(await channel.call('window:1', 'reviewProject', review), true);
+		assert.strictEqual(await channel.call('window:1', 'reviewProject', [...review, 'plan']), true);
+		await assert.rejects(channel.call('window:1', 'reviewProject', [...review, 'run']));
+		await assert.rejects(channel.call('window:2', 'reviewProject', [...review, 'plan']));
 		await assert.rejects(channel.call('window:2', 'reviewProject', review));
 		await assert.rejects(channel.call('window:1', 'reviewProject', ['abcd', '../config', false, 'Review']));
 		await assert.rejects(channel.call('window:1', 'reviewProject', [...review.slice(0, 3), 'a'.repeat(20001)]));

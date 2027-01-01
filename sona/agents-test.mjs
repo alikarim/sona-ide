@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30').split(',');
+	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32').split(',');
 	const run = part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); });
 	const foreground = ['23', '24', '29', '30'];
 	const parts = await Promise.all(requested.filter(p => !foreground.includes(p)).map(run));
@@ -26,7 +26,7 @@ const H = realpathSync(mkdtempSync('/tmp/sona-t')), shop = join(H, 'shop'), home
 // Cases 9 and 15 click Activity Bar buttons that overflow on short displays.
 // Case 11 needs the review toolbar and feedback visible above the merge check terminal.
 // Case 24 keeps the sidebar and the expanded conversation visible together.
-const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '11', '15', '24', '29', '30'].includes(process.env.PART);
+const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '11', '15', '24', '29', '30', '31', '32'].includes(process.env.PART);
 writeFileSync(join(shop, 'README.md'), '# shop\n'); writeFileSync(join(H, 'data/User/settings.json'), JSON.stringify({ ...wide ? { 'window.zoomLevel': -3, 'window.newWindowDimensions': 'maximized' } : {}, 'files.simpleDialog.enable': process.env.PART === '15', 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom' }));
 // Stands in for Claude Code: notes how it was started, reports its conversation, then runs what the test writes into its file.
 writeFileSync(join(H, 'bin/claude'), `#!/bin/sh
@@ -1397,6 +1397,168 @@ exec sleep 120
 	await picture('mixed-meeting');
 }
 
+async function deferredPlan() {
+	await open();
+	await command('Agents: Plan');
+	const plan = page.locator('.sona-plan:visible');
+	const root = page.locator('.sona-goal-planning:visible');
+	const button = name => root.getByRole('button', { name, exact: true });
+	const click = name => button(name).click({ timeout: 10000 });
+	const fill = (label, value) => root.getByLabel(label, { exact: true }).fill(value, { timeout: 8000 });
+	const goal = 'Preserve text on export';
+	await plan.getByText('Edit goal').click();
+	await plan.getByLabel('Session goal').fill(goal);
+	await plan.getByText('Save session goal').click();
+	await plan.getByText(goal, { exact: true }).waitFor();
+	await plan.getByText('Plan from goal…').click();
+	await fill('Requirement', 'Opening an exported file preserves the original text');
+	ok('manual planning begins with the saved goal and no model', await root.getByText(goal, { exact: true }).isVisible() && await button('Propose work…').isDisabled());
+	await click('Continue to Specs');
+	for (const [field, value] of [['Specification title', 'Export'], ['Given', 'Text containing accented characters'], ['When', 'Exported and reopened'], ['Then', 'The text matches exactly']]) { await fill(field, value); }
+	await click('Continue to Tasks');
+	await fill('Objective', 'Preserve the original text');
+	await fill('Done when', 'Export reads back unchanged');
+	await click('Continue to Review');
+	ok('a missing check blocks review', await root.getByText(/Describe how to verify R1/).isVisible() && await button('5 Team').isDisabled());
+	await click('2 Specs');
+	await fill('Verification method and expected evidence', 'Round trip accented text and compare code points');
+	await click('3 Tasks');
+	await click('Continue to Review');
+	await click('Approve as human');
+	await click('Continue to Team');
+	await root.getByLabel('Host', { exact: true }).selectOption('claude');
+	await click('Continue to Plan');
+	await click('Review launch…');
+	await button('Start 1 member').waitFor({ timeout: 12000 });
+	const id = (await root.locator('.team-status').innerText()).split(' · ')[1];
+	const record = () => JSON.parse(readFileSync(join(home, 'sessions', id, 'sona.json'), 'utf8'));
+	await click('Save for later');
+	await plan.getByText('Open Teams').waitFor({ timeout: 12000 });
+	ok('a saved plan has no attempted terminals and retains the approval', record().team.pending.join() === 'developer' && record().plan.specs[0].history[0].planningReview.by === 'You' && !existsSync(join(H, 'starts')));
+	await plan.getByText('Open Teams').click();
+	const teams = page.locator('.sona-teams:visible');
+	await teams.getByText('Resume launch…', { exact: true }).click();
+	await teams.getByText('Start 1 member', { exact: true }).click();
+	await until('resumed developer', () => agent('developer')?.state === 'idle');
+	ok('resume starts only the approved seat with the original goal and no assignment', starts().length === 1 && record().goal === goal && !record().team.pending.length && !record().agents[0].work.planTask);
+}
+
+async function goalPlanning() {
+	const goal = 'Keep the last seat safe during concurrent enrollment';
+	const rule = 'A seat can be allocated only once';
+	const proposal = { title: 'Last available seat', questions: [], requirements: [
+		{ rule, given: 'One seat remains', when: 'Two students enroll at once', then: 'Exactly one succeeds', test: 'Run a barrier test and compare the two results', design: 'Use one transaction to preserve capacity' }
+	], tasks: [
+		{ title: 'Reserve seats atomically', role: 'developer', doneWhen: 'Overbooking is prevented', requirements: [1], needs: [] },
+		{ title: 'Exercise competing requests', role: 'tester', doneWhen: 'Check both responses and the stored enrollment', requirements: [1], needs: [1] }
+	] };
+	const calls = [];
+	const server = createServer(async (req, res) => {
+		let body = '';
+		for await (const chunk of req) { body += chunk; }
+		calls.push(JSON.parse(body));
+		const result = calls.length === 1 ? proposal : calls.length === 2 ? { approved: false, summary: 'Check remaining capacity too.' } :
+			{ approved: true, summary: 'Includes a race test and verifies the remaining capacity.' };
+		res.writeHead(200, { 'Content-Type': 'application/json' });
+		res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }], usage: { total_tokens: 123 } }));
+	});
+	await new Promise(done => server.listen(0, '127.0.0.1', done));
+	try {
+		mkdirSync(join(home, 'inference'), { recursive: true });
+		writeFileSync(join(home, 'inference/settings.json'), JSON.stringify({ folder: '', context: 8192, cacheMiB: 0, slots: 1, idleMinutes: 5, budgetGiB: 1, temperature: 0, prompt: '',
+			endpoints: [{ model: 'scripted', url: 'http://127.0.0.1:' + server.address().port + '/v1', keyEnv: '' }] }));
+		await open();
+		await navigate('Plan', 'Goal planning');
+		const view = page.locator('.sona-goal-planning:visible');
+		const button = name => view.getByRole('button', { name, exact: true });
+		const click = name => button(name).click({ timeout: 8000 });
+		const confirm = name => page.locator('.monaco-dialog-box .monaco-button').filter({ hasText: name }).first().click({ timeout: 8000 });
+		const field = label => view.getByLabel(label, { exact: true });
+		writeFileSync(join(shop, 'Cargo.toml'), 'private fixture content');
+		await click('Detect project tools');
+		await view.getByText('Cargo.toml', { exact: true }).waitFor();
+		await field('Session goal').fill(goal);
+		await field('Requirement').fill(rule);
+		await click('Save draft');
+		await field('Session goal').fill('Changed');
+		await click('Restore saved draft');
+		await confirm('Restore');
+		await until('restored', async () => await field('Session goal').inputValue() === goal);
+		ok('draft stays local and restores without agents', !calls.length && !existsSync(join(H, 'starts')));
+		await field('Planning model').selectOption({ index: 1 });
+		await click('Propose work…');
+		await confirm('Send');
+		await field('Given').waitFor({ timeout: 12000 });
+		ok('the planner receives only the explicit scope over the tool-free route', !calls[0].tools && calls[0].max_tokens === 2048 && calls[0].messages.at(-1).content.includes(goal) && calls[0].messages.at(-1).content.includes('Cargo.toml') && !JSON.stringify(calls).includes('private fixture content') && !JSON.stringify(calls).includes(shop));
+		ok('proposal carries the rule and acceptance scenario', await field('Requirement').inputValue() === rule && await field('Then').inputValue() === 'Exactly one succeeds');
+		await click('Continue to Tasks');
+		await click('Continue to Review');
+		await click('Request agent review…');
+		await confirm('Send');
+		await view.getByText('Check remaining capacity too.').waitFor();
+		ok('changes requested blocks team formation', await button('5 Team').isDisabled() && !existsSync(join(H, 'starts')));
+		await click('3 Tasks');
+		await field('Done when').last().fill('Check both responses, stored enrollment and remaining capacity');
+		await click('Continue to Review');
+		await click('Request agent review…');
+		await confirm('Send');
+		await button('Continue to Team').waitFor({ timeout: 12000 });
+		ok('approval covers the edited work and grants no execution rights', calls[2].messages.at(-1).content.includes('remaining capacity') && !calls[2].tools && !existsSync(join(H, 'starts')));
+		await picture('goal-review');
+		await click('Continue to Team');
+		for (const picker of await field('Host').all()) { await picker.selectOption('claude'); }
+		await click('Continue to Plan');
+		ok('reviewed tasks are arranged in dependency order', await view.getByText('Stage 2').count() === 1 && !existsSync(join(H, 'starts')));
+		await picture('goal-plan');
+		await click('Review launch…');
+		await click('Start 2 members');
+		const plan = page.locator('.sona-plan:visible');
+		const task = id => plan.locator('article[data-task="' + id + '"]');
+		await until('two agents and plan', async () => await plan.isVisible() && agent('developer')?.state === 'idle' && agent('tester')?.state === 'idle');
+		const session = sessions()[0];
+		const record = () => JSON.parse(readFileSync(join(session, 'sona.json'), 'utf8'));
+		const saved = record();
+		ok('session adopts the reviewed goal and spec with the team', saved.goal === goal && saved.plan.specs[0].history[0].planningReview.by === 'Model · scripted' && saved.plan.tasks[0].links[0] === 'SPEC-001 v1 REQ-001' && saved.agents.map(a => a.work.roleId).join() === 'developer,tester');
+		ok('launch grants no task senders and assigns no objective', saved.agents.every(a => !a.work.objective && !a.tasksFrom.length) && !status().requests.length);
+		await task(1).getByRole('button', { name: /^Assign to / }).click();
+		const brief = () => readFileSync(join(session, 'briefs/developer'), 'utf8');
+		await until('versioned assignment', () => record().agents[0].work.planTask === 1 && brief().includes('SPEC-001 v1 REQ-001'));
+		ok('only the ready owner receives the linked scenario', brief().includes(goal) && brief().includes('Exactly one succeeds') && brief().includes('preserve capacity') && await task(2).getAttribute('data-state') === 'Waiting');
+		await task(1).getByText('Verify & complete').click();
+		const evidence = page.locator('.quick-input-widget:visible input').first();
+		await evidence.press('Escape');
+		await evidence.waitFor({ state: 'hidden' });
+		ok('cancelled verification does not release dependent work', !record().plan.tasks[0].done && await task(2).getAttribute('data-state') === 'Waiting');
+		await task(1).getByText('Verify & complete').click();
+		await evidence.fill('Barrier test observed one admission');
+		await evidence.press('Enter');
+		await until('dependent ready', async () => await task(2).getAttribute('data-state') === 'Ready');
+		ok('verification releases the dependent task without dispatching', record().plan.tasks[0].evidence.includes('Barrier test') && !record().agents[1].work.planTask);
+		await plan.getByText('Plan from goal…').click();
+		await field('Requirement').fill('Reject duplicate requests');
+		await click('Continue to Specs');
+		for (const [key, value] of [['Specification title', 'Duplicates'], ['Given', 'A student has a seat'], ['When', 'The same request arrives twice'], ['Then', 'Keep one enrollment'], ['Verification method and expected evidence', 'Repeat a request and compare seat counts']]) { await field(key).fill(value); }
+		await click('Continue to Tasks');
+		await field('Objective').fill('Handle repeated requests');
+		await field('Done when').fill('One seat is occupied');
+		await click('Continue to Review');
+		await click('Approve as human');
+		await click('2 Specs');
+		await field('Then').fill('Keep exactly one enrollment');
+		ok('editing a scenario invalidates human approval', await button('5 Team').isDisabled());
+		await click('4 Review');
+		await click('Approve as human');
+		await click('Continue to Team');
+		await click('Continue to Plan');
+		await click('Adopt plan…');
+		await confirm('Adopt');
+		await until('updated plan', () => record().plan.tasks.length === 3);
+		const updated = record().plan;
+		ok('manual adoption preserves completed work and the roster', updated.tasks[0].done && updated.tasks[2].owner === 'developer' && updated.tasks[2].links[0] === 'SPEC-002 v1 REQ-001' && starts().length === 2 && calls.length === 3);
+	} finally { server.close(); }
+}
+
+
 async function launchTeam() {
 	const git = (...args) => execFileSync('git', ['-C', shop, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { encoding: 'utf8' }).trim();
 	git('init', '-q', '-b', 'trunk');
@@ -2165,6 +2327,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages, 25: teams, 26: mixedMeeting, 27: launchTeam, 28: personalTeams, 29: groups, 30: orchestrator })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages, 25: teams, 26: mixedMeeting, 27: launchTeam, 28: personalTeams, 29: groups, 30: orchestrator, 31: goalPlanning, 32: deferredPlan })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode && process.env.KEEP_TMP !== '1') { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

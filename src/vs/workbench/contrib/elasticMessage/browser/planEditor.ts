@@ -18,6 +18,7 @@ import { Action2 } from '../../../../platform/actions/common/actions.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -37,7 +38,7 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { linked, requirements } from './specs.js';
 import { consensus } from './reviews.js';
-import { criteria, matchesTask, sprintTasks, emptyPlan, IPlan, IPlanTask, layers, objective, situation } from './plan.js';
+import { criteria, matchesTask, sprintTasks, needsEvidence, emptyPlan, IPlan, IPlanTask, layers, objective, situation } from './plan.js';
 
 interface PlanEdit {
 	kind: 'task' | 'check' | 'feedback' | 'goal' | 'sprint';
@@ -78,6 +79,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		group: IEditorGroup,
 		@ITelemetryService telemetry: ITelemetryService,
 		@IThemeService theme: IThemeService,
+		@IQuickInputService private readonly quick: IQuickInputService,
 		@ICommandService private readonly commands: ICommandService,
 		@IStorageService private readonly reviewStorage: IStorageService,
 		@IEditorService private readonly editors: IEditorService,
@@ -197,7 +199,13 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		const head = append(this.content, $('.line'));
 		append(head, $('h2', undefined, 'Plan'));
 		append(head, $('span.detail', undefined, `${tasks.filter(t => t.done).length} of ${tasks.length} verified`));
+		this.button(head, 'Plan from goal…', () => this.commands.executeCommand('elasticMessage.goalPlanning'));
 		this.button(head, '+ Add task', () => this.edit(), true);
+		if (this.sessions.record?.team?.pending.length) {
+			const pending = append(this.content, $('.line'));
+			append(pending, $('span.detail', undefined, 'Some Team members have not started. Inspect Agents before resuming.'));
+			this.button(pending, 'Open Teams', () => this.commands.executeCommand('elasticMessage.teams'));
+		}
 		const goal = append(this.content, $('.line.goal'));
 		append(goal, $('strong', undefined, this.goals.goal || 'No session goal yet'));
 		this.button(goal, 'Edit goal', () => this.editGoal());
@@ -259,8 +267,9 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		}
 		append(card, $('p', undefined, (t.owner ? displayName(t.owner) : 'Unassigned') + ' · ' + reason));
 		append(card, $('.detail', undefined, 'Verify — ' + t.doneWhen));
+		if (t.evidence) { append(card, $('.detail', undefined, 'Evidence · ' + t.evidence)); }
 		for (const ref of linked(this.plan, t)) {
-			append(card, $('.detail', undefined, ref.key + ' · ' + ref.item.rule + (ref.current ? '' : t.done ? ' · Older version, assess follow-up' : ' · Superseded, review and relink')));
+			append(card, $('.detail', undefined, ref.key + ' · ' + ref.item.rule + (ref.item.test ? ' · Check ' + ref.item.test : '') + (ref.current ? '' : t.done ? ' · Older version, assess follow-up' : ' · Superseded, review and relink')));
 		}
 		if (t.needs.length) {
 			const deps = append(card, $('.line.deps', undefined, 'Requires'));
@@ -278,6 +287,17 @@ export class PlanEditor extends FormPane<PlanEdit> {
 				if (!this.plan.tasks.includes(t) || this.state(t).status !== 'Assigned') { throw new Error('The objective has changed.'); }
 				const plan = this.plan;
 				const session = this.sessions.id;
+				let evidence: string | undefined;
+				if (needsEvidence(plan, t)) {
+					evidence = (await this.quick.input({
+						title: 'Verify T' + t.id + ' · ' + t.title,
+						prompt: 'Record the check you verified and its result. Omit secrets.',
+						placeHolder: 'Check result, artifact or review reference',
+						validateInput: async v => v.trim() && v.length <= 2000 ? undefined : 'Enter up to 2,000 characters.'
+					}))?.trim();
+					if (!evidence) { return; }
+					if (session !== this.sessions.id || this.plan !== plan) { throw new Error('The plan changed during verification.'); }
+				}
 				if (t.mr) {
 					const build = await this.checkBuild(t);
 					if (!build.merged || !await this.confirmVotes(t, session) || build.candidate !== t.mr.round?.candidate || !this.accepted(t)) {
@@ -289,7 +309,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 				}
 				await this.goals.setReached(t.owner, true);
 				if (session !== this.sessions.id || this.plan !== plan || this.state(t).status !== 'Assigned') { throw new Error('The plan changed. Review it again.'); }
-				await this.sessions.savePlan({ ...plan, tasks: plan.tasks.map(item => item === t ? { ...item, done: true } : item) }, plan);
+				await this.sessions.savePlan({ ...plan, tasks: plan.tasks.map(item => item === t ? { ...item, done: true, evidence } : item) }, plan);
 			}, true);
 			complete.disabled = !matchesTask(t, this.goals.workOf(t.owner), this.plan) || (!!t.mr && !this.accepted(t));
 			if (matchesTask(t, this.goals.workOf(t.owner), this.plan)) {

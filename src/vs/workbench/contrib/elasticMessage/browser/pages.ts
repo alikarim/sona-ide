@@ -37,7 +37,7 @@ export abstract class PageInput extends EditorInput {
 const sections = [
 	[['projectContext', localize('context', "Project Context")], ['roles', localize('roles', "Roles")], ['teams', localize('teams', "Teams")], ['inference', localize('models', "Models")]],
 	[['specs', localize('specs', "Specs")], ['models', localize('dataModels', "Data Models")], ['preview', localize('preview', "Preview")]],
-	[['plan', localize('planning', "Plan and merge requests")], ['tasks', localize('tasks', "Agent delegations")]],
+	[['plan', localize('planning', "Plan and merge requests")], ['goalPlanning', localize('goalPlanning', "Goal planning")], ['tasks', localize('tasks', "Agent delegations")]],
 	[['events', localize('events', "Events and Orchestrator")], ['meetings', localize('meetings', "Meetings")]],
 ];
 

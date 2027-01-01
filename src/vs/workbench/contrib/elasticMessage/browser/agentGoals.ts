@@ -15,7 +15,7 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { LONGEST_BRIEF } from './roleContext.js';
 import { IAgentSessions, IAgentWork, refuseLinks, writeSessionFile } from './agentSessions.js';
-import { matchesTask } from './plan.js';
+import { IPlan, matchesTask } from './plan.js';
 import { IProjectState, Observation } from './projectState.js';
 import { IHealthHistory } from './healthHistory.js';
 
@@ -33,7 +33,7 @@ export interface IAgentGoals {
 	workOf(agent: string): IAgentWork | undefined;
 	/** The agent rests although its objective is open, and nothing that Sona knows of explains it. */
 	hasStopped(agent: string): boolean;
-	setSessionGoal(goal: string): Promise<void>;
+	setSessionGoal(goal: string, adoption?: { plan: IPlan; base: IPlan; current: () => boolean }): Promise<void>;
 	set(agent: string, goal: string, work: IAgentWork, current?: () => boolean): Promise<void>;
 	setReached(agent: string, reached: boolean): Promise<void>;
 	/** Wakes an agent that rests, with one short text. It costs a turn. */
@@ -130,13 +130,18 @@ export class AgentGoals extends Disposable implements IAgentGoals {
 		return !!this.rests.get(agent)?.stopped;
 	}
 
-	async setSessionGoal(goal: string): Promise<void> {
+	async setSessionGoal(goal: string, adoption?: { plan: IPlan; base: IPlan; current: () => boolean }): Promise<void> {
 		const agents = this.sessions.record?.agents ?? [];
 		if (briefOf(goal, undefined).length > LONGEST_BRIEF || agents.some(a => briefOf(goal, a.work && { ...a.work, reached: false }).length > LONGEST_BRIEF)) {
 			throw new Error('The session goal makes a brief too long.');
 		}
 		const changed = goal !== this.goal;
-		await this.sessions.setGoal(goal);
+		if (adoption) {
+			await this.sessions.savePlan(adoption.plan, adoption.base, adoption.current, goal);
+			if (!changed) { return; }
+		} else {
+			await this.sessions.setGoal(goal);
+		}
 		// A failed write can leave only some agents up to date. Repeating Save refreshes every brief.
 		await Promise.all(agents.map(a => this.updateBrief(a.name, changed)));
 		this._onDidChange.fire();

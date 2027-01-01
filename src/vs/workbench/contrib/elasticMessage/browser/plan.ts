@@ -22,6 +22,8 @@ export interface IPlanTask {
 	readonly doneWhen: string;
 	readonly needs: readonly number[];
 	readonly done: boolean;
+	/** Human verification note for this completed task and its linked versions. */
+	readonly evidence?: string;
 	readonly sprint?: boolean;
 	readonly links?: readonly string[];
 	readonly mr?: IMergeRequest;
@@ -72,6 +74,9 @@ export function checkPlan(plan: IPlan): void {
 		if (![t.title, t.doneWhen].every(v => typeof v === 'string' && v.trim())) {
 			throw new Error('Enter an objective and a completion criterion.');
 		}
+		if (t.evidence !== undefined && (!t.done || typeof t.evidence !== 'string' || !t.evidence.trim() || t.evidence.length > 2000 || /[\r\n]/.test(t.evidence))) {
+			throw new Error('Enter a short verification note for the completed task.');
+		}
 		if (t.sprint !== undefined && typeof t.sprint !== 'boolean') {
 			throw new Error('Invalid sprint selection.');
 		}
@@ -96,7 +101,14 @@ export function checkPlan(plan: IPlan): void {
 		}
 	}
 	checkSpecs(plan);
+	if (plan.tasks.some(t => t.done && !t.evidence && needsEvidence(plan, t))) {
+		throw new Error('Record the verification evidence before completing the planned task.');
+	}
 	layers(plan);
+}
+
+export function needsEvidence(plan: IPlan, t: IPlanTask): boolean {
+	return linked(plan, t).some(r => plan.specs?.[r.index].history[0].planningReview !== undefined);
 }
 
 export function validPlan(value: unknown): value is IPlan {
@@ -124,7 +136,7 @@ export function sprintTasks(plan: IPlan): Set<number> {
 }
 
 export function criteria(plan: IPlan, t: IPlanTask, includeSubmission = true): string {
-	const references = linked(plan, t).map(({ key, item }) => [key, item.rule, 'Given ' + item.given, 'When ' + item.when, 'Then ' + item.then, item.test && 'Test ' + item.test].filter(Boolean).join(' '));
+	const references = linked(plan, t).map(({ key, item }) => [key, item.rule, 'Given ' + item.given, 'When ' + item.when, 'Then ' + item.then, item.test && 'Test ' + item.test, item.design && 'Design ' + item.design].filter(Boolean).join(' '));
 	return [t.doneWhen, ...references, plan.sprintGoal && sprintTasks(plan).has(t.id) && 'Sprint goal: ' + plan.sprintGoal,
 		plan.definition && 'Definition of Done: ' + plan.definition,
 		includeSubmission && t.mr && `Submit ${t.mr.source} into ${t.mr.target} for unanimous review by ${t.mr.reviewers.join(', ')}. Report the commit and checks. Do not merge.`].filter(Boolean).join(' · ');

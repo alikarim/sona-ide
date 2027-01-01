@@ -61,6 +61,7 @@ import { CandidateEditor, CandidateInput, ModelsAction, ModelsEditor, ModelsInpu
 import { ModelChatEditor, ModelChatInput } from './modelChat.js';
 import { InferenceAction, InferenceEditor, InferenceInput } from './inferenceEditor.js';
 import { SpecsAction, SpecsEditor, SpecsInput } from './specsEditor.js';
+import { GoalPlanningAction, GoalPlanningEditor, GoalPlanningInput } from './goalPlanningEditor.js';
 import { PlanAction, PlanEditor, PlanInput } from './planEditor.js';
 import { ProjectContextAction, ProjectContextEditor, ProjectContextInput } from './projectContextEditor.js';
 import { RolesAction, RolesEditor, RolesInput } from './rolesEditor.js';
@@ -103,6 +104,7 @@ registerSingleton(IDirectMessages, DirectMessages, InstantiationType.Delayed);
 registerAction2(NewSessionAction);
 registerAction2(ContinueSessionAction);
 registerAction2(RolesAction);
+registerAction2(GoalPlanningAction);
 registerAction2(TeamsAction);
 registerAction2(StartTeamAction);
 registerAction2(CaptureTeamAction);
@@ -134,6 +136,7 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(PreviewEditor, PreviewEditor.ID, localize('preview', "Preview")), [new SyncDescriptor(PreviewInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(ReviewEditor, ReviewEditor.ID, localize('reviewChanges', "Review changes")), [new SyncDescriptor(ReviewInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(CandidateEditor, CandidateEditor.ID, localize('candidate', "Candidate")), [new SyncDescriptor(CandidateInput)]);
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(GoalPlanningEditor, GoalPlanningEditor.ID, localize('goalPlanning', "Goal Planning")), [new SyncDescriptor(GoalPlanningInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(PlanEditor, PlanEditor.ID, localize('plan', "Plan")), [new SyncDescriptor(PlanInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(RolesEditor, RolesEditor.ID, localize('roles', "Roles")), [new SyncDescriptor(RolesInput)]);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(TeamsEditor, TeamsEditor.ID, localize('teams', "Teams")), [new SyncDescriptor(TeamsInput)]);

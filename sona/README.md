@@ -202,6 +202,21 @@ Choose **Design → Data Models** or **Design → Preview**. From the Command Pa
 
 The **UI/UX Designer** describes journeys, accessibility and screen states. The **Architect** checks those decisions against requirements and data flows. **Data Models** draws foreign key links to primary keys and checks record types, unique keys and references. Choose **ERD**, **Schema** or **Mock data**. **Preview** renders local JSON as a wireframe. Buttons with targets change screens, inputs are placeholders and **Phone** limits width to 390 pixels. The viewer runs no project scripts and uses no hosted design service. Use synthetic rows only. Each file is limited to 1 MiB and each table or card list shows up to 100 rows. Run `PARTS=12 node sona/agents-test.mjs dev` to test the examples in a temporary project.
 
+### Goal planning
+
+In a trusted local project, open **Plan → Goal planning** or run **Agents: Plan from Goal**. A draft stays in its tab. **Save draft** keeps the work in local workspace storage for this session and folder. Use **Restore saved draft** on the Goal step to recover it. Review decisions, Team choices and detected filenames stay out of saved drafts.
+
+1. **Goal.** Enter the shared outcome and any known rules. If the session already has a goal, change it in Plan before drafting. Continue by hand or select a configured model and choose **Propose work…**. **Detect project tools** optionally looks for known build and test filenames in the project root. It reads no file contents.
+2. **Specs.** Work backwards from the result. Give each rule a starting condition, an event, an observable outcome and a verification method with the expected evidence. For example, with one seat left and two simultaneous applications, expect exactly one admission. Check both responses and the remaining capacity. Record a design decision and its rationale when a constraint or tradeoff matters. Resolve open questions before review.
+3. **Tasks.** Set objectives, completion criteria, requested roles, requirement links and prerequisites. Each rule needs coverage. Sona checks references and cycles. Tasks in the same stage can have different owners. A stage shows dependency order only.
+4. **Review.** Inspect the scenarios and task coverage. Approve the draft yourself or request a model review. A request for changes leaves Team formation blocked until a reviewer approves. You can make a separate human decision. Editing the work clears approval. The original review is shown in the adopted spec.
+5. **Team.** A fresh session proposes one member per requested role. Adjust providers, worktrees, task senders and owners. In a session with existing work, pick current owners from the selected folder or choose them later. Existing plans receive a new spec and new tasks. Changing the plan resets open merge reviews.
+6. **Plan.** Inspect the dependency stages. On a new Team, choose **Review launch…**, review the expanded instructions, then start members or **Save for later**. Use **Teams → Resume launch…** to start pending members. In an existing plan choose **Adopt plan…**. Go to **Plan** to assign ready tasks. Confirm the observed check and record a short result or artifact reference when verifying each linked task. This is human evidence. Sona does not run commands from test descriptions or infer success from replies.
+
+Each model call requires confirmation with the outgoing prompt. A proposal sends the goal, supplied rules, role IDs and any detected filenames displayed. A review sends the proposed work. The configured local or server model gets a single request without tools, up to 2,048 output tokens for a proposal or 512 for review. Server calls may cost money. These manual requests are separate from automatic Orchestrator reviews. The planner cannot set permissions, start agents or claim completion. A model review can use the same model that drafted the work. For independent review, choose another reviewer.
+
+Run `PARTS=31,32 node sona/agents-test.mjs dev` with the development build to exercise the model and manual paths.
+
 ### Planning
 
 **Plan.** Open **Agents: Plan** in the command palette or choose **Plan → Plan and merge requests**. The plan belongs to the session and is stored in its `sona.json`. No model is called. You can save a plan in a project before starting agents. The session goal is shared with every agent.

@@ -179,6 +179,8 @@ export class SpecsEditor extends EditorPane {
 				const details = append(card, $<HTMLDetailsElement>('details'));
 				details.open = v === versions.length - 1;
 				append(details, $('summary', undefined, (draft ? 'Draft' : 'Approved') + ' v' + (v + 1)));
+				const review = versions[v].planningReview;
+				if (review) { append(details, $('p.detail', undefined, 'Original work reviewed by ' + review.by + ' · ' + review.summary)); }
 				append(details, $('pre', undefined, markdown(versions[v], i, v + 1, draft)));
 			}
 			if (doc.draft) {
@@ -230,14 +232,15 @@ export class SpecsEditor extends EditorPane {
 			const given = field(group, 'Given', r?.given, 'Starting condition');
 			const when = field(group, 'When', r?.when, 'Event');
 			const then = field(group, 'Then', r?.then, 'Observable result');
-			const test = field(group, 'Test reference (optional)', r?.test);
+			const test = field(group, doc?.history[0]?.planningReview ? 'Test reference or verification method' : 'Test reference (optional)', r?.test);
+			const design = field(group, 'Design decision and rationale (optional)', r?.design);
 			const move = (delta: number) => {
 				const at = rows.findIndex(item => item.group === group);
 				const [row] = rows.splice(at, 1);
 				if (delta) { rows.splice(at + delta, 0, row); } else { group.remove(); }
 				update(); changed();
 			};
-			rows.push({ group, read: () => ({ number, rule: rule(), given: given(), when: when(), then: then(), test: test() }),
+			rows.push({ group, read: () => ({ number, rule: rule(), given: given(), when: when(), then: then(), test: test(), ...design() ? { design: design() } : {} }),
 				up: this.button(group, 'Move up', () => move(-1)), down: this.button(group, 'Move down', () => move(1)),
 				remove: this.button(group, 'Delete requirement', () => move(0)) });
 		};

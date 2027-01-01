@@ -9,10 +9,11 @@ import { IWorkspaceTrustManagementService } from '../../../../platform/workspace
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
 import { IAgentGoals } from './agentGoals.js';
-import { IAgentSessions, IKnownAgent, isPlainFolder } from './agentSessions.js';
+import { canFormTeam, IAgentSessions, IKnownAgent, isPlainFolder } from './agentSessions.js';
 import { inferenceFor, openTerminal } from './agentTerminals.js';
 import { IElasticMessageModel } from './elasticMessageModel.js';
-import { IPlan } from './plan.js';
+import { approvedPlan, checkBriefs, WorkReview } from './goalPlanning.js';
+import { emptyPlan, IPlan } from './plan.js';
 import { IProjectEvents } from './projectEvents.js';
 import { IProjectState } from './projectState.js';
 import { pendingMembers } from './teamSession.js';
@@ -28,6 +29,7 @@ export interface LaunchReview {
 	branch: string;
 	head: string;
 	resume?: TeamSnapshot;
+	planning?: WorkReview;
 }
 
 /** Reuse individual-agent terminal, telemetry, adapter and brief handling. Session
@@ -48,14 +50,14 @@ export function teamLauncher(accessor: ServicesAccessor) {
 	const current = (session: string, folder: string) => sessions.id === session && events.id === session && trust.isWorkspaceTrusted() &&
 		workspace.getWorkspace().folders.some(f => isPlainFolder(f.uri) && f.uri.toString() === folder);
 
-	async function inspect(team: Team, folder: string, readEnv: () => Promise<TeamEnvironment>, resume?: TeamSnapshot): Promise<LaunchReview> {
+	async function inspect(team: Team, folder: string, readEnv: () => Promise<TeamEnvironment>, resume?: TeamSnapshot, planning?: WorkReview): Promise<LaunchReview> {
 		await sessions.ready;
 		const session = sessions.id;
 		if (!folder || !current(session, folder)) { throw new Error('Choose a local folder in a trusted workspace.'); }
 		const record = sessions.record;
 		if (resume) {
-			if (!equals(team, resume.template) || record?.team !== resume || !resume.pending.length || !record.plan) { throw new Error('The pending Team changed. Reopen the launch sheet.'); }
-		} else if (record || events.rules.length || model.allAgents.length) {
+			if (planning || !equals(team, resume.template) || record?.team !== resume || !resume.pending.length || !record.plan) { throw new Error('The pending Team changed. Reopen the launch sheet.'); }
+		} else if (record && (!planning || !canFormTeam(record) || record.goal && record.goal !== planning.draft.goal) || events.rules.length || model.allAgents.length) {
 			throw new Error('Start a new session for this Team. The current session will be kept.');
 		}
 		const env = resume ? undefined : await readEnv();
@@ -67,22 +69,34 @@ export function teamLauncher(accessor: ServicesAccessor) {
 		const base = await engine.checkTeam(URI.parse(folder).fsPath, session, agents.map(a => ({
 			name: a.name, host: a.host, inference: a.inference, isolated: !!a.isolated, prepared: !!resume?.prepared.includes(a.name)
 		})));
-		if (!current(session, folder) || sessions.record?.team !== resume || !resume && sessions.record) { throw new Error('The session changed during preflight.'); }
+		if (!current(session, folder) || sessions.record?.team !== resume || !resume && sessions.record !== record) { throw new Error('The session changed during preflight.'); }
 		if (resume && agents.some(a => a.isolated) &&
 			(resume.head !== base.head || resume.branch !== base.branch)) { throw new Error('The Git branch or HEAD changed since launch. Inspect the remaining worktrees and the original base before resuming.'); }
-		const plan = env ? prepareTeam(team, env, { session, branch: base.branch }).plan : record!.plan!;
-		return { session, folder, team, agents, plan, branch: resume?.branch ?? base.branch, head: resume?.head ?? base.head, resume };
+		let plan = env ? prepareTeam(team, env, { session, branch: base.branch }).plan : record!.plan!;
+		if (planning && env) {
+			const { draft } = planning;
+			const reviewed = approvedPlan(draft, planning, env.roles, emptyPlan, plan.tasks.map(t => t.owner));
+			if (!equals(plan.tasks.map(t => [t.owner, t.title, t.doneWhen, t.needs, !!t.mr]),
+				reviewed.tasks.map(t => [t.owner, t.title, t.doneWhen, t.needs, false])) ||
+				plan.tasks.some((t, i) => agents.find(a => a.name === t.owner)?.work?.roleId !== draft.tasks[i].role)) {
+				throw new Error('The tasks or required roles changed. Review the work again.');
+			}
+			plan = { ...reviewed, definition: plan.definition };
+			checkBriefs(draft.goal, plan, agents, plan.tasks[0].id);
+		}
+		return { session, folder, team, agents, plan, branch: resume?.branch ?? base.branch, head: resume?.head ?? base.head, resume, planning };
 	}
 
-	async function launch(approved: LaunchReview, readEnv: () => Promise<TeamEnvironment>, active: () => boolean) {
+	async function launch(approved: LaunchReview, readEnv: () => Promise<TeamEnvironment>, active: () => boolean, defer = false) {
 		const { team, session, folder, agents, plan, head, branch, resume } = approved;
-		const checked = await inspect(team, folder, readEnv, resume);
+		const checked = await inspect(team, folder, readEnv, resume, approved.planning);
 		const valid = () => current(session, folder) && active();
 		if (!valid() || !equals(approved, checked)) { throw new Error('The reviewed configuration changed. Review the Team again.'); }
 		if (!resume) {
 			const snapshot: TeamSnapshot = { template: structuredClone(team), branch, head, started: Date.now(), pending: agents.map(a => a.name), prepared: [] };
-			await sessions.installTeam(snapshot, agents, plan, () => valid() && !model.allAgents.length && !events.rules.length);
+			await sessions.installTeam(snapshot, agents, plan, () => valid() && !model.allAgents.length && !events.rules.length, approved.planning?.draft.goal);
 			events.seedTeam();
+			if (defer) { return 0; }
 		}
 		const checkouts = new Map<string, string>();
 		const forAgent = (a: IKnownAgent) => valid() && sessions.record?.plan === plan && sessions.record.agents.includes(a) &&

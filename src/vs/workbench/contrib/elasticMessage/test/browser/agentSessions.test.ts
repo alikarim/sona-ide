@@ -68,6 +68,38 @@ suite('Agent sessions', () => {
 		return { files, window, opened, open };
 	}
 
+	test('goal-only sessions can form a team once, without replacing other plans or a changed goal', async () => {
+		const { window } = computer();
+		const { sessions, close } = await window(testWorkspace(shop));
+		await sessions.savePlan(emptyPlan, emptyPlan);
+		await sessions.setGoal('Build the parser');
+		const template = starterTeams()[2];
+		const { members, plan } = prepareTeam(template, { roles: STANDARD_ROLES, models: [], context: '', gitRoot: false });
+		const agents = members.map(a => ({ ...a, folder: shop.toString() }));
+		const snapshot = { template, started: Date.now(), head: '', branch: '', pending: agents.map(a => a.name), prepared: [] };
+		const install = (goal?: string) => sessions.installTeam(snapshot, agents, plan, () => true, goal);
+		await assert.rejects(install());
+		await assert.rejects(install('Something new'));
+		await install('Build the parser');
+		assert.strictEqual(sessions.record?.goal, 'Build the parser');
+		assert.strictEqual(sessions.record?.plan, plan);
+		await assert.rejects(install('Build the parser'));
+		await close();
+	});
+
+	test('goal and plan adoption checks the base and session inside the write queue', async () => {
+		const { window } = computer();
+		const { sessions, close } = await window(testWorkspace(shop));
+		const adoption = (current: boolean) => sessions.savePlan(plan, emptyPlan, () => current, 'One goal');
+		await assert.rejects(adoption(false));
+		assert.strictEqual(sessions.record?.goal, undefined);
+		await Promise.all([adoption(true), assert.rejects(adoption(true))]);
+		assert.strictEqual(sessions.record?.goal, 'One goal');
+		await assert.rejects(sessions.savePlan(emptyPlan, plan, () => true, 'Another goal'));
+		assert.strictEqual(sessions.record?.plan, plan);
+		await close();
+	});
+
 	test('only one launch can claim a member and individual setup cannot take a pending worktree', async () => {
 		const { window } = computer();
 		const { sessions, close } = await window(testWorkspace(shop));

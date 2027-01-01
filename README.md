@@ -108,6 +108,8 @@ Open **Design → Data Models** for a relationship diagram, schema and synthetic
 
 ### Plan your work
 
+**Plan → [Goal planning](sona/README.md#goal-planning)** takes a goal through requirements, acceptance scenarios, tasks, review and Team formation. Draft by hand or ask a configured model to propose the work. Check the dependency order and owners before saving. You choose when to start members and assign tasks.
+
 Open **Plan** in the Activity Bar. Write the session goal and add tasks with an owner, a result you can check and any tasks that must finish first. You can write the plan before starting an agent and choose owners later.
 
 For example, ask the architect to specify a grammar. Once you verify it, the reviewer can check the examples while the architect writes the reference. A final review can wait for both.

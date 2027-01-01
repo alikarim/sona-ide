@@ -195,7 +195,7 @@ export interface IElasticMessageService {
 	stopTelemetry(session: string, launch?: string): Promise<void>;
 	prepareComposer(session: string, name: string): Promise<string>;
 	sendDraft(session: string, from: string, pid: number, draft: IEmDraft): Promise<string>;
-	reviewProject(session: string, id: string, external: boolean, prompt: string): Promise<IReviewResponse>;
+	reviewProject(session: string, id: string, external: boolean, prompt: string, purpose?: 'plan'): Promise<IReviewResponse>;
 	launchInference(id: string, server: boolean): Promise<string[]>;
 	/** The sessions that a window shows now. */
 	getOpen(): Promise<string[]>;

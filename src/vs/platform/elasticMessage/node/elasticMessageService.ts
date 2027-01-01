@@ -369,11 +369,11 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 	}
 
 	private readonly reviewing = new Set<string>();
-	async reviewProject(session: string, id: string, external: boolean, prompt: string) {
+	async reviewProject(session: string, id: string, external: boolean, prompt: string, purpose?: 'plan') {
 		if (this.reviewing.has(session)) { throw new Error('Review already in progress.'); }
 		this.reviewing.add(session);
 		try {
-			const { text, tokens, cost } = await this.inference.review(id, external, prompt);
+			const { text, tokens, cost } = await this.inference.review(id, external, prompt, purpose);
 			return { text, ...measureReview(tokens, cost) };
 		}
 		finally { this.reviewing.delete(session); }

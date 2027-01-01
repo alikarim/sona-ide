@@ -13,9 +13,12 @@ export interface IRequirement {
 	readonly when: string;
 	readonly then: string;
 	readonly test: string;
+	readonly design?: string;
 }
 
 export interface ISpec {
+	/** Decision on the original proposed work, independent of task verification. */
+	readonly planningReview?: { readonly by: string; readonly summary: string };
 	readonly title: string;
 	readonly objective: string;
 	readonly requirements: readonly IRequirement[];
@@ -51,6 +54,7 @@ export function checkSpecs(plan: IPlan): void {
 		let high = -1;
 		let previous = new Set<number>();
 		for (const spec of [...doc.history, ...(doc.draft === undefined ? [] : [doc.draft])]) {
+			if (spec.planningReview !== undefined && (!text(spec.planningReview?.by) || !text(spec.planningReview?.summary))) { throw new Error('Invalid planning review.'); }
 			if (!text(spec.title) || !text(spec.objective) || !Array.isArray(spec.requirements) || !spec.requirements.length) {
 				throw new Error('Enter a title and objective and at least one requirement.');
 			}
@@ -61,8 +65,8 @@ export function checkSpecs(plan: IPlan): void {
 					throw new Error('Invalid, duplicated or retired requirement number.');
 				}
 				used.add(n);
-				if (![r.rule, r.given, r.when, r.then].every(body) || typeof r.test !== 'string' || (r.test && !text(r.test))) {
-					throw new Error('Fill in each requirement and its Given, When and Then steps.');
+				if (![r.rule, r.given, r.when, r.then].every(body) || typeof r.test !== 'string' || ((r.test || doc.history[0]?.planningReview) && !text(r.test)) || (r.design !== undefined && typeof r.design !== 'string')) {
+					throw new Error('Fill in each requirement and its Given, When and Then steps. Goal planning also requires a verification method.');
 				}
 			}
 			previous = used;
@@ -96,6 +100,7 @@ export function markdown(spec: ISpec, index: number, version: number, draft: boo
 		lines.push('', '## ' + reqId(r.number ?? i), '', r.rule, '', '```gherkin', 'Scenario: ' + reqId(r.number ?? i) + ' ' + spec.title,
 			'  Given ' + r.given.replace(/\r?\n/g, '\n    '), '  When ' + r.when.replace(/\r?\n/g, '\n    '), '  Then ' + r.then.replace(/\r?\n/g, '\n    '), '```');
 		if (r.test) { lines.push('', 'Test: ' + r.test); }
+		if (r.design) { lines.push('', 'Design: ' + r.design); }
 	});
 	return lines.join('\n') + '\n';
 }

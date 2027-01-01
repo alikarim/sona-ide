@@ -170,7 +170,7 @@ export class ElasticMessageChannel implements IServerChannel {
 			case 'getCandidateDiff': allowed = args.length === 4 && typeof b === 'string' && typeof c === 'string' && typeof d === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(d) && await folder(); break;
 			case 'getCandidateDesign': allowed = args.length === 2 && typeof b === 'string' && await folder(); break;
 			case 'getMergeBuild': allowed = args.length === 3 && typeof b === 'string' && typeof c === 'string' && await folder(); break;
-			case 'reviewProject': allowed = args.length === 4 && owns(a) && model(b) && typeof c === 'boolean' && typeof d === 'string' && d.length > 0 && d.length <= 20000; break;
+			case 'reviewProject': allowed = (args.length === 4 || args.length === 5 && args[4] === 'plan') && owns(a) && model(b) && typeof c === 'boolean' && typeof d === 'string' && d.length > 0 && d.length <= 20000; break;
 			case 'launchInference': case 'setInferenceLoaded': allowed = args.length === 2 && model(a) && typeof b === 'boolean'; break;
 			case 'saveInferenceSettings': allowed = args.length === 1 && !!a && typeof a === 'object' && !Array.isArray(a); break;
 		}
