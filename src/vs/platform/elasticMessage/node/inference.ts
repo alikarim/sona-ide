@@ -345,6 +345,12 @@ export class InferencePool {
 
 	private readonly configFiles = new Set<string>();
 
+	async checkLaunch(id: string, server: boolean): Promise<void> {
+		const m = await this.find(id);
+		if (server !== (m.runtime === 'API')) { throw new Error('The selected model does not match this provider.'); }
+		if (m.keyEnv && !process.env[m.keyEnv]) { throw new Error('Set ' + m.keyEnv + ' before starting Sona.'); }
+	}
+
 	async launch(id: string, server: boolean): Promise<string[]> {
 		return this.serial(async () => {
 			const m = await this.find(id);

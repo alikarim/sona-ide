@@ -6,7 +6,7 @@ import { tmpdir } from 'os';
 import { join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ProcessInventory } from '../../node/processInventory.js';
-import { agentWorktree, inspectWorktree, listenerWorktrees } from '../../node/agentWorktree.js';
+import { agentWorktree, inspectWorktree, listenerWorktrees, teamBase } from '../../node/agentWorktree.js';
 import { candidateDiff } from '../../node/candidateDiff.js';
 import { gitEnvironment, gitOptions } from '../../node/gitSafety.js';
 
@@ -25,6 +25,24 @@ suite('Local merge review', () => {
 		commit();
 	});
 	teardown(() => rmSync(root, { recursive: true, force: true }));
+
+	test('Team inspection reserves nothing, rejects collisions and pins the reviewed checkout commit', async () => {
+		const id = 'abcd1234', worker = { name: 'worker', prepared: false };
+		const before = git('worktree', 'list');
+		const { branch, head } = await teamBase(repo, id, [worker]);
+		assert.strictEqual(branch, 'main');
+		assert.strictEqual(head, git('rev-parse', 'HEAD'));
+		assert.strictEqual(git('worktree', 'list'), before);
+		write('new', 'changed');
+		commit();
+		await assert.rejects(agentWorktree(repo, id, 'worker', true, head), /HEAD changed/);
+		const base = await teamBase(repo, id, [worker]);
+		await agentWorktree(repo, id, 'worker', true, base.head);
+		await assert.rejects(teamBase(repo, id, [worker]), /reserved branch/);
+		assert.deepStrictEqual(await teamBase(repo, id, [{ ...worker, prepared: true }]), base);
+		git('branch', 'sona/abcd1234/reserved');
+		await assert.rejects(teamBase(repo, id, [{ ...worker, name: 'reserved' }]), /reserved branch/);
+	});
 
 	test('remove only a retired, clean and merged worktree, retaining the branch', async () => {
 		const session = '1234abcd';

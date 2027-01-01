@@ -17,9 +17,9 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { defaultCheckboxStyles, defaultInputBoxStyles, defaultSelectBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { briefOf, IAgentGoals, LONGEST_BRIEF } from './agentGoals.js';
 import { IAgentRoles, IRole, STANDARD_ROLES } from './agentRoles.js';
-import { IAgentSessions, IAgentWork } from './agentSessions.js';
+import { IAgentSessions, memberContext, IAgentWork } from './agentSessions.js';
 import { displayName } from './elasticMessageModel.js';
-import { expandRole, projectBlocks } from './roleContext.js';
+import { expandRole, memberInstructions, projectBlocks } from './roleContext.js';
 import { createForm } from './forms.js';
 
 export interface IGoalForm {
@@ -158,11 +158,11 @@ export async function editGoal(accessor: ServicesAccessor, agent: string): Promi
 }
 
 /** Compare the pinned assignment with the current template. Names can be reused after deletion. */
-export function roleUpdate(work: IAgentWork, roles: readonly IRole[], context: string): IAgentWork | undefined {
+export function roleUpdate(work: IAgentWork, roles: readonly IRole[], context: string, team = ''): IAgentWork | undefined {
 	if (!work.roleId) { return undefined; }
 	const role = roles.find(r => r.id === work.roleId);
 	if (!role) { throw new Error(localize('role.missing', "The assigned role was removed. Use Goal to choose a role.")); }
-	const instructions = expandRole(role.instructions, projectBlocks(context));
+	const instructions = memberInstructions(team, context)(role.instructions);
 	if (role.name === work.role && instructions === (work.instructions ?? '')) { return undefined; }
 	return { ...work, role: role.name, instructions };
 }
@@ -179,7 +179,7 @@ export async function refreshInstructions(accessor: ServicesAccessor, agent: str
 	if (!before || !folder) { return; }
 	const current = () => sessions.id === session && goals.goal === goal && goals.workOf(agent) === before &&
 		sessions.record?.agents.some(a => a.name === agent && a.folder === folder) === true && !sessions.record.removed.includes(agent);
-	const read = async () => roleUpdate(before, await roles.all(), await roles.context(folder));
+	const read = async () => roleUpdate(before, await roles.all(), await roles.context(folder), memberContext(sessions.record, agent));
 	const next = await read();
 	if (!next || !current()) { return; }
 	const question = await dialogs.confirm({

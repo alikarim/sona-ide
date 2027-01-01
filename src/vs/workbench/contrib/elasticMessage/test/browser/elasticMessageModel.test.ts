@@ -82,6 +82,7 @@ suite('ElasticMessageModel', () => {
 			reviewProject: async () => ({ text: '' }),
 			launchInference: async () => [],
 			inspectWorktree: async () => { throw new Error('No repository'); },
+			checkTeam: async () => { throw new Error('No Team'); },
 			agentWorktree: async () => { throw new Error('No repository'); },
 			getMergeBuild: async () => { throw new Error('No build'); },
 			stopLeftover: async () => { throw new Error(); },

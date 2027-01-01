@@ -322,7 +322,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 			throw new Error('Review the owner and prerequisites before assigning.');
 		}
 		const current = this.goals.workOf(t.owner);
-		const work = { planTask: t.id, roleId: current?.roleId, role: current?.role ?? '', instructions: current?.instructions, objective: objective(t), doneWhen: criteria(this.plan, t), remind: false };
+		const work = { planTask: t.id, roleId: current?.roleId, role: current?.role ?? '', instructions: current?.instructions, objective: objective(t), doneWhen: criteria(this.plan, t), remind: !!this.sessions.record?.team?.template.members.find(m => m.slot === t.owner)?.remind };
 		if (briefOf(this.goals.goal, work).length > LONGEST_BRIEF) {
 			throw new Error('Shorten the objective or criterion to fit the agent brief.');
 		}

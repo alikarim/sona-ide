@@ -128,7 +128,9 @@ export function transitions(before: IProjectSnapshot, now: IProjectSnapshot): Pr
 	return out;
 }
 
-export function unavailable(s: IProjectSnapshot, name: string): string | undefined {
+type Delivery = 'instruction' | 'message';
+
+export function unavailable(s: IProjectSnapshot, name: string, via: Delivery = 'instruction'): string | undefined {
 	const agent = s.state.agents.find(a => a.name === name);
 	if (!s.state.connected || !agent?.pid || agent.state !== 'idle') { return 'Agent unavailable or busy'; }
 	if (s.warnings?.has(name)) { return 'Provider warning'; }
@@ -136,12 +138,15 @@ export function unavailable(s: IProjectSnapshot, name: string): string | undefin
 	const terminal = s.terminals?.get(name);
 	if (terminal && (terminal.exitedAt !== undefined || terminal.pid !== agent.pid || terminal.inputAt !== undefined && s.at - terminal.inputAt < 60000)) { return 'Recent input or terminal changed'; }
 	const obs = s.observations.get(name);
+	// A PID-matched empty scan is inconclusive on these hosts. A queued EM
+	// message uses the adapter's delivery gate. Keep terminal reminders held.
+	if (via === 'message' && obs === 'unsupported' && (agent.host === 'agy' || agent.host === 'pi')) { return undefined; }
 	if (obs !== 'clear' && obs !== 'no-shell') { return 'Command running or process state unknown'; }
 	return undefined;
 }
 
-export function guard(s: IProjectSnapshot, name: string, work?: IAgentWork, task?: number): string | undefined {
-	const reason = unavailable(s, name);
+export function guard(s: IProjectSnapshot, name: string, work?: IAgentWork, task?: number, via: Delivery = 'instruction'): string | undefined {
+	const reason = unavailable(s, name, via);
 	if (reason) { return reason; }
 	if (!work?.objective || work.reached) { return 'No open objective'; }
 	if (task || work.planTask) {

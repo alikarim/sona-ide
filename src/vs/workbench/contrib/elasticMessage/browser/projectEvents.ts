@@ -3,6 +3,7 @@ import { SequencerByKey } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IElasticMessageService } from '../../../../platform/elasticMessage/common/elasticMessage.js';
+import { initialAutomation } from './teamSession.js';
 import { Meetings } from './meetings.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -65,6 +66,16 @@ export class ProjectEvents extends Disposable {
 			if (this.previous === project.snapshot) { project.refresh(); }
 		}));
 		sessions.ready.then(() => { if (!this._store.isDisposed) { project.refresh(); } });
+	}
+
+	seedTeam(): void {
+		const snapshot = this.sessions.record?.team;
+		if (!snapshot || this.session !== this.sessions.id || this.book.rules.length) { throw new Error('The session or automation changed.'); }
+		const { review, schedules } = initialAutomation(snapshot);
+		this.orchestrator.seedTeam(review);
+		this.book.rules = schedules;
+		this.commit();
+		this.project.refresh();
 	}
 
 	async save(rule: Rule, resetRuns = false) {
@@ -134,6 +145,10 @@ export class ProjectEvents extends Disposable {
 			this.pending = new Set();
 			const saved = this.storage.getObject<Book>(this.key, StorageScope.PROFILE);
 			this.book = { rules: saved?.rules?.filter(r => !validate(r) && Number.isSafeInteger(r.count) && r.count >= 0).slice(0, 50) ?? [], log: saved?.log?.slice(0, 300) ?? [] };
+			if (!saved && this.sessions.record?.team) {
+				try { this.book.rules = initialAutomation(this.sessions.record.team).schedules; }
+				catch { this.notifications.warn('Could not restore Team rules. Review the saved Team.'); }
+			}
 			// Earlier versions saved simulations. Keep them as drafts until reviewed.
 			for (const rule of this.book.rules) {
 				if (rule.action === 'start_meeting' && rule.logOnly) { rule.enabled = false; }

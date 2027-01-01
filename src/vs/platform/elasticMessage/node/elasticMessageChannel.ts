@@ -159,7 +159,14 @@ export class ElasticMessageChannel implements IServerChannel {
 				break;
 			case 'getMessages': allowed = args.length <= 2 && owns(a) && (b === undefined || Number.isSafeInteger(b) && b > 0); break;
 			case 'inspectWorktree': allowed = (args.length === 3 || (args.length === 4 && typeof d === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(d))) && agent(c) && owns(b) && await folder() && owns(b); break;
-			case 'agentWorktree': allowed = args.length === 4 && typeof d === 'boolean' && typeof c === 'string' && owns(b) && await folder() && owns(b); break;
+			case 'checkTeam':
+				allowed = args.length === 3 && owns(b) && Array.isArray(c) && c.length > 0 && c.length <= 16 &&
+					c.every(m => m && agent(m.name) && typeof m.isolated === 'boolean' && typeof m.prepared === 'boolean' &&
+						(['model', 'server'].includes(m.host) ? !m.isolated && model(m.inference) :
+							['claude', 'codex', 'agy', 'pi'].includes(m.host) && m.inference === undefined)) &&
+					new Set(c.map(m => m.name)).size === c.length && await folder() && owns(b);
+				break;
+			case 'agentWorktree': allowed = (args.length === 4 || args.length === 5 && typeof args[4] === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(args[4])) && typeof d === 'boolean' && typeof c === 'string' && owns(b) && await folder() && owns(b); break;
 			case 'getCandidateDiff': allowed = args.length === 4 && typeof b === 'string' && typeof c === 'string' && typeof d === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(d) && await folder(); break;
 			case 'getCandidateDesign': allowed = args.length === 2 && typeof b === 'string' && await folder(); break;
 			case 'getMergeBuild': allowed = args.length === 3 && typeof b === 'string' && typeof c === 'string' && await folder(); break;

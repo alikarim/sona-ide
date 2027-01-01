@@ -151,7 +151,7 @@ export class Meetings extends Disposable {
 		if (s.warnings?.has(name)) { return 'Provider warning'; }
 		if (agent.state !== 'idle') { return agent.state; }
 		const own = new Set(m.seats.flatMap(a => a.questions));
-		return unavailable({ ...s, state: { ...s.state, requests: s.state.requests.filter(r => !own.has(r.id)) } }, name);
+		return unavailable({ ...s, state: { ...s.state, requests: s.state.requests.filter(r => !own.has(r.id)) } }, name, 'message');
 	}
 
 	start(rule: Schedule, at: number, persist: () => void) {

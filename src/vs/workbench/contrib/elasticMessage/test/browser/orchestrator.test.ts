@@ -107,6 +107,23 @@ suite('Supervised Orchestrator', () => {
 		assert.strictEqual(sendDraft.callCount, 0);
 	});
 
+	test('approval permits an idle Pi target and Antigravity sender but rechecks commands', async () => {
+		for (const busy of [true, false]) {
+			const { controller, project, run, sendDraft } = await fixture();
+			const idle: IProjectSnapshot = {
+				...snap, state: { ...snap.state, agents: agents.map((a, i) => ({ ...a, host: i ? 'agy' : 'pi' })) },
+				observations: new Map(agents.map(a => [a.name, 'unsupported']))
+			};
+			project.snapshot = idle;
+			await run();
+			assert.ok(controller.pending);
+			assert.deepStrictEqual(controller.senders.map(a => a.name), ['tester']);
+			if (busy) { project.snapshot = { ...idle, observations: new Map([['dev', 'executing'], ['tester', 'unsupported']]) }; }
+			await controller.approve(controller.pending, 'tester');
+			assert.strictEqual(sendDraft.callCount, busy ? 0 : 1);
+		}
+	});
+
 	test('recurring reviews skip unchanged evidence per rule and consume only admitted calls', async () => {
 		const { controller, reviewProject, project } = await fixture();
 		await controller.configure({ ...config, investigate: false });

@@ -28,9 +28,13 @@ One coding agent is easy to follow. With four, you become the messenger: you cop
 
 ## What it does
 
-Open a project to see six Sona destinations in the Activity Bar. **Agents** includes **Needs You**. **Project** groups Project Context, Roles and Models. **Design** opens Specs, Data Models or Preview. **Plan** separates your plan and merge requests from agent delegations. **Automation** groups Events, Orchestrator and Meetings. **Monitor** shows activity, processes, usage and the timeline. Select a group to open its first page directly. Use the buttons above the page to switch within the group. Without a project, Roles and Models remain available.
+Open a project to see six Sona destinations in the Activity Bar. **Agents** includes **Needs You**. **Project** groups Project Context, Roles, Teams and Models. **Design** opens Specs, Data Models or Preview. **Plan** separates your plan and merge requests from agent delegations. **Automation** groups Events, Orchestrator and Meetings. **Monitor** shows activity, processes, usage and the timeline. Select a group to open its first page directly. Use the buttons above the page to switch within the group. Without a project, Roles, Teams and Models remain available.
 
 **Instructions differ** beside an agent means its assigned instructions or role name differ from the current role and project context. Right-click the agent and choose **Refresh Brief…** to review and apply the current version. This replaces any individual edits while keeping the objective. The agent sees the change on its next turn.
+
+### Teams
+
+Open **Project → Teams** to save a [Team](sona/TEAMS.md) with reusable Context, Members, Strategy and Orchestration. Try the Frontend feature starter to see how the same member can own a stage, send meeting questions and delegate work. Choose **Start Team…** to review providers, task permissions and worktrees before opening terminals. Assign objectives in Plan and enable meetings in Automation. **Save Session as Team…** creates a reusable draft from your current setup.
 
 ### Local models and servers
 

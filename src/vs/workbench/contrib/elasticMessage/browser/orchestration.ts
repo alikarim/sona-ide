@@ -62,7 +62,7 @@ export function eligible(p: Recommendation, s: IProjectSnapshot, record: ISessio
 	if (p.action === 'observe') { return true; }
 	const known = record.agents.find(a => a.name === p.agent);
 	if (!known || record.removed.includes(p.agent)) { return false; }
-	if (p.action === 'ask') { return !guard(s, p.agent, known.work); }
+	if (p.action === 'ask') { return !guard(s, p.agent, known.work, undefined, 'message'); }
 	const plan = record.plan;
 	const task = plan?.tasks.find(t => t.id === p.task);
 	if (!plan || !task || task.done || task.mr || known.work?.reviewRound || known.work?.objective && !known.work.reached) { return false; }

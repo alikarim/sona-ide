@@ -12,6 +12,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { IAgentGoals } from './agentGoals.js';
 import { IAgentRoles } from './agentRoles.js';
+import { initialAutomation } from './teamSession.js';
 import { IAgentSessions, ISessionRecord, writeSessionFile } from './agentSessions.js';
 import { ProjectEvent, unavailable } from './eventRules.js';
 import { eligible, fits, initialReview, questions, recommendation, Recommendation, ReviewSettings, reviewPrompt, Spend, validReview } from './orchestration.js';
@@ -98,6 +99,12 @@ export class Orchestrator extends Disposable {
 		this.changes.fire();
 	}
 
+	seedTeam(config: ReviewSettings): void {
+		if (!this.session || this.session !== this.sessions.id || !validReview(config) || config.enabled) { throw new Error('Session or review settings changed.'); }
+		this.data.config = { ...config };
+		this.save();
+	}
+
 	async configure(config: ReviewSettings) {
 		if (!validReview(config)) { throw new Error('Check the model, limits and review prompt. API models require a positive maximum price.'); }
 		const session = this.session;
@@ -118,6 +125,10 @@ export class Orchestrator extends Disposable {
 			this.proposal = undefined;
 			const saved = this.storage.getObject<Ledger>(this.key, StorageScope.PROFILE);
 			this.data = saved && validReview(saved.config) && Array.isArray(saved.history) && Array.isArray(saved.asks) && Number.isSafeInteger(saved.tokens) && saved.tokens >= 0 && Number.isFinite(saved.dollars) && saved.dollars >= 0 ? saved : fresh();
+			if (!saved && this.sessions.record?.team) {
+				try { this.data.config = initialAutomation(this.sessions.record.team).review; }
+				catch { /* Keep reviews paused with defaults for an invalid snapshot. */ }
+			}
 			for (const row of this.data.history) {
 				if (row.status === 'Reviewing' || row.status === 'Applying') { this.data.config.enabled = false; row.status = 'Interrupted · inspect before resuming'; }
 				if (row.status === 'Proposed') { row.status = 'Expired on reload'; }
@@ -210,7 +221,7 @@ export class Orchestrator extends Disposable {
 			entry.target = decision.agent;
 			const pid = snapshot.state.agents.find(a => a.name === decision.agent)?.pid;
 			if (!pid || !this.freshTarget(decision, record, pid)) {
-				const reason = unavailable(this.project.snapshot, decision.agent) ?? 'stale or unavailable target';
+				const reason = unavailable(this.project.snapshot, decision.agent, decision.action === 'ask' ? 'message' : 'instruction') ?? 'stale or unavailable target';
 				return entry.status = 'Skipped · ' + reason;
 			}
 			this.proposal = { decision, entry, record, pid };
@@ -228,7 +239,7 @@ export class Orchestrator extends Disposable {
 		}
 	}
 
-	private available(name: string) { return !unavailable(this.project.snapshot, name); }
+	private available(name: string) { return !unavailable(this.project.snapshot, name, 'message'); }
 
 	private freshTarget(p: Proposal['decision'], record: ISessionRecord, pid: number) {
 		const now = this.sessions.record;
@@ -293,7 +304,7 @@ export class Orchestrator extends Disposable {
 				} else {
 					const w = this.goals.workOf(d.agent);
 					await this.goals.set(d.agent, this.goals.goal, { role: w?.role ?? '', roleId: w?.roleId, instructions: w?.instructions,
-						planTask: t.id, objective: objective(t), doneWhen: criteria(plan, t), remind: false }, valid);
+						planTask: t.id, objective: objective(t), doneWhen: criteria(plan, t), remind: !!record.team?.template.members.find(m => m.slot === d.agent)?.remind }, valid);
 					entry.status = 'Objective assigned';
 				}
 			}

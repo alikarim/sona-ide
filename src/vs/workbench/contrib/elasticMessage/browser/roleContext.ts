@@ -99,3 +99,20 @@ export function expandRole(text: string, blocks: ReadonlyMap<string, string>): s
 		return block;
 	}).trim();
 }
+
+/** Apply the approved Team blocks in exactly the same way at launch and on a confirmed brief refresh. */
+export function memberInstructions(context: string, project = '') {
+	if (context.length > 32000) { throw new Error('Keep Team context under 32,000 characters.'); }
+	const blocks = projectBlocks(project);
+	const shared = new Map<string, string>();
+	for (const [key, text] of projectBlocks(context)) {
+		if (!text.trim()) { continue; }
+		if (blocks.get(key)?.trim()) { throw new Error('Both contexts define {{' + key + '}}. Choose one definition.'); }
+		blocks.set(key, text);
+		shared.set(key, text.trim());
+	}
+	return (instructions: string) => {
+		const extra = [...shared].filter(([key]) => !instructions.includes('{{' + key + '}}')).map(([, text]) => text);
+		return [expandRole(instructions, blocks), ...extra].join('\n');
+	};
+}
