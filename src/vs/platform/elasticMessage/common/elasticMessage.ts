@@ -3,6 +3,7 @@
  *  Copyright 2026 Ali Karim and contributors. Licensed under the Apache License 2.0, see sona/LICENSE.
  *--------------------------------------------------------------------------------------------*/
 
+import type { IScopeRequest, ITaskCheckout } from './taskScope.js';
 import type { ClientCommand, ClientResult } from './clientAccess.js';
 import type { ITelemetryLaunch, ITelemetrySnapshot } from './telemetry.js';
 import type { IModelCatalog, IModelSettings, IReviewResponse } from './inference.js';
@@ -180,6 +181,7 @@ export interface IElasticMessageService {
 	getCommands(session: string): Promise<IProcessReport>;
 	/** The committed design files for a local candidate. */
 	getCandidateDesign(folder: string, commit: string): Promise<Record<string, string>>;
+	getTaskCheckout(folder: string, session: string, name: string, request: IScopeRequest): Promise<ITaskCheckout>;
 	getCandidateDiff(folder: string, source: string, target: string, commit: string): Promise<readonly ICandidateFile[]>;
 	inspectWorktree(folder: string, session: string, name: string, removeHead?: string): Promise<{ path: string; head: string; reason: string }>;
 	checkTeam(folder: string, session: string, hosts: readonly ITeamHost[]): Promise<{ branch: string; head: string }>;

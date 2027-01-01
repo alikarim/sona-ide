@@ -26,7 +26,10 @@ import { DraftInput, FormDraft, FormPane } from './formDraft.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { briefOf, IAgentGoals, LONGEST_BRIEF } from './agentGoals.js';
-import { IAgentSessions } from './agentSessions.js';
+import { equals } from '../../../../base/common/objects.js';
+import { acceptPrerequisite, IVerificationAttempt, recordAttempt, reopen, reopenSet, revisions, singleLine, specFailures, stalePrerequisites } from './taskEvidence.js';
+import { history, runVisibleCheck, scopeSummary, VerificationEdit, verificationView } from './verificationView.js';
+import { IAgentSessions, IAgentWork } from './agentSessions.js';
 import { IProjectState } from './projectState.js';
 import { displayName } from './elasticMessageModel.js';
 import { ReviewInput } from './reviewEditor.js';
@@ -40,10 +43,11 @@ import { checkLine, contractKeys, contractLabels, contractLines, scopeWarnings }
 import { contractSection, entries } from './verificationForm.js';
 import { linked, requirements, taskChecks, verificationLinks } from './specs.js';
 import { consensus } from './reviews.js';
-import { criteria, matchesTask, sprintTasks, needsEvidence, validEvidence, emptyPlan, IPlan, IPlanTask, layers, objective, situation } from './plan.js';
+import { criteria, matchesTask, sprintTasks, needsEvidence, checkPlan, emptyPlan, IPlan, IPlanTask, layers, objective, situation } from './plan.js';
 
 interface PlanEdit {
-	kind: 'task' | 'check' | 'feedback' | 'goal' | 'sprint';
+	verification?: VerificationEdit;
+	kind: 'verification' | 'task' | 'check' | 'feedback' | 'goal' | 'sprint';
 	session: string;
 	plan: IPlan;
 	task?: IPlanTask;
@@ -112,7 +116,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		if (!this.ready || !draft) { this.refresh(); return; }
 		const { kind, session, plan, task, goal } = draft.data;
 		if (session !== this.sessions.id || plan !== this.plan || goal !== this.goals.goal ||
-			(kind === 'check' && !this.trust.isWorkspaceTrusted())) {
+			((kind === 'check' || kind === 'verification') && !this.trust.isWorkspaceTrusted())) {
 			this.editing = true;
 			this.reset();
 			this.unavailable(this.content, draft);
@@ -123,6 +127,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 			case 'goal': this.editGoal(); break;
 			case 'sprint': this.editSprint(); break;
 			case 'feedback': this.editFeedback(task!); break;
+			case 'verification': this.verifyForm(task!, draft.data.verification!); break;
 			case 'check': this.editCheck(task!); break;
 		}
 	}
@@ -277,6 +282,10 @@ export class PlanEditor extends FormPane<PlanEdit> {
 			append(card, $('strong', undefined, 'Verification Plan'));
 			for (const c of taskChecks(this.plan, t)) { append(card, $('.detail', undefined, checkLine(c.key, c.check))); }
 		}
+		history(card, t);
+		if (!t.done) {
+			for (const prior of stalePrerequisites(this.plan, t)) { this.prerequisite(card, t, prior); }
+		}
 		if (t.evidence) { append(card, $('.detail', undefined, 'Evidence' + (t.checks?.length ? ' for ' + t.checks.join(', ') : '') + ' · ' + t.evidence)); }
 		for (const ref of linked(this.plan, t)) {
 			append(card, $('.detail', undefined, ref.key + ' · ' + ref.item.rule + (ref.item.test ? ' · Check ' + ref.item.test : '') + (ref.current ? '' : t.done ? ' · Older version, assess follow-up' : ' · Superseded, review and relink')));
@@ -297,17 +306,7 @@ export class PlanEditor extends FormPane<PlanEdit> {
 				if (!this.plan.tasks.includes(t) || this.state(t).status !== 'Assigned') { throw new Error('The objective has changed.'); }
 				const plan = this.plan;
 				const session = this.sessions.id;
-				let evidence: string | undefined;
-				if (needsEvidence(plan, t)) {
-					evidence = (await this.quick.input({
-						title: 'Verify T' + t.id + ' · ' + t.title,
-						prompt: t.checks?.length ? 'Record results for ' + t.checks.join(', ') + '. Omit secrets.' : 'Record the check you verified and its result. Omit secrets.',
-						placeHolder: 'Check result, artifact or review reference',
-						validateInput: async v => validEvidence(v) ? undefined : 'Enter one line of up to 2,000 characters without control characters.'
-					}))?.trim();
-					if (!evidence) { return; }
-					if (session !== this.sessions.id || this.plan !== plan) { throw new Error('The plan changed during verification.'); }
-				}
+				if (needsEvidence(plan, t) || t.writeScope?.length) { return this.startVerification(t); }
 				if (t.mr) {
 					const build = await this.checkBuild(t);
 					if (!build.merged || !await this.confirmVotes(t, session) || build.candidate !== t.mr.round?.candidate || !this.accepted(t)) {
@@ -319,10 +318,13 @@ export class PlanEditor extends FormPane<PlanEdit> {
 				}
 				await this.goals.setReached(t.owner, true);
 				if (session !== this.sessions.id || this.plan !== plan || this.state(t).status !== 'Assigned') { throw new Error('The plan changed. Review it again.'); }
-				await this.sessions.savePlan({ ...plan, tasks: plan.tasks.map(item => item === t ? { ...item, done: true, evidence } : item) }, plan);
+				await this.sessions.savePlan({ ...plan, tasks: plan.tasks.map(item => item === t ? { ...item, done: true } : item) }, plan);
 			}, true);
 			complete.disabled = !matchesTask(t, this.goals.workOf(t.owner), this.plan) || (!!t.mr && !this.accepted(t));
 			if (matchesTask(t, this.goals.workOf(t.owner), this.plan)) {
+				if (t.mr && !this.accepted(t) || !needsEvidence(this.plan, t) && !t.writeScope?.length) {
+					this.button(actions, 'Review evidence…', () => this.startVerification(t));
+				}
 				this.button(actions, 'Send feedback & resume', () => this.editFeedback(t));
 			}
 			this.button(actions, 'Refresh brief', async () => {
@@ -345,6 +347,119 @@ export class PlanEditor extends FormPane<PlanEdit> {
 			}
 			this.button(actions, 'Edit', () => this.edit(t));
 		}
+	}
+
+	private prerequisite(card: HTMLElement, task: IPlanTask, prior: IPlanTask): void {
+		const plan = this.plan;
+		const { previousRefs, currentRefs } = revisions(plan, prior);
+		append(card, $('p.scope-warning', undefined, 'T' + prior.id + ' was verified against an older spec · ' + previousRefs.join(', ') + ' → ' + currentRefs.join(', ')));
+		const row = append(card, $('.line'));
+		this.button(row, 'Re-verify T' + prior.id, async () => {
+			const ids = reopenSet(plan, prior);
+			if (plan.tasks.some(t => ids.has(t.id) && (t.verification?.length ?? 0) >= 50)) { throw new Error('Verification history full. Create a follow-up task.'); }
+			const answer = await this.dialogs.confirm({
+				message: 'Reopen ' + [...ids].map(n => 'T' + n).join(', ') + '?',
+				detail: 'Keep all previous evidence. Relink the task to current requirements, then assign and verify it again. Completed dependents also reopen.',
+				primaryButton: 'Reopen'
+			});
+			if (!answer.confirmed) { return; }
+			const session = this.sessions.id;
+			const released = this.sessions.record?.agents.filter(a => a.work?.planTask && ids.has(a.work.planTask)) ?? [];
+			await this.sessions.savePlan(reopen(plan, prior), plan);
+			if (session !== this.sessions.id) { return; }
+			this.edit(this.plan.tasks.find(t => t.id === prior.id));
+			await Promise.all(released.map(a => this.goals.afterObjectiveChange(a.name, false)));
+		});
+		this.button(row, 'Accept & continue…', async () => {
+			const reason = await this.quick.input({
+				title: 'Accept the previous verification of T' + prior.id + ' for T' + task.id,
+				prompt: 'Why is the previous evidence sufficient? Enter to accept for this revision only.',
+				validateInput: async v => singleLine(v, 500) ? undefined : 'Enter one line of up to 500 characters without control characters.'
+			});
+			if (reason !== undefined) { await this.sessions.savePlan(acceptPrerequisite(plan, task, prior, reason.trim()), plan); }
+		});
+	}
+
+	private checkout(t: IPlanTask, work: IAgentWork) {
+		const mr = t.mr;
+		return this.service.getTaskCheckout(this.project(t), this.sessions.id, t.owner, {
+			isolated: !!this.sessions.record?.agents.find(a => a.name === t.owner)?.isolated,
+			paths: t.writeScope ?? [], base: work.assignmentBase,
+			candidate: mr?.round ? { source: mr.source, target: mr.target, sha: mr.round.candidate } : undefined
+		});
+	}
+
+	private async startVerification(t: IPlanTask): Promise<void> {
+		const plan = this.plan;
+		const work = this.goals.workOf(t.owner);
+		if (!work || !matchesTask(t, work, plan) || !plan.tasks.includes(t)) { throw new Error('Review the current assignment first.'); }
+		if ((t.verification?.length ?? 0) >= 50) { throw new Error('Verification history full. Create a follow-up task.'); }
+		const checkout = await this.checkout(t, work);
+		if (plan !== this.plan || work !== this.goals.workOf(t.owner)) { throw new Error('Review the updated assignment first.'); }
+		this.verifyForm(t, { work, checkout, runs: new Map() });
+	}
+
+	private verifyForm(t: IPlanTask, edit: VerificationEdit): void {
+		this.beginEdit('verification', t);
+		this.pending!.verification = edit;
+		const plan = this.plan;
+		const session = this.sessions.id;
+		const current = () => session === this.sessions.id && plan === this.plan && this.trust.isWorkspaceTrusted() &&
+			edit.work === this.goals.workOf(t.owner) && matchesTask(t, edit.work, plan);
+		const recheck = async () => {
+			if (!current()) { throw new Error('Assignment changed. Reopen verification.'); }
+			const checkout = await this.checkout(t, edit.work);
+			if (!equals(checkout, edit.checkout)) {
+				if (checkout.cwd !== edit.checkout.cwd || checkout.head !== edit.checkout.head) { throw new Error('Checkout changed. Reopen verification.'); }
+				edit.checkout = checkout;
+				view.renderAudit();
+				throw new Error('Changed paths updated. Review the scope audit and evidence again.');
+			}
+		};
+		const view = verificationView(this.content, plan, t, edit, this.button.bind(this), async command => {
+			await recheck();
+			return runVisibleCheck(this.terminals, this.trust, edit.checkout.cwd, command, current);
+		});
+		const row = append(this.content, $('.line'));
+		this.button(row, 'Record results…', async () => {
+			const results = view.read();
+			await recheck();
+			const { audit, head, baseline } = edit.checkout;
+			const attempt: IVerificationAttempt = { ...results, id: generateUuid(), at: Date.now(), verifier: 'You', confirmedBy: 'You',
+				links: t.links ?? [], scope: audit, ...head ? { commit: head } : {}, ...baseline ? { baseline } : {} };
+			const next = recordAttempt(plan, t, attempt);
+			checkPlan(next);
+			const stage = attempt.failureStage;
+			const passed = attempt.checks.every(c => c.status === 'pass');
+			const action = passed ? 'Complete task' : stage === 'implementation' ? 'Reopen task' : stage === 'specification' ? 'Revise spec' :
+				stage === 'planning' ? 'Review plan' : 'Record attempt';
+			const answer = await this.dialogs.confirm({
+				message: action + ' for T' + t.id + '?',
+				detail: [scopeSummary(audit), ...attempt.checks.map(c => c.check + ' · ' + c.status + ' · ' + c.summary),
+					stage ? 'Withdraw the objective and keep this attempt for review.' : passed ? 'Mark verified and release eligible dependents.' : 'Keep the assignment open.'].join('\n'),
+				primaryButton: action
+			});
+			if (!answer.confirmed) { return; }
+			if (passed && t.mr) {
+				const build = await this.checkBuild(t);
+				if (!build.merged || !await this.confirmVotes(t, session) || build.candidate !== t.mr.round?.candidate || !this.accepted(t)) {
+					throw new Error('Verify unanimous review and fast-forward the target to the exact checked commit first.');
+				}
+			}
+			await recheck();
+			await this.sessions.savePlan(next, plan, current, undefined, passed || stage ? { owner: t.owner, work: edit.work, passed } : undefined);
+			this.endEdit();
+			if (session !== this.sessions.id) { return; }
+			if (stage || passed) { await this.goals.afterObjectiveChange(t.owner, passed); }
+			if (session !== this.sessions.id) { return; }
+			if (stage === 'planning') { this.edit(this.plan.tasks.find(item => item.id === t.id)); }
+			if (stage === 'specification') {
+				const index = next.specs!.findIndex((_, i) => specFailures(next, i).some(f => f.task === t.id));
+				await this.commands.executeCommand('elasticMessage.specs', index);
+			}
+		}, true);
+		this.button(row, 'Cancel', () => this.endEdit());
+		this.track(this.content, this.pending!, this.editor?.draft);
 	}
 
 	private async assign(t: IPlanTask, start = false): Promise<void> {
@@ -634,6 +749,12 @@ export class PlanEditor extends FormPane<PlanEdit> {
 		this.beginEdit('task', task);
 		const plan = this.plan;
 		append(this.content, $('h2', undefined, task ? 'Edit T' + task.id : 'Add task'));
+		if (task?.planningHold) {
+			append(this.content, $('p.scope-warning', undefined, 'Review dependencies and write scope. Save this task to release the planning hold.'));
+			for (const c of task.verification!.at(-1)!.checks.filter(c => c.status === 'fail')) {
+				append(this.content, $('p', undefined, c.check + ' · ' + c.summary));
+			}
+		}
 		const title = this.field('Objective', task?.title ?? '');
 
 		const done = this.field('Reached when', task?.doneWhen ?? '');
@@ -725,12 +846,13 @@ export class PlanEditor extends FormPane<PlanEdit> {
 			const checks = options.filter(c => c.box.checked && c.requirements.some(k => links.has(k))).map(c => c.key);
 			if (task?.checks?.length && !checks.length) { throw new Error('Choose a current requirement and verification check for this task.'); }
 			const contract = Object.fromEntries(details.filter(d => d.field.value.trim()).map(d => [d.key, entries(d.field.value)]));
-			const item = { ...contract, ...checks.length ? { checks } : {}, links: [...links], sprint: sprint.checked, mr, id: task?.id ?? plan.next, title: title.value.trim(), doneWhen: done.value.trim(), owner: owner.value, needs: [...selected], done: false };
+			const item = { verification: task?.verification, prerequisiteDecisions: task?.prerequisiteDecisions, legacyCompletion: task?.legacyCompletion,
+				...contract, ...checks.length ? { checks } : {}, links: [...links], sprint: sprint.checked, mr, id: task?.id ?? plan.next, title: title.value.trim(), doneWhen: done.value.trim(), owner: owner.value, needs: [...selected], done: false };
 			await this.sessions.savePlan(task ? { ...plan, tasks: plan.tasks.map(t => t === task ? item : t) } : { ...plan, next: plan.next + 1, tasks: [...plan.tasks, item] }, plan);
 			this.endEdit();
 		}, true);
 		this.button(row, 'Cancel', () => { this.endEdit(); });
-		if (task) {
+		if (task && !task.verification && !task.legacyCompletion && !task.prerequisiteDecisions) {
 			this.button(row, 'Remove task', async () => {
 				if (plan !== this.plan) { throw new Error('Plan changed. Cancel and reopen.'); }
 				await this.sessions.savePlan({ ...plan, tasks: plan.tasks.filter(t => t !== task) }, plan);

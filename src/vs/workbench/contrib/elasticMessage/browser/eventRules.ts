@@ -2,6 +2,7 @@
 import { equals } from '../../../../base/common/objects.js';
 import type { IAgentWork } from './agentSessions.js';
 import type { IProjectSnapshot } from './projectState.js';
+import { blocked } from './taskEvidence.js';
 import { matchesTask } from './plan.js';
 
 export const triggers = {
@@ -113,8 +114,8 @@ export function transitions(before: IProjectSnapshot, now: IProjectSnapshot): Pr
 		out.push({ kind: 'plan.changed' });
 		for (const task of now.plan?.tasks ?? []) {
 			const old = before.plan?.tasks.find(t => t.id === task.id);
-			const ready = !task.needs.some(id => !now.plan?.tasks.find(t => t.id === id)?.done);
-			if (old && !old.done && (task.done || ready && old.needs.some(id => !before.plan?.tasks.find(t => t.id === id)?.done))) {
+			const ready = !blocked(now.plan!, task);
+			if (old && !old.done && (task.done || ready && blocked(before.plan!, old))) {
 				out.push({ kind: task.done ? 'task.completed' : 'task.unblocked', task: task.id, agent: task.owner });
 			}
 		}
@@ -151,7 +152,7 @@ export function guard(s: IProjectSnapshot, name: string, work?: IAgentWork, task
 	if (!work?.objective || work.reached) { return 'No open objective'; }
 	if (task || work.planTask) {
 		const t = s.plan?.tasks.find(t => t.id === (task ?? work.planTask));
-		if (!t || t.owner !== name || t.done || !matchesTask(t, work, s.plan) || t.needs.some(id => !s.plan?.tasks.find(x => x.id === id)?.done)) { return 'Assignment changed or blocked'; }
+		if (!t || t.owner !== name || t.done || !matchesTask(t, work, s.plan)) { return 'Assignment changed or blocked'; }
 	}
 	return undefined;
 }

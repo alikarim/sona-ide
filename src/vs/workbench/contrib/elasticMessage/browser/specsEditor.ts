@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/elasticMessage.css';
+import { specFailures } from './taskEvidence.js';
 import { $, addDisposableListener, append, clearNode, Dimension } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
@@ -43,8 +44,9 @@ export class SpecsAction extends Action2 {
 		super({ id: 'elasticMessage.specs', title: localize2('specs', "Specs"), category: localize2('agents', "Agents"), f1: true });
 	}
 
-	async run(accessor: ServicesAccessor): Promise<void> {
-		await accessor.get(IEditorService).openEditor(new SpecsInput(accessor.get(IDialogService)), { pinned: true, revealIfOpened: true });
+	async run(accessor: ServicesAccessor, index?: number): Promise<void> {
+		const pane = await accessor.get(IEditorService).openEditor(new SpecsInput(accessor.get(IDialogService)), { pinned: true, revealIfOpened: true });
+		if (pane instanceof SpecsEditor && index !== undefined) { pane.reviewFailure(index); }
 	}
 }
 
@@ -167,6 +169,7 @@ export class SpecsEditor extends EditorPane {
 			append(row, $('span.tag', undefined, specId(i)));
 			append(row, $('strong', undefined, (doc.draft ?? doc.history.at(-1)!).title));
 			this.button(row, doc.draft ? 'Edit draft' : 'Revise', () => this.edit(i));
+			this.failureNotes(card, i);
 			const affected = plan.tasks.filter(t => linked(plan, t).some(r => r.index === i));
 			for (const task of affected) {
 				const refs = linked(plan, task).filter(r => r.index === i);
@@ -195,6 +198,19 @@ export class SpecsEditor extends EditorPane {
 		});
 	}
 
+	reviewFailure(index: number): void {
+		if (this.ready && !this.editing && !this.busy && specFailures(this.plan, index).length) { this.edit(index); }
+	}
+
+	private failureNotes(parent: HTMLElement, index: number): void {
+		for (const failure of specFailures(this.plan, index)) {
+			append(parent, $('strong', undefined, 'Review failed verification · T' + failure.task + ' · ' + failure.affected.join(', ')));
+			for (const c of failure.attempt.checks.filter(c => c.status === 'fail')) {
+				append(parent, $('p', undefined, c.check + ' · ' + c.summary));
+			}
+		}
+	}
+
 	private edit(index: number, pending?: Draft): void {
 		const input = this.input as SpecsInput;
 		const session = this.sessions.id;
@@ -204,6 +220,7 @@ export class SpecsEditor extends EditorPane {
 		const original = pending?.original ?? JSON.stringify(doc ?? null);
 		const current = pending?.spec ?? doc?.draft ?? doc?.history.at(-1);
 		append(this.content, $('h2', undefined, specId(index) + ' · Draft v' + ((doc?.history.length ?? 0) + 1)));
+		this.failureNotes(this.content, index);
 		const field = (parent: HTMLElement, name: string, value = '', placeholder = '') => {
 			const label = append(parent, $('label.field', undefined, name));
 			const input = name === 'Title' || name.startsWith('Test reference') || name.startsWith('Design decision') || name === 'Objective'

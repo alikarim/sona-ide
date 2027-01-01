@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Composer } from './composer.js';
+import type { IScopeRequest } from '../common/taskScope.js';
+import { taskCheckout } from './taskScope.js';
 import { candidateDiff } from './candidateDiff.js';
 import { candidateDesign } from './candidateDesign.js';
 import { URI } from '../../../base/common/uri.js';
@@ -425,6 +427,10 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 		const scan = await (this.scanning ??= scanProcesses(this.directories).finally(() => this.scanning = undefined));
 		const trees = await listenerWorktrees(session, folders, state.agents, scan.dirs);
 		return inventory.update(scan, roots, [...folders, ...trees]);
+	}
+
+	getTaskCheckout(folder: string, session: string, name: string, request: IScopeRequest) {
+		return taskCheckout(folder, session, name, request);
 	}
 
 	getCandidateDiff(folder: string, source: string, target: string, commit: string) {

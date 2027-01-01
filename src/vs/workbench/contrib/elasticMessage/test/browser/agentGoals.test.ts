@@ -11,7 +11,9 @@ import { joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IEmRequest, IEmState } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
+import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
+import { IElasticMessageService, IEmRequest, IEmState } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
 import { IProviderWarning } from '../../../../../platform/elasticMessage/common/telemetry.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
@@ -67,7 +69,7 @@ suite('Agent goals', () => {
 		const events = new class extends mock<IHealthHistory>() {
 			override record(_agent: string, reason: Reason) { history.push(reason); }
 		};
-		const goals = store.add(new AgentGoals(sessions, project, events, files, new NullLogService()));
+		const goals = store.add(new AgentGoals(sessions, project, events, files, new NullLogService(), new (mock<IElasticMessageService>())(), new (mock<IDialogService>())(), new (mock<IWorkspaceTrustManagementService>())()));
 		const is = (states: Record<string, string>, requests: Partial<IEmRequest>[] = []) => {
 			state = { connected: true, agents: Object.entries(states).map(([name, state]) => ({ name, state, host: 'claude', project: '/' })), requests: requests as IEmRequest[] };
 			changed.fire();

@@ -11,9 +11,9 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32').split(',');
+	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33').split(',');
 	const run = part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); });
-	const foreground = ['23', '24', '29', '30'];
+	const foreground = ['23', '24', '29', '30', '33'];
 	const parts = await Promise.all(requested.filter(p => !foreground.includes(p)).map(run));
 	// Keep visible operator terminal scenarios in the foreground.
 	for (const part of foreground) { if (requested.includes(part)) { parts.push(await run(part)); } }
@@ -26,7 +26,7 @@ const H = realpathSync(mkdtempSync('/tmp/sona-t')), shop = join(H, 'shop'), home
 // Cases 9 and 15 click Activity Bar buttons that overflow on short displays.
 // Case 11 needs the review toolbar and feedback visible above the merge check terminal.
 // Case 24 keeps the sidebar and the expanded conversation visible together.
-const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '11', '15', '24', '29', '30', '31', '32'].includes(process.env.PART);
+const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '11', '15', '24', '29', '30', '31', '32', '33'].includes(process.env.PART);
 writeFileSync(join(shop, 'README.md'), '# shop\n'); writeFileSync(join(H, 'data/User/settings.json'), JSON.stringify({ ...wide ? { 'window.zoomLevel': -3, 'window.newWindowDimensions': 'maximized' } : {}, 'files.simpleDialog.enable': process.env.PART === '15', 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom' }));
 // Stands in for Claude Code: notes how it was started, reports its conversation, then runs what the test writes into its file.
 writeFileSync(join(H, 'bin/claude'), `#!/bin/sh
@@ -1566,17 +1566,19 @@ async function goalPlanning() {
 		ok('only the ready owner receives the linked scenario', brief().includes(goal) && brief().includes('Exactly one succeeds') && brief().includes('preserve capacity') && await task(2).getAttribute('data-state') === 'Waiting');
 		ok('brief includes the check, expected evidence, invariants and advisory scope', ['SPEC-001 v1 V-001', 'One admission and one rejection', 'Capacity stays nonnegative', 'src/enrollment/', 'Atomic reservation'].every(text => brief().includes(text)));
 		await task(1).getByText('Verify & complete').click();
-		const evidence = page.locator('.quick-input-widget:visible input').first();
+		const evidence = plan.getByLabel('Evidence for SPEC-001 v1 V-001');
+		const recordResults = () => plan.getByText('Record results…').click();
 		await evidence.fill('bad\u200bresult');
-		await evidence.press('Enter');
-		await page.locator('.quick-input-widget:visible').getByText(/without control characters/).waitFor({ timeout: 8000 });
+		await recordResults();
+		await plan.getByText(/without control characters/).waitFor({ timeout: 8000 });
 		ok('invalid evidence is rejected before saving', !record().plan.tasks[0].done);
-		await evidence.press('Escape');
-		await evidence.waitFor({ state: 'hidden' });
+		await plan.getByText('Cancel', { exact: true }).click();
 		ok('cancelled verification does not release dependent work', !record().plan.tasks[0].done && await task(2).getAttribute('data-state') === 'Waiting');
 		await task(1).getByText('Verify & complete').click();
 		await evidence.fill('Barrier test observed one admission');
-		await evidence.press('Enter');
+		await plan.getByLabel('Result for SPEC-001 v1 V-001').selectOption('pass');
+		await recordResults();
+		await confirm('Complete task');
 		await until('dependent ready', async () => await task(2).getAttribute('data-state') === 'Ready');
 		ok('verification releases the dependent task without dispatching', record().plan.tasks[0].evidence.includes('Barrier test') && !record().agents[1].work.planTask);
 		await plan.getByText('Plan from goal…').click();
@@ -1614,12 +1616,196 @@ async function goalPlanning() {
 		await navigate('Plan', 'Plan and merge requests');
 		await task(2).getByText('Edit', { exact: true }).click();
 		await plan.getByText('Save task', { exact: true }).click();
-		await task(2).getByText(/SPEC-001 v2 V-001/).waitFor();
+		await task(2).getByText(/^SPEC-001 v2 V-001/).waitFor();
 		const relinked = record().plan.tasks[1];
 		ok('editing a pending task relinks checks and preserves deliverables', relinked.checks[0] === 'SPEC-001 v2 V-001' && relinked.deliverables[0] === 'Race test' && relinked.links[0] === 'SPEC-001 v2 REQ-001');
+		const original = record().plan.tasks[0].verification;
+		ok('relink alone keeps the dependent waiting on the previous check', await task(2).getAttribute('data-state') === 'Waiting' && original[0].checks[0].check === 'SPEC-001 v1 V-001');
+		await task(2).getByText('Accept & continue…').scrollIntoViewIfNeeded();
+		await picture('verification-prerequisite');
+		await task(2).getByText('Accept & continue…').click();
+		const reason = page.locator('.quick-input-widget:visible input').first();
+		await reason.fill('The saved barrier test already checked remaining capacity');
+		await reason.press('Enter');
+		await until('explicitly accepted', async () => await task(2).getAttribute('data-state') === 'Ready');
+		const decision = record().plan.tasks[1].prerequisiteDecisions[0];
+		ok('acceptance binds the reason to both sets of versioned references', decision.reason.includes('barrier') && decision.previousRefs.length === 2 && decision.currentRefs.every(k => k.includes(' v2 ')));
+		await navigate('Design', 'Specs');
+		await specs.getByRole('button', { name: 'Revise', exact: true }).first().click();
+		await specs.getByLabel('Expected evidence').fill('One admission with a rejection log');
+		await specs.getByText('Save draft', { exact: true }).click();
+		await specs.getByText('Adopt v3', { exact: true }).click();
+		await specs.getByText('Approved v3', { exact: true }).waitFor();
+		await navigate('Plan', 'Plan and merge requests');
+		await task(2).getByText('Re-verify T1').click();
+		await confirm('Reopen');
+		await plan.getByText('Save task', { exact: true }).click();
+		await until('relinked prerequisite', () => record().plan.tasks[0].checks[0].includes(' v3 '));
+		const reopened = record().plan.tasks[0];
+		ok('a newer revision expires acceptance and re-verification preserves history only', !reopened.done && !reopened.evidence && JSON.stringify(original) === JSON.stringify(reopened.verification) && await task(2).getAttribute('data-state') === 'Waiting');
+		await until('reopened task ready for reassignment', async () => await task(1).getAttribute('data-state') === 'Ready', 5);
+		await task(1).getByRole('button', { name: /^Assign to / }).click();
+		await until('new prerequisite brief', () => brief().includes('SPEC-001 v3 V-001'));
+		ok('re-verification requires a fresh assignment and uses the new check', !record().agents[0].work.reached && !record().plan.tasks[0].done);
 	} finally { server.close(); }
 }
 
+
+async function verification() {
+	const git = (...args) => execFileSync('git', ['-C', shop, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { encoding: 'utf8' }).trim();
+	git('init', '-q', '-b', 'trunk');
+	writeFileSync(join(shop, 'check.sh'), 'printf "%s" "$1" > ../ran\nprintf "\\033[31mMismatch\\033[0m\\000\\n"\nexit 7\n');
+	git('add', '.');
+	git('commit', '--no-gpg-sign', '-qm', 'fixture');
+	const head = git('rev-parse', 'HEAD');
+	await open();
+	if (pictures && !wide) { await page.evaluate(() => window.resizeTo(1480, 1120)); }
+	await navigate('Plan', 'Goal planning');
+	const view = page.locator('.sona-goal-planning:visible');
+	const field = label => view.getByLabel(label, { exact: true });
+	const click = name => view.getByRole('button', { name, exact: true }).click({ timeout: 10000 });
+	const confirm = name => page.locator('.monaco-dialog-box .monaco-button').filter({ hasText: name }).first().click({ timeout: 9000 });
+	await field('Session goal').fill('Preserve text on export');
+	await field('Requirement').fill('Preserve accented characters');
+	await click('Continue to Specs');
+	for (const [key, value] of [['Specification title', 'Export'], ['Given', 'An accented name'], ['When', 'Exported as CSV'], ['Then', 'The name matches exactly'],
+		['Check title', 'Text round trip'], ['Verification method', 'Compare the exported name with the original'], ['Expected evidence', 'Identical UTF-8 bytes'], ['Check invariants (one per line)', 'No missing accents']]) { await field(key).fill(value); }
+	await field('Check kind').selectOption('command');
+	await click('Continue to Tasks');
+	await click('Add task');
+	await field('Requested role').last().selectOption('tester');
+	for (const [i, title] of ['Implement CSV export', 'Test exported names'].entries()) {
+		await field('Objective').nth(i).fill(title);
+		await field('Done when').nth(i).fill('The exported name is unchanged');
+		await view.getByText('Task details · optional').nth(i).click();
+		await field('Write scope (advisory)').nth(i).fill(i ? 'src/export.test.ts' : 'src/');
+	}
+	for (const name of ['Continue to Review', 'Approve as human', 'Continue to Team']) { await click(name); }
+	for (const picker of await field('Host').all()) { await picker.selectOption('claude'); }
+	for (const box of await field('Separate Git worktree').all()) { await box.uncheck(); }
+	for (const name of ['Continue to Plan', 'Review launch…', 'Start 2 members']) { await click(name); }
+	const plan = page.locator('.sona-plan:visible');
+	const task = id => plan.locator('article[data-task="' + id + '"]');
+	const assign = async id => {
+		await task(id).getByRole('button', { name: /^Assign to / }).click({ timeout: 12000 });
+	};
+	const verify = () => task(1).getByText('Verify & complete').click({ timeout: 9000 });
+	await until('two agents in a shared checkout', async () => await plan.isVisible() && agent('developer')?.state === 'idle' && agent('tester')?.state === 'idle');
+	const session = sessions()[0], record = () => JSON.parse(readFileSync(join(session, 'sona.json'), 'utf8')), saved = () => record().plan.tasks[0];
+	const brief = () => readFileSync(join(session, 'briefs/developer'), 'utf8');
+	await assign(1);
+	await until('captured baseline', () => record().agents[0].work.assignmentBase === head);
+	await assign(2);
+	await page.getByText('Overlapping writes in a shared checkout', { exact: true }).waitFor({ timeout: 8000 });
+	await picture('verification-overlap');
+	await confirm('Cancel');
+	ok('overlapping dispatch awaits explicit approval', !record().agents[1].work.planTask);
+	await assign(2);
+	await confirm('Assign anyway');
+	await until('accepted overlap', () => record().agents[1].work.planTask === 2);
+	ok('operator may explicitly allow overlap', record().agents.every(a => a.work.assignmentBase === head));
+	await task(2).getByText('Withdraw objective').click();
+	await until('withdrawn', () => !record().agents[1].work.planTask);
+	mkdirSync(join(shop, 'src'));
+	writeFileSync(join(shop, 'src/export.ts'), 'export {};\n');
+	writeFileSync(join(shop, 'README.md'), '# export\n');
+	await verify();
+	const evidence = plan.getByLabel('Evidence for SPEC-001 v1 V-001');
+	const result = plan.getByLabel('Result for SPEC-001 v1 V-001');
+	const submit = async (summary, stage, action) => {
+		await evidence.fill(summary);
+		if (stage) { await result.selectOption('fail'); await plan.getByLabel('Failure stage').selectOption(stage); }
+		await plan.getByText('Record results…').click();
+		await confirm(action);
+	};
+	await plan.getByText(/Outside write scope/).waitFor({ timeout: 8000 });
+	ok('scope audit labels observed edits and reports the unexpected file', (await plan.innerText()).includes('authorship unknown') && (await plan.innerText()).includes('README.md'));
+	await submit('Need the source sample', '', 'Record attempt');
+	await until('inconclusive', () => saved().verification?.length === 1);
+	ok('inconclusive evidence retains the assignment', !saved().done && record().agents[0].work.planTask === 1);
+	await verify();
+	await plan.getByText('Optional operator check').click();
+	const input = plan.getByLabel('Check command');
+	const run = () => plan.getByText('Run check in terminal…').click();
+	await input.fill('echo one\necho two');
+	await run();
+	await plan.getByText(/one command line/).waitFor({ timeout: 6000 });
+	ok('multiline command blocked before a terminal opens', !existsSync(join(H, 'ran')));
+	const command = '/bin/sh check.sh "literal ; $HOME"';
+	await input.fill(command);
+	const operator = async () => {
+		await run();
+		await page.locator('.terminal-wrapper:visible .xterm-helper-textarea:focus').waitFor({ timeout: 9000 });
+		await until('operator running', () => execFileSync('ps', ['-axww', '-o', 'command='], { encoding: 'utf8' }).split('\n')
+			.some(line => line.includes('check-task.mjs') && line.includes(shop) && line.includes(command)), 10);
+		await sleep(350);
+	};
+	await operator();
+	ok('opening the terminal alone runs no check', !existsSync(join(H, 'ran')));
+	await page.keyboard.type('x');
+	await plan.getByText(/Cancelled or interrupted/).waitFor({ timeout: 9000 });
+	ok('typing cancels without a side effect', !existsSync(join(H, 'ran')));
+	await operator();
+	await picture('verification-terminal');
+	await page.keyboard.press('Enter');
+	await plan.getByText(/Exit 7/).waitFor({ timeout: 10000 });
+	ok('only Enter runs the literal arguments in the selected workspace', readFileSync(join(H, 'ran'), 'utf8') === 'literal ; $HOME');
+	await page.click('.part.panel [aria-label^="Hide Panel"]');
+	await plan.getByText('Changed paths').click();
+	await evidence.fill('Accented name changed in export');
+	await result.selectOption('fail');
+	await plan.getByLabel('Failure stage').selectOption('implementation');
+	await picture('verification-results');
+	await submit('Accented name changed in export', 'implementation', 'Reopen task');
+	await until('failed implementation', () => saved().verification.length === 2);
+	const attempt = saved().verification[1], check = attempt.checks[0];
+	ok('recorded exit, sanitized output and scope refer to this checkout', check.exitCode === 7 && check.output.trim() === 'Mismatch' && check.command === command &&
+		attempt.scope.outside.join() === 'README.md' && attempt.scope.changed.includes('src/export.ts') && attempt.commit === head);
+	ok('implementation failure reopens without dispatch or active evidence', !saved().done && !saved().evidence && !record().agents[0].work.planTask);
+	await assign(1);
+	await until('repair brief', () => brief().includes('Accented name changed'));
+	ok('repair brief cites the failed check and invariant only', brief().includes('V-001') && brief().includes('No missing accents') && !brief().includes('Mismatch') && !brief().includes('source sample'));
+	await verify();
+	await submit('Awaiting sample from operator', '', 'Record attempt');
+	await until('pending repair evidence', () => saved().verification.length === 3);
+	await task(1).getByText('Verify & complete').waitFor();
+	ok('an inconclusive retry keeps the repair brief and assignment active', await task(1).getByText('Verify & complete').isEnabled() && brief().includes('Accented name changed'));
+	await verify();
+	await submit('Need a separate fixture before export', 'planning', 'Review plan');
+	await plan.getByText(/release the planning hold/).waitFor({ timeout: 9000 });
+	ok('planning failure holds until a reviewed edit', saved().planningHold && !record().agents[0].work.planTask);
+	await plan.getByLabel('Reached when', { exact: true }).fill('Compare the exported name with the fixture');
+	await plan.getByText('Save task').click();
+	await assign(1);
+	await verify();
+	await submit('Clarify whether normalization is allowed', 'specification', 'Revise spec');
+	const specs = page.locator('.sona-specs:visible');
+	await specs.getByText(/Review failed verification/).first().waitFor({ timeout: 10000 });
+	await picture('verification-revision');
+	ok('specification failure opens a versioned draft with the exact check and requirement', !!record().plan.specs[0].draft && (await specs.innerText()).includes('SPEC-001 v1 REQ-001') && (await specs.innerText()).includes('Clarify whether normalization'));
+	await specs.getByLabel('Expected evidence').fill('Exactly the same bytes before normalization');
+	await specs.getByText('Save draft', { exact: true }).click();
+	await navigate('Plan', 'Plan and merge requests');
+	await until('affected tasks held', async () => await task(2).getAttribute('data-state') === 'Waiting');
+	ok('draft blocks other tasks sharing the check', (await task(2).innerText()).includes('Waiting for revision'));
+	await navigate('Design', 'Specs');
+	await specs.getByText('Adopt v2', { exact: true }).click();
+	await specs.getByText('Approved v2', { exact: true }).waitFor();
+	await navigate('Plan', 'Plan and merge requests');
+	await task(1).getByText('Edit', { exact: true }).click();
+	await plan.getByText('Save task', { exact: true }).click();
+	await until('relinked', () => saved().checks[0].includes(' v2 '));
+	await assign(1);
+	await verify();
+	await plan.getByLabel('Evidence for SPEC-001 v2 V-001').fill('Fixture matches the original bytes');
+	await plan.getByLabel('Result for SPEC-001 v2 V-001').selectOption('pass');
+	await plan.getByText('Record results…').click();
+	await confirm('Complete task');
+	await until('task verified', () => saved().done);
+	ok('verification against v2 preserves all v1 attempts', saved().verification.length === 6 && JSON.stringify(attempt) === JSON.stringify(saved().verification[1]) && saved().verification[5].checks[0].check === 'SPEC-001 v2 V-001');
+	await task(1).locator('.verification-history').nth(1).locator('summary').click();
+	await picture('verification-history');
+}
 
 async function launchTeam() {
 	const git = (...args) => execFileSync('git', ['-C', shop, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { encoding: 'utf8' }).trim();
@@ -2389,6 +2575,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages, 25: teams, 26: mixedMeeting, 27: launchTeam, 28: personalTeams, 29: groups, 30: orchestrator, 31: goalPlanning, 32: deferredPlan })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages, 25: teams, 26: mixedMeeting, 27: launchTeam, 28: personalTeams, 29: groups, 30: orchestrator, 31: goalPlanning, 32: deferredPlan, 33: verification })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode && process.env.KEEP_TMP !== '1') { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

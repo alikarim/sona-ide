@@ -7,6 +7,7 @@ import { join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ProcessInventory } from '../../node/processInventory.js';
 import { agentWorktree, inspectWorktree, listenerWorktrees, teamBase } from '../../node/agentWorktree.js';
+import { taskCheckout } from '../../node/taskScope.js';
 import { candidateDiff } from '../../node/candidateDiff.js';
 import { gitEnvironment, gitOptions } from '../../node/gitSafety.js';
 
@@ -25,6 +26,43 @@ suite('Local merge review', () => {
 		commit();
 	});
 	teardown(() => rmSync(root, { recursive: true, force: true }));
+
+	test('scope audit covers committed, staged, unstaged and untracked paths, including both sides of renames', async () => {
+		const base = git('rev-parse', 'HEAD');
+		git('mv', 'old', 'new');
+		commit();
+		write('stage', 'index');
+		git('add', 'stage');
+		write('name with spaces.ts', 'dirty');
+		write('other', 'untracked');
+		const audit = (paths: string[]) => taskCheckout(repo, 'abcd1234', 'dev', { isolated: false, base, paths });
+		const shared = await audit(['old', 'new', 'stage']);
+		assert.strictEqual(shared.audit.source, 'shared');
+		assert.strictEqual(shared.audit.status, 'outside');
+		assert.deepStrictEqual(shared.audit.outside, ['name with spaces.ts', 'other']);
+		assert.strictEqual(shared.audit.total, 5);
+		assert.strictEqual((await audit([...shared.audit.changed])).audit.status, 'clean');
+		assert.strictEqual((await audit([])).audit.status, 'undeclared');
+		assert.ok((await audit(['OTHER'])).audit.outside.includes('other'));
+		git('config', 'filter.test.clean', 'false');
+		assert.strictEqual((await audit(['src'])).audit.status, 'unavailable');
+	});
+
+	test('isolated audit uses the registered checkout and bounds large sets without hiding exceptions', async () => {
+		const base = git('rev-parse', 'HEAD');
+		const dir = await agentWorktree(repo, 'abcd1234', 'dev', true);
+		write('elsewhere', 'shared');
+		for (let i = 0; i < 220; i++) { writeFileSync(join(dir, String(i)), 'many'); }
+		const r = await taskCheckout(repo, 'abcd1234', 'dev', { isolated: true, base, paths: ['unrelated'] });
+		assert.strictEqual(r.audit.source, 'worktree');
+		assert.strictEqual(r.audit.total, 220);
+		assert.strictEqual(r.audit.truncated, true);
+		assert.strictEqual(r.audit.changed.length, 200);
+		assert.strictEqual(r.audit.outside.length, 200);
+		assert.ok(!r.audit.changed.includes('elsewhere'));
+		const unknown = await taskCheckout(repo, 'abcd1234', 'dev', { isolated: true, paths: ['src'] });
+		assert.strictEqual(unknown.audit.status, 'unavailable');
+	});
 
 	test('Team inspection reserves nothing, rejects collisions and pins the reviewed checkout commit', async () => {
 		const id = 'abcd1234', worker = { name: 'worker', prepared: false };
@@ -88,6 +126,12 @@ suite('Local merge review', () => {
 		git('rm', 'old');
 		const sha = build();
 		write('name with spaces.ts', 'workspace');
+		const request = { isolated: false, paths: ['added'], candidate: { source: 'feature', target: 'main', sha } };
+		const measured = await taskCheckout(repo, 'abcd1234', 'dev', request);
+		assert.strictEqual(measured.audit.source, 'candidate');
+		assert.strictEqual(measured.audit.total, 6);
+		assert.ok(measured.audit.outside.includes('old'));
+		assert.strictEqual((await taskCheckout(repo, 'abcd1234', 'dev', { ...request, candidate: { ...request.candidate, sha: 'f'.repeat(40) } })).audit.status, 'unavailable');
 		const result = await candidateDiff(repo, 'feature', 'main', sha);
 		const file = (path: string) => result.find(f => f.path === path)!;
 		assert.strictEqual(result.length, 6);

@@ -1,4 +1,5 @@
 // Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE.
+import { relativePath, scopePrefix } from '../../../../platform/elasticMessage/common/taskScope.js';
 import { fields } from './teamSchema.js';
 
 /** The editor uses local check IDs. Adopted task links include the document and version. */
@@ -61,19 +62,13 @@ export function validateVerification(checks: readonly IVerificationCheck[], requ
 	}
 }
 
-/** Literal repo-relative files or directory prefixes, without glob interpretation. */
-function relative(path: string): boolean {
-	return path.trim() === path && !/[\\:*?\[\]]/.test(path) &&
-		path.replace(/\/$/, '').split('/').every(part => !!part && part !== '.' && part !== '..');
-}
-
 export function checkContract(task: TaskContract) {
 	for (const key of [...contractKeys, 'checks'] as const) {
 		if (task[key] !== undefined && !items(task[key])) {
 			throw new Error('Use at most 10 distinct single-line entries of up to 300 characters for ' + key + '.');
 		}
 	}
-	if (task.writeScope?.some(path => !relative(path))) {
+	if (task.writeScope?.some(path => !relativePath(path))) {
 		throw new Error('Use relative paths or directory prefixes with forward slashes. Omit parent segments, wildcards and absolute paths.');
 	}
 }
@@ -89,7 +84,7 @@ export function checkLine(key: string, c: IVerificationCheck): string {
 
 /** Conservative on case-insensitive working trees. This is advice, not an execution gate. */
 export function scopeWarnings(tasks: readonly (TaskContract & { id: number })[]): string[] {
-	const scopes = tasks.map(task => task.writeScope?.map(p => p.normalize('NFC').toLowerCase().replace(/\/?$/, '/')) ?? []);
+	const scopes = tasks.map(task => task.writeScope?.map(scopePrefix) ?? []);
 	const warnings: string[] = [];
 	for (const [i, a] of tasks.entries()) {
 		if (!scopes[i].length) { continue; }
