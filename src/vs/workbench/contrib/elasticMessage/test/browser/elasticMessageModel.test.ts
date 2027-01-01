@@ -17,7 +17,7 @@ import { testWorkspace } from '../../../../../platform/workspace/test/common/tes
 import { IAgentGoals } from '../../browser/agentGoals.js';
 import { navigationCounts } from '../../browser/navigation.js';
 import { IAgentSessions, ISessionRecord } from '../../browser/agentSessions.js';
-import { ElasticMessageModel, decisionArguments, deliveryLabel, displayName, firstLine, hostLabel, plainText, shellWord, whatWasFound, whyStopped } from '../../browser/elasticMessageModel.js';
+import { ElasticMessageModel, decisionArguments, deliveryLabel, displayName, firstLine, hostLabel, plainText, retryDescription, shellWord, whatWasFound, whyStopped } from '../../browser/elasticMessageModel.js';
 
 function message(seq: number, thread: string, reply_to?: string): IEmMessage {
 	return { id: `msg_${seq}`, seq, thread, from: 'a', to: ['b'], kind: 'inform', parts: [{ type: 'text', text: `${seq}` }], reply_to, created_at: '' };
@@ -76,6 +76,7 @@ suite('ElasticMessageModel', () => {
 			prepareTelemetry: async () => { throw new Error('Disabled'); },
 			stopTelemetry: async () => {},
 			getTelemetry: async () => ({ rows: [], listening: false }),
+			canRegisterReach: async () => false,
 			prepareComposer: async () => '',
 			sendDraft: async () => '',
 			reviewProject: async () => ({ text: '' }),
@@ -175,11 +176,20 @@ suite('ElasticMessageModel', () => {
 		assert.match(whyStopped(task), /Some changes may already have been made/);
 	});
 
+	test('retry asks for a check before further task work and only a reply for questions', () => {
+		const task = request('r', 'uncertain', 0, 'architect');
+		assert.deepStrictEqual([task, { ...task, kind: 'ask' }, { ...task, state: 'escalated' }].map(retryDescription), [
+			'Ask Architect to check what changed and continue only if needed.',
+			'Ask Architect the same question again.',
+			'Architect gets it again.',
+		]);
+	});
+
 	test('a decision names the attempt and the findings that were shown', () => {
 		const first = request('r', 'uncertain'), finding = { attempt: 2, found: 'not_done', note: 'No file.', at: 1 };
 		assert.deepStrictEqual([first, { ...first, attempt: 2 }, { ...first, findings_total: 1 }, { ...first, attempt: 2, findings_total: 3 }].map(decisionArguments), ['r', 'r 2', 'r 1 1', 'r 2 3']);
 		assert.deepStrictEqual([whatWasFound(first), whatWasFound({ ...first, checked: 'asked' }).length], [[], 1]);
-		assert.deepStrictEqual(whatWasFound({ ...first, findings: [finding, { ...finding, attempt: 1, found: 'unclear' }] }), ['B (attempt 2) looked and says that it was not done: No file.', 'B looked and cannot tell: No file.']);
+		assert.deepStrictEqual(whatWasFound({ ...first, findings: [finding, { ...finding, attempt: 1, found: 'unclear' }] }), [{ summary: 'B (attempt 2) looked and says that it was not done:', note: 'No file.' }, { summary: 'B looked and cannot tell:', note: 'No file.' }]);
 	});
 
 	test('two windows show the agents, requests and conversations of their own projects', async () => {

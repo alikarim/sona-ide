@@ -242,7 +242,7 @@ export function needsPerson(request: IEmRequest): boolean {
 	return request.state === 'uncertain' || request.state === 'escalated';
 }
 
-/** What agents wrote, as plain text. It is never interpreted: no Markdown, no links. */
+/** Unformatted source for previews, copy and raw text views. */
 export function plainText(parts: readonly IEmPart[]): string {
 	return parts.map(part => {
 		switch (part.type) {
@@ -326,6 +326,16 @@ export function stopTitle(request: IEmRequest): string {
 	}
 }
 
+export function retryDescription(request: IEmRequest): string {
+	const name = displayName(request.to);
+	if (request.kind === 'ask') {
+		return localize('retry.ask', "Ask {0} the same question again.", name);
+	}
+	return request.state === 'uncertain'
+		? localize('retry.uncertain', "Ask {0} to check what changed and continue only if needed.", name)
+		: localize('retry.escalated', "{0} gets it again.", name);
+}
+
 /** Why a request stopped. */
 export function whyStopped(request: IEmRequest): string {
 	const may = localize('why.may', "Some changes may already have been made.");
@@ -347,13 +357,14 @@ export function whyStopped(request: IEmRequest): string {
 }
 
 /** What the receiver said when it was asked to look whether the work was done. It is what it says, not what is known. */
-export function whatWasFound(request: IEmRequest): string[] {
+export function whatWasFound(request: IEmRequest): { summary: string; note?: string }[] {
 	const who = displayName(request.to);
 	const said = request.findings.map(({ attempt, found, note }) => {
 		const by = attempt > 1 ? localize('found.attempt', "{0} (attempt {1})", who, attempt) : who;
-		return found === 'not_done' ? localize('found.notDone', "{0} looked and says that it was not done: {1}", by, note) : localize('found.unclear', "{0} looked and cannot tell: {1}", by, note);
+		const summary = found === 'not_done' ? localize('found.notDone', "{0} looked and says that it was not done:", by) : localize('found.unclear', "{0} looked and cannot tell:", by);
+		return { summary, note };
 	});
-	return request.checked === 'asked' ? [...said, localize('found.asked', "{0} was asked to look whether it was done and has not answered yet.", who)] : said;
+	return request.checked === 'asked' ? [...said, { summary: localize('found.asked', "{0} was asked to look whether it was done and has not answered yet.", who) }] : said;
 }
 
 /** For a shell, so that a path or an id is one word and nothing more. */

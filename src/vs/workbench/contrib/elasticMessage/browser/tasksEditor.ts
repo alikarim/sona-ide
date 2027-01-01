@@ -140,11 +140,11 @@ export class TasksEditor extends LivePage {
 		const count = (...states: string[]) => tasks.filter(({ state }) => states.includes(state)).length;
 		const time = typicalTime(inRange);
 		const objectives = agents.map(name => this.goals.workOf(name)).filter(work => work?.objective);
-		const waiting = count('needsYou');
+		const waiting = tasks.filter(task => task.state === 'needsYou');
 		const done = inRange.filter(({ state }) => state === 'done').length;
 		return $('.tiles', undefined,
 			this.tile(localize('tile.open', "Open"), String(count('waiting', 'working')), localize('tile.open.detail', "{0} in progress", count('working'))),
-			this.tile(localize('tile.needsYou', "Needs You"), String(waiting), waiting ? localize('tile.needsYou.detail', "stopped until you decide") : localize('tile.needsYou.none', "nothing to decide"), !!waiting),
+			this.tile(localize('tile.needsYou', "Needs You"), String(waiting.length), waiting.length ? localize('tile.needsYou.detail', "stopped until you decide") : localize('tile.needsYou.none', "nothing to decide"), waiting.length ? () => this.instantiationService.invokeFunction(showDecision, waiting[0].id) : undefined),
 			this.tile(localize('tile.done', "Done"), String(done), localize('tile.done.detail', "{0} ended otherwise", inRange.length - done)),
 			this.tile(localize('tile.time', "Typical Time"), time === undefined ? '–' : durationLabel(time), localize('tile.time.detail', "from accepted to done")),
 			this.tile(localize('tile.objectives', "Objectives Reached"), objectives.length ? localize('tile.objectives.of', "{0} of {1}", objectives.filter(work => work!.reached).length, objectives.length) : '–', localize('tile.objectives.detail', "set by you")),

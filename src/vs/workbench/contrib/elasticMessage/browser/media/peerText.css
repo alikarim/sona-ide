@@ -1,0 +1,41 @@
+/* Copyright 2026 Ali Karim and contributors. Apache License 2.0, see sona/LICENSE. */
+.peer-text {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	user-select: text;
+	line-height: 1.5;
+	isolation: isolate;
+}
+
+.peer-text :is(p, pre, ul, ol, blockquote, table, h1, h2, h3, h4, h5, h6) { margin: 0.5em 0; }
+.peer-text :is(h1, h2, h3, h4, h5, h6) { font-size: 1em; font-weight: 600; color: inherit; }
+.peer-text :is(h1, h2) { font-size: 1.1em; }
+.peer-text :is(ul, ol) { padding-inline-start: 1.6em; }
+.peer-text blockquote { border-inline-start: 3px solid var(--vscode-textBlockQuote-border); padding-inline-start: 10px; }
+.peer-text code { font-family: var(--monaco-monospace-font); background: var(--vscode-textCodeBlock-background); border-radius: 3px; padding: 1px 3px; }
+.peer-text pre { white-space: pre; overflow-x: auto; padding: 8px 10px; background: var(--vscode-textCodeBlock-background); }
+.peer-text pre code { background: none; padding: 0; }
+.peer-text table { display: block; overflow-x: auto; border-collapse: collapse; }
+.peer-text :is(td, th) { padding: 4px 8px; border: 1px solid var(--vscode-widget-border, var(--vscode-contrastBorder)); text-align: start; }
+.peer-text > :first-child { margin-top: 0; }
+.peer-text > :last-child { margin-bottom: 0; }
+
+.elastic-message-page .peer-source {
+	background: none;
+	color: var(--vscode-textLink-foreground);
+	border: 1px solid transparent;
+	border-radius: 3px;
+	padding: 2px 6px;
+	cursor: pointer;
+	font: inherit;
+	white-space: nowrap;
+}
+.elastic-message-page .peer-source:hover { background: var(--vscode-toolbar-hoverBackground); }
+.elastic-message-page .peer-source[aria-pressed=true] {
+	color: var(--vscode-inputOption-activeForeground);
+	background: var(--vscode-inputOption-activeBackground);
+	border-color: var(--vscode-inputOption-activeBorder);
+}
+.elastic-message-page .peer-source:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.elastic-message-page .decision .head { flex-wrap: wrap; }
+.elastic-message-page .decision .found { margin: 4px 0; }

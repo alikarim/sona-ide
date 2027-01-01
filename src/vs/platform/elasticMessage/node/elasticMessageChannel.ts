@@ -146,6 +146,7 @@ export class ElasticMessageChannel implements IServerChannel {
 				if (!(await current(b))) { break; }
 				return this.service.call<T>(ctx, command, [a, b, c, d, current]);
 			}
+			case 'canRegisterReach':
 			case 'getState': allowed = args.length === 1 && owns(a); break;
 			case 'prepareTelemetry': allowed = args.length === 4 && owns(a) && agent(b) && Number.isInteger(d) && d >= 10 && d <= 500 && ['claude', 'codex', 'model', 'server'].includes(c); break;
 			case 'getTelemetry': allowed = args.length === 2 && owns(a) && Number.isInteger(b) && b >= 10 && b <= 500; break;

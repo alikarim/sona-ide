@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/elasticMessage.css';
-import { $, append, clearNode } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode } from '../../../../base/browser/dom.js';
 import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -26,9 +26,10 @@ import { IViewDescriptorService } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { peerText } from './peerText.js';
 import { engineProgram } from './agentNames.js';
 import { IAgentSessions } from './agentSessions.js';
-import { decisionArguments, displayName, firstLine, IElasticMessageModel, kindLabel, plainText, shellWord, stopTitle, whatWasFound, whyStopped } from './elasticMessageModel.js';
+import { decisionArguments, displayName, firstLine, IElasticMessageModel, kindLabel, retryDescription, shellWord, stopTitle, whatWasFound, whyStopped } from './elasticMessageModel.js';
 
 /** Conversations open below the editors, so that the terminals of the agents stay in sight. */
 export async function showConversation(accessor: ServicesAccessor, thread: string, preserveFocus = false): Promise<void> {
@@ -37,6 +38,15 @@ export async function showConversation(accessor: ServicesAccessor, thread: strin
 
 export async function showDecision(accessor: ServicesAccessor, request: string, preserveFocus = false): Promise<void> {
 	(await accessor.get(IViewsService).openView<DecisionsView>(DecisionsView.ID, !preserveFocus))?.show(request);
+}
+
+function sourceButton(parent: HTMLElement, store: DisposableStore, raw: boolean, change: (raw: boolean) => void): void {
+	const button = append(parent, $('button.peer-source', { type: 'button', 'aria-pressed': String(raw) }, localize('rawText', "Raw text")));
+	store.add(addDisposableListener(button, 'click', () => {
+		raw = !raw;
+		button.setAttribute('aria-pressed', String(raw));
+		change(raw);
+	}));
 }
 
 const time = (at: Date) => at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -92,6 +102,7 @@ export class ConversationView extends PanelView {
 	/** What stands in `log`: it only grows at its ends, so text a person is reading or selecting stays in place. */
 	private shown: IEmMessage[] = [];
 	private shownHead = '';
+	private raw = false;
 	private readonly headStore = this._register(new DisposableStore());
 
 	protected override renderBody(container: HTMLElement): void {
@@ -161,6 +172,12 @@ export class ConversationView extends PanelView {
 		}
 		append(this.head, $('h2', undefined, title ?? ''));
 		append(this.head, $('span.detail', undefined, names.map(displayName).join(', ')));
+		sourceButton(this.head, this.headStore, this.raw, raw => {
+			this.raw = raw;
+			const atEnd = this.root.scrollTop + this.root.clientHeight >= this.root.scrollHeight - 20;
+			this.log.replaceChildren(...this.shown.map(message => this.renderMessage(message)));
+			if (atEnd) { this.root.scrollTop = this.root.scrollHeight; }
+		});
 		if (undecided) {
 			const button = this.headStore.add(new Button(this.head, { ...defaultButtonStyles, secondary: true, supportIcons: true }));
 			button.label = `$(warning) ${localize('decide', "Needs Your Decision")}`;
@@ -180,7 +197,7 @@ export class ConversationView extends PanelView {
 			badge.classList.add(kind);
 		}
 		append(head, $('time', { datetime: message.created_at, title: new Date(message.created_at).toLocaleString() }, time(new Date(message.created_at))));
-		append(element, $('.text', undefined, plainText(message.parts)));
+		append(element, $('.text', undefined, peerText(message.parts, this.raw || notice)));
 		return element;
 	}
 }
@@ -193,6 +210,7 @@ export class DecisionsView extends PanelView {
 	private readonly store = this._register(new DisposableStore());
 	private shownRequests = '';
 	private readonly cards = new Map<string, HTMLElement>();
+	private readonly rawRequests = new Set<string>();
 
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
@@ -205,7 +223,9 @@ export class DecisionsView extends PanelView {
 	}
 
 	private update(): void {
-		const now = JSON.stringify(this.model.needsYou);
+		const requests = this.model.needsYou;
+		const session = this.sessions.id;
+		const now = JSON.stringify([session, requests]);
 		if (now === this.shownRequests) {
 			return;
 		}
@@ -213,15 +233,21 @@ export class DecisionsView extends PanelView {
 		this.store.clear();
 		this.cards.clear();
 		clearNode(this.root);
-		if (!this.model.needsYou.length) {
+		if (!requests.length) {
 			append(this.root, $('p.detail', undefined, localize('needsYou.empty', "Nothing needs you.")));
 		}
-		for (const request of this.model.needsYou) {
-			this.cards.set(request.id, this.card(request));
+		const active = new Set<string>();
+		for (const request of requests) {
+			const key = session + '/' + request.id;
+			active.add(key);
+			this.cards.set(request.id, this.card(request, key));
+		}
+		for (const key of this.rawRequests) {
+			if (!active.has(key)) { this.rawRequests.delete(key); }
 		}
 	}
 
-	private card(request: IEmRequest): HTMLElement {
+	private card(request: IEmRequest, key: string): HTMLElement {
 		const kind = kindLabel(request.kind);
 		const title = stopTitle(request);
 		const card = append(this.root, $('section.decision', { 'aria-label': `${title}: ${firstLine(request.parts)}` }));
@@ -229,24 +255,38 @@ export class DecisionsView extends PanelView {
 		append(head, $('span.codicon.codicon-warning', { 'aria-hidden': 'true' }));
 		append(head, $('h2', undefined, title));
 		append(head, $('time', undefined, time(new Date(request.history.at(-1)!.at * 1000))));
-		append(card, $('.text', undefined, plainText(request.parts)));
+		const requestText = append(card, $('.text'));
 		append(card, $('p.detail', undefined, `${displayName(request.from)} → ${displayName(request.to)}`));
+		if (request.attempt > 1) {
+			append(card, $('p.detail', undefined, localize('attempt', "Attempt {0}", request.attempt)));
+		}
 		append(card, $('p', undefined, whyStopped(request)));
-		whatWasFound(request).forEach(text => append(card, $('p.found', undefined, text)));
+		const findings = whatWasFound(request).map(({ summary, note }) => {
+			const line = append(card, $('.found', undefined, note ? summary + ' ' : summary));
+			return { note, body: note ? append(line, $('div')) : undefined };
+		});
+		const render = (raw: boolean) => {
+			requestText.replaceChildren(peerText(request.parts, raw));
+			for (const { note, body } of findings) {
+				if (note) { body?.replaceChildren(peerText([{ type: 'text', text: note }], raw)); }
+			}
+		};
+		const raw = this.rawRequests.has(key);
+		render(raw);
+		sourceButton(head, this.store, raw, showRaw => {
+			if (showRaw) { this.rawRequests.add(key); }
+			else { this.rawRequests.delete(key); }
+			render(showRaw);
+		});
 
 		// The engine that comes with Sona, which need not be in the person's PATH, and the store of this session
 		const engine = `${shellWord(engineProgram())} --home ${shellWord(this.sessions.home.fsPath)}`;
 		const args = [request.id, ...request.attempt > 1 || request.findings_total ? [String(request.attempt)] : [], ...request.findings_total ? [String(request.findings_total)] : []];
 		const choices = append(card, $('.choices'));
-		const retry = request.kind === 'ask'
-			? localize('retry.ask', "Ask {0} the same question again.", displayName(request.to))
-			: request.state === 'uncertain'
-				? localize('retry.uncertain', "{0} checks what is already done and continues.", displayName(request.to))
-				: localize('retry.escalated', "{0} gets it again.", displayName(request.to));
 		const close = request.kind === 'ask'
 			? localize('close.ask', "No reply will be required.")
 			: localize('close.task', "The task closes. Work already started may continue.");
-		this.choice(choices, localize('retry', "Retry {0}", kind), retry, localize('retry.copy', "Copy Retry Command"), `${engine} retry -- ${decisionArguments(request)}`, ['retry', '--', ...args]);
+		this.choice(choices, localize('retry', "Retry {0}", kind), retryDescription(request), localize('retry.copy', "Copy Retry Command"), `${engine} retry -- ${decisionArguments(request)}`, ['retry', '--', ...args]);
 		this.choice(choices, localize('close', "Close {0}", kind), close, localize('close.copy', "Copy Close Command"), `${engine} close -- ${decisionArguments(request)}`, ['close', '--', ...args]);
 		append(card, $('p.detail', undefined, localize('where', "Review the command in the operator terminal. Press Enter there to run it.")));
 

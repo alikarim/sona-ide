@@ -91,7 +91,6 @@ export interface IEmPage {
 }
 
 export interface IEmState {
-	readonly supportsReach?: boolean;
 	readonly connected: boolean;
 	/** Why there is no connection, for the person. */
 	readonly problem?: string;
@@ -164,6 +163,8 @@ export interface IElasticMessageService {
 	onDynamicDidReceiveMessages(session: string): Event<readonly IEmMessage[]>;
 	clientAccess(session: string, folder: string, name: string, command: ClientCommand): Promise<ClientResult>;
 	getState(session: string): Promise<IEmState>;
+	/** Probe the current broker before adding advisory routing to an agent launch. */
+	canRegisterReach(session: string): Promise<boolean>;
 	/** The newest messages, or those before a `seq`. */
 	getMessages(session: string, before?: number): Promise<IEmPage>;
 	/** What the agents of a session run now, by their names. */

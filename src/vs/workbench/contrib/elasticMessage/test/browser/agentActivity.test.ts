@@ -17,6 +17,7 @@ import { InMemoryFileSystemProvider } from '../../../../../platform/files/common
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { activityWindow, AgentActivity, ISpan, note, readSpans, segmentsOf, sinceWhen, totalOf, writeSpans } from '../../browser/agentActivity.js';
+import { idleLabel } from '../../browser/monitorEditor.js';
 import { IAgentSessions } from '../../browser/agentSessions.js';
 import { IProjectState } from '../../browser/projectState.js';
 import { IntervalTimer } from '../../../../../base/common/async.js';
@@ -56,6 +57,33 @@ suite('Agent activity', () => {
 		assert.strictEqual(lastIdle?.knownStart, true);
 		assert.strictEqual(segments.at(-1)?.knownStart, false);
 		assert.strictEqual(activityWindow(spans, 'dev', 6, 20).lastIdle, undefined);
+	});
+
+	test('latest idle is limited to the selected hour, including an active stretch instead of an old blip', () => {
+		const spans = [
+			{ from: 0, to: MIN, states: { dev: 'working' } },
+			{ from: MIN, to: 102 * MIN, states: { dev: 'idle' } },
+			{ from: 102 * MIN, to: 103 * MIN, states: { dev: 'working' } },
+			{ from: 125 * MIN, to: 134 * MIN, states: { dev: 'working' } },
+		];
+		const completed = activityWindow(spans, 'dev', 74 * MIN, 134 * MIN);
+		assert.deepStrictEqual(completed.lastIdle, { state: 'idle', from: 74 * MIN, to: 102 * MIN, started: MIN, knownStart: true, knownEnd: true });
+		spans.push({ from: 134 * MIN, to: 134 * MIN + 2000, states: { dev: 'idle' } },
+			{ from: 134 * MIN + 2000, to: 135 * MIN, states: { dev: 'working' } },
+			{ from: 135 * MIN, to: 140 * MIN, states: { dev: 'idle' } });
+		const { currentIdle, lastIdle } = activityWindow(spans, 'dev', 80 * MIN, 140 * MIN);
+		assert.deepStrictEqual([idleLabel(completed.lastIdle), idleLabel(currentIdle), idleLabel(lastIdle)], ['28 min', '5 min · Now', '2 sec']);
+	});
+
+	test('a restart neither fills a recording gap nor establishes an exact transition', () => {
+		const spans = [
+			{ from: 0, to: MIN, states: { dev: 'idle' } },
+			{ from: 5 * MIN, to: 5 * MIN + 2000, states: { dev: 'starting' } },
+			{ from: 5 * MIN + 2000, to: 6 * MIN + 2000, states: { dev: 'idle' } },
+		];
+		const { segments, currentIdle, lastIdle } = activityWindow(spans, 'dev', 0, 6 * MIN + 2000);
+		assert.deepStrictEqual([totalOf(segments, 'starting'), totalOf(segments, 'idle'), currentIdle?.knownStart, lastIdle, sinceWhen(spans, 'dev')],
+			[0, 2 * MIN, false, undefined, { at: 5 * MIN + 2000, exact: false }]);
 	});
 
 	test('what was seen is put together, and what nobody saw stays empty', () => {

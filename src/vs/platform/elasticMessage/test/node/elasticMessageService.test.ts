@@ -27,6 +27,8 @@ class FakeBroker {
 	epoch = 'first';
 	revision = 0;
 	watching = false;
+	reach = true;
+	onProbe?: (reply: () => void) => void;
 	includeReach = false;
 	onRead?: () => void;
 	closeWatch?: () => void;
@@ -54,12 +56,13 @@ class FakeBroker {
 					const { id, method, params } = JSON.parse(line);
 					this.asked.push(method);
 					if (method === 'changes.wait') {
-						this.closeWatch = () => socket.end();
+						if (params.seconds !== 0) { this.closeWatch = () => socket.end(); }
 						if (!this.watching) {
 							socket.write(JSON.stringify({ id, error: { code: -32601, message: 'unrecognized RPC' } }) + '\n');
 							continue;
 						}
-						const reply = () => socket.write(JSON.stringify({ id, result: { epoch: this.epoch, rev: this.revision, changed: true, reach: true } }) + '\n');
+						const reply = () => socket.write(JSON.stringify({ id, result: { epoch: this.epoch, rev: this.revision, changed: true, reach: this.reach } }) + '\n');
+						if (params.seconds === 0 && this.onProbe) { this.onProbe(reply); continue; }
 						if (params.epoch === this.epoch && params.after_rev === this.revision) { this.waiter = reply; }
 						else { reply(); }
 						continue;
@@ -261,6 +264,9 @@ suite('ElasticMessageService', () => {
 		}, async id => id === 1 ? ['/shop'] : [], async () => home);
 		const active = channel.listen('window:1', 'onDynamicDidChangeState', 'abcd')(() => {});
 		assert.strictEqual(await channel.call('window:1', 'getState', ['abcd']), true);
+		assert.strictEqual(await channel.call('window:1', 'canRegisterReach', ['abcd']), true);
+		await assert.rejects(channel.call('window:1', 'canRegisterReach', ['abcd', '/another/broker.sock']));
+		await assert.rejects(channel.call('window:2', 'canRegisterReach', ['abcd']));
 		assert.strictEqual(await channel.call('window:1', 'getMergeBuild', ['/shop', 'release/1.2', 'main']), true);
 		const other = channel.listen('window:2', 'onDynamicDidChangeState', 'abcd')(() => {});
 		await assert.rejects(channel.call('window:2', 'getState', ['abcd']));
@@ -321,6 +327,56 @@ suite('ElasticMessageService', () => {
 		await broker.stop();
 		assert.strictEqual((await Event.toPromise(service.onDidChangeState)).connected, false);
 		assert.deepStrictEqual(states, [false, true, false]);
+	});
+
+	for (const existing of [false, true]) {
+		test('launch probes the binding broker before the next poll, with ' + (existing ? 'a saved folder' : 'a new folder'), async () => {
+			if (!existing) { rmSync(home, { recursive: true }); }
+			store.add(service.onDidChangeState(() => { }));
+			const initial = await Event.toPromise(service.onDidChangeState);
+			assert.strictEqual(initial.connected, !existing);
+			if (!existing) { mkdirSync(home); }
+			broker.watching = true;
+			const reach = service.canRegisterReach();
+			await broker.start();
+			assert.strictEqual(await reach, true);
+			assert.ok(broker.asked.includes('changes.wait'));
+		});
+	}
+
+	test('a legacy broker or a replacement without Reach still permits an ordinary launch', async () => {
+		await broker.start();
+		store.add(service.onDidChangeState(() => { }));
+		await Event.toPromise(service.onDidChangeState);
+		assert.strictEqual(await service.canRegisterReach(), false);
+		broker.watching = true;
+		assert.strictEqual(await service.canRegisterReach(), true);
+		await broker.stop();
+		broker.epoch = 'replacement';
+		broker.reach = false;
+		await broker.start();
+		assert.strictEqual(await service.canRegisterReach(), false);
+		assert.deepStrictEqual((await service.getMessages()).messages, []);
+	});
+
+	test('a stalled Reach probe is optional and leaves other reads usable', async () => {
+		broker.watching = true;
+		await broker.start();
+		store.add(service.onDidChangeState(() => { }));
+		await Event.toPromise(service.onDidChangeState);
+		broker.onProbe = () => { };
+		assert.strictEqual(await service.canRegisterReach(), false);
+		assert.deepStrictEqual((await service.getMessages()).messages, []);
+	});
+
+	test('a late Reach reply cannot outlive the session listener', async () => {
+		broker.watching = true;
+		await broker.start();
+		const listener = service.onDidChangeState(() => { });
+		await Event.toPromise(service.onDidChangeState);
+		broker.onProbe = reply => { listener.dispose(); reply(); };
+		assert.strictEqual(await service.canRegisterReach(), false);
+		assert.strictEqual(service.watched, false);
 	});
 
 	test('pairing waits for a binding socket, without issuing broker calls or creating another session', async () => {

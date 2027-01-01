@@ -36,7 +36,8 @@ import { revealAgent } from './agentTerminals.js';
 import { manageAccess } from './clientAccess.js';
 import { showDecision } from './conversationViews.js';
 import { DirectMessages, DirectProject, IDirectMessages, Room, roomKey } from './directMessages.js';
-import { agentStateLabel, displayName, firstLine, kindLabel, plainText } from './elasticMessageModel.js';
+import { peerText } from './peerText.js';
+import { agentStateLabel, displayName, firstLine, kindLabel } from './elasticMessageModel.js';
 import { PageInput } from './pages.js';
 
 export class ChatAction extends Action2 {
@@ -243,7 +244,7 @@ export class RoomEditor extends EditorPane {
 	}
 }
 
-/** The same controls back both surfaces. Content from peers is always plain text. */
+/** The same controls back both surfaces. Peer text has no actions. */
 class ThreadPane extends Disposable {
 	private readonly body = $('.dm-room', { tabIndex: -1 });
 	private readonly messages = $('.dm-log', { role: 'log', 'aria-label': 'Direct messages' });
@@ -267,6 +268,7 @@ class ThreadPane extends Disposable {
 	private readonly visible: IntersectionObserver;
 	private readonly rows = new Map<string, HTMLElement>();
 	private logKey?: string;
+	private raw = false;
 	private accessKey?: string;
 	private questionsKey?: string;
 	private frame = 0;
@@ -288,6 +290,12 @@ class ThreadPane extends Disposable {
 		const bar = append(this.body, $('.dm-bar'));
 		if (back) { append(bar, this.actions.button('Back to conversations', back, Codicon.arrowLeft)); }
 		append(bar, $('.dm-title', { title: room.agent + ' · ' + room.project }, $('strong', undefined, displayName(room.agent)), this.subtitle));
+		const source = append(bar, this.actions.button('Raw text', () => {
+			this.raw = !this.raw;
+			source.setAttribute('aria-pressed', String(this.raw));
+			this.update();
+		}, Codicon.code));
+		source.setAttribute('aria-pressed', 'false');
 		this.jump = append(bar, this.actions.button('Show live agent', () => {
 			const agent = this.chat.agent(this.room);
 			return agent && agent.state !== 'gone' ? services.invokeFunction(revealAgent, agent.name) : undefined;
@@ -484,7 +492,7 @@ class ThreadPane extends Disposable {
 
 	private renderLog(messages: readonly IEmMessage[]): void {
 		const older = this.chat.model.hasOlder;
-		const key = JSON.stringify([older, messages.map(m => m.id)]);
+		const key = JSON.stringify([this.raw, older, messages.map(m => m.id)]);
 		if (key === this.logKey) { return; }
 		const log = this.messages;
 		const atEnd = this.logKey === undefined || log.scrollHeight - log.clientHeight - log.scrollTop < 24;
@@ -522,7 +530,7 @@ class ThreadPane extends Disposable {
 			}
 			const parent = m.reply_to && byId.get(m.reply_to);
 			if (parent) { append(row, $('div.dm-quote', undefined, firstLine(parent.parts))); }
-			append(row, $('div.dm-content', { dir: 'auto' }, plainText(m.parts)));
+			append(row, peerText(m.parts, this.raw || m.from === 'broker')).classList.add('dm-content');
 		}
 		if (atEnd) { log.scrollTop = log.scrollHeight; }
 		else if (restore) { log.scrollTop += restore.getBoundingClientRect().top - top - offset; }

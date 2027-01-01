@@ -88,6 +88,7 @@ export class MonitorEditor extends LivePage {
 
 	private tab = 'Overview';
 	protected createFilters(container: HTMLElement): void {
+		container.classList.add('monitor-filters');
 		const tabs = append(container, $('.monitor-tabs', { role: 'group', 'aria-label': 'Monitor sections' }));
 		const buttons = ['Overview', 'Processes', 'Usage & Cost', 'Timeline', 'All'].map(name => {
 			const button = append(tabs, $<HTMLButtonElement>('button', { type: 'button', 'aria-pressed': String(name === this.tab) }, name));
@@ -124,10 +125,13 @@ export class MonitorEditor extends LivePage {
 		const spans = this.activity.spans;
 		const rows = agents.map(agent => ({ agent, ...activityWindow(spans, agent.name, from, now) }));
 		const total = (state: string) => rows.reduce((sum, { segments }) => sum + totalOf(segments, state), 0);
-		const ran = rows.reduce((sum, { segments }) => sum + segments.reduce((sum, { from, to }) => sum + to - from, 0), 0);
+		const working = total('working');
+		const waited = total('blocked');
+		const ran = working + waited + total('idle');
 		const running = agents.filter(({ state }) => state !== 'gone');
 		const count = (state: string) => running.filter(agent => agent.state === state).length;
-		const waiting = count('blocked') + this.model.needsYou.length;
+		const blocked = running.filter(agent => agent.state === 'blocked');
+		const decisions = this.model.needsYou;
 		const resting = running.filter(({ state }) => state === 'idle').map(({ name }) => sinceWhen(spans, name)).sort((a, b) => (a?.at ?? now) - (b?.at ?? now))[0];
 		const attention = this.attention(now);
 		const leftovers = this.project.snapshot.inventory?.rows.filter(row => row.leftover).length ?? 0;
@@ -135,18 +139,21 @@ export class MonitorEditor extends LivePage {
 			$('.tiles', undefined,
 				this.tile(localize('tile.working', "Working Now"), String(count('working')), localize('tile.working.detail', "of {0} running", running.length)),
 				this.tile(localize('tile.idle', "Idle"), String(count('idle')), resting ? 'longest now ' + (resting.exact ? '' : '≥ ') + elapsed(now - resting.at) : localize('tile.idle.none', "nobody rests")),
-				this.tile(localize('tile.waits', "Waits for You"), String(waiting), waiting ? localize('tile.waits.detail', "see below") : localize('tile.waits.none', "nothing to decide"), !!waiting),
-				this.tile(localize('tile.busy', "Time Working"), ran ? localize('percent', "{0} %", Math.round(total('working') / ran * 100)) : '–', localize('tile.busy.detail', "of the time agents ran")),
-				this.tile(localize('tile.lost', "Waited for You"), ran ? sumLabel(total('blocked')) : '–', localize('tile.lost.detail', "all agents together")),
+				this.tile(localize('tile.waits', "Waits for You"), String(blocked.length), blocked.length ? 'open terminal' : 'no blocked agents',
+					blocked.length ? () => this.instantiationService.invokeFunction(revealAgent, blocked[0].name) : undefined),
+				this.tile(localize('tile.decisions', "Needs You"), String(decisions.length), decisions.length ? 'review decisions' : 'no decisions',
+					decisions.length ? () => this.instantiationService.invokeFunction(showDecision, decisions[0].id) : undefined),
+				this.tile(localize('tile.busy', "Time Working"), ran ? localize('percent', "{0} %", Math.round(working / ran * 100)) : '–', localize('tile.busy.detail', "of recorded activity")),
+				this.tile(localize('tile.lost', "Waited for You"), ran ? sumLabel(waited) : '–', localize('tile.lost.detail', "terminal waits in range")),
 			),
 			...(leftovers ? [$('p.detail', undefined, 'Leftover processes · ' + leftovers + ' still running after their agent exited. Open Processes to review.')] : []),
 			this.section(localize('monitor.attention', "Worth a Look"), attention.length ? this.list(attention) : leftovers ? $('p.detail', undefined, 'Review surviving processes before starting another agent.') : $('p.well', undefined, $(ThemeIcon.asCSSSelector(Codicon.pass)), localize('monitor.well', "Nothing stands out. No agent waits for you, and no request is stuck."))),
 			this.section(localize('monitor.commands', "Commands Running Now"), this.running(agents.map(({ name }) => name))),
 			...(this.tab === 'All' ? [...this.usage(), ...this.processOverview(now)] : []),
 			this.section(localize('monitor.time', "Agents Over Time"), this.legend(),
-				$('p.detail', undefined, 'Idle total covers the selected range. Last idle shows the most recent completed idle period in that range. Hover or use the arrow keys to inspect each interval.'),
-				$('.strips', undefined, this.axis(from, now), ...rows.map(({ agent, segments, lastIdle }) => this.row(agent.name, agent.host, agent.state, segments, lastIdle, from, now)))),
-			$('p.detail', undefined, localize('monitor.what', "Gaps are unrecorded. ≥ marks a duration whose start or end was outside the recorded history.")),
+				$('p.detail', undefined, 'Totals and latest idle cover the selected range. “Now” marks an ongoing idle period. Hover or use the arrow keys for the full recorded interval.'),
+				$('.strips', undefined, this.axis(from, now), ...rows.map(({ agent, segments, currentIdle, lastIdle }) => this.row(agent.name, agent.host, agent.state, segments, idleLabel(currentIdle ?? lastIdle), from, now)))),
+			$('p.detail', undefined, localize('monitor.what', "Gaps include startup and unrecorded time. ≥ marks a lower bound. Decisions are separate from terminal waits.")),
 		];
 		return this.tab === 'Timeline' ? content.slice(-2) : content;
 	}
@@ -307,7 +314,7 @@ export class MonitorEditor extends LivePage {
 
 	/** What Sona knows of why an agent does what it does. */
 	private why(agent: string, state: string): string {
-		const { requests } = this.project.snapshot.state;
+		const requests = this.model.open;
 		const warning = this.project.snapshot.warnings?.get(agent);
 		if (warning && state === 'idle') {
 			return warning.status === 'auth_required' ? 'Authentication required' : warning.status === 'access_denied' ? 'Access denied'
@@ -355,7 +362,7 @@ export class MonitorEditor extends LivePage {
 			$('.sums.detail', undefined, ...sumNames.map(label => $('span', undefined, label))));
 	}
 
-	private row(name: string, host: string, state: string, segments: readonly IWindowSegment[], lastIdle: IWindowSegment | undefined, from: number, now: number): HTMLElement {
+	private row(name: string, host: string, state: string, segments: readonly IWindowSegment[], latestIdle: string, from: number, now: number): HTMLElement {
 		const { icon, tone } = agentIcon(state);
 		const why = state === 'gone' ? '' : this.why(name, state);
 		const who = $('button.who', { type: 'button' },
@@ -366,7 +373,7 @@ export class MonitorEditor extends LivePage {
 		this.inContent.add(addDisposableListener(who, 'click', () => { this.instantiationService.invokeFunction(revealAgent, name); }));
 
 		const sums = [totalOf(segments, 'working'), totalOf(segments, 'blocked'), totalOf(segments, 'idle')].map(sumLabel);
-		sums.push(lastIdle ? (lastIdle.knownStart ? '' : '≥ ') + elapsed(lastIdle.to - lastIdle.started) : '–');
+		sums.push(latestIdle);
 		const label = [displayName(name), ...sumNames.map((title, i) => title + ' ' + sums[i])].join(', ');
 		const strip = $('.strip', { role: 'group', 'aria-label': label, tabIndex: segments.length ? 0 : -1 });
 		this.key('timeline ' + name, strip);
@@ -424,7 +431,14 @@ export class MonitorEditor extends LivePage {
 	}
 }
 
-const sumNames = ['Working', 'Waited', 'Idle total', 'Last idle'];
+const sumNames = ['Working', 'Waited', 'Idle total', 'Latest idle'];
+
+export function idleLabel(idle: IWindowSegment | undefined): string {
+	if (!idle) { return '–'; }
+	const minimum = !idle.knownStart && idle.started === idle.from;
+	const time = (minimum ? '≥ ' : '') + elapsed(idle.to - idle.from);
+	return idle.knownEnd ? time : localize('idle.now', "{0} · Now", time);
+}
 
 function elapsed(ms: number): string {
 	if (ms < 48 * HOUR) { return durationLabel(Math.max(0, ms)); }

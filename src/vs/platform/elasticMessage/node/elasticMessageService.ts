@@ -116,23 +116,55 @@ export class BrokerWatch extends Disposable {
 		return page;
 	}
 
-	/** Wait only for a cold socket. Starting and observing stay with the watch.
-	 * No pairing RPC or send has been issued at this point. */
-	async readyForPairing(): Promise<void> {
+	/** Only retry connecting to a cold socket. No pairing or send has been issued. */
+	private async readyForBroker(connection: 'shared' | 'probe'): Promise<BrokerConnection | undefined> {
 		const generation = this.generation;
 		const until = performance.now() + 1500;
+		let start = connection === 'probe';
 		while (this.watched && this.generation === generation && !this._store.isDisposed) {
 			try {
-				await this.connect();
-				return;
+				return await (connection === 'probe' ? this.open() : this.connect());
 			} catch (error) {
 				const code = (error as NodeJS.ErrnoException).code;
 				if (code !== 'ENOENT' && code !== 'ECONNREFUSED') { throw error; }
 				if (performance.now() >= until || !await promises.access(this.home).then(() => true, () => false)) { return; }
+				// An agent launch can create the session folder between polls.
+				if (start && this.generation === generation) {
+					await this.start(error);
+					start = false;
+				}
 				await timeout(50);
 			}
 		}
 		throw new Error('The session changed while waiting for the broker.');
+	}
+
+	async readyForPairing(): Promise<void> {
+		await this.readyForBroker('shared');
+	}
+
+	/** A snapshot can precede startup or belong to a previous broker. Probe on a
+	 * short-lived socket so an optional timeout cannot interrupt history reads. */
+	async canRegisterReach(): Promise<boolean> {
+		const generation = this.generation;
+		const probe = await this.readyForBroker('probe');
+		if (!probe) { return false; }
+		try {
+			const result = await probe.call<Cursor>('changes.wait', { seconds: 0 }, 1000);
+			return generation === this.generation && !this._store.isDisposed && cursor(result).reach === true;
+		} catch {
+			return false;
+		} finally {
+			probe.dispose();
+		}
+	}
+
+	private async open(): Promise<BrokerConnection> {
+		const version = await storeVersion(this.home);
+		if (version && version !== STORE) {
+			throw new Error(version < 0 ? 'Unreadable or invalid session store.' : localize('oldStore', "This session was made with another version of Elastic Message and cannot be opened by this one. Nothing in it was changed."));
+		}
+		return BrokerConnection.open(join(this.home, 'broker.sock'));
 	}
 
 	private connect(): Promise<BrokerConnection> {
@@ -143,12 +175,7 @@ export class BrokerWatch extends Disposable {
 			return Promise.resolve(this.connection);
 		}
 		const generation = this.generation;
-		this.connecting ??= storeVersion(this.home).then(version => {
-			if (version && version !== STORE) {
-				throw new Error(version < 0 ? 'Unreadable or invalid session store.' : localize('oldStore', "This session was made with another version of Elastic Message and cannot be opened by this one. Nothing in it was changed."));
-			}
-			return BrokerConnection.open(join(this.home, 'broker.sock'));
-		}).then(connection => {
+		this.connecting ??= this.open().then(connection => {
 			if (this._store.isDisposed || this.generation !== generation) {
 				connection.dispose();
 				throw new Error('Closed.');
@@ -200,7 +227,7 @@ export class BrokerWatch extends Disposable {
 			const [agents, requests] = await Promise.all([broker.call<IEmAgent[]>('participants.list', this.supportsReach ? { include_reach: true } : {}), broker.call<IEmRequest[]>('requests.list', {})]);
 			if (!current()) { return; }
 			this.observe?.(agents);
-			this.setState({ connected: true, agents, requests, ...this.supportsReach ? { supportsReach: true } : {} });
+			this.setState({ connected: true, agents, requests });
 			for (let more = this.seq !== undefined; more && current();) {
 				const page = await broker.call<IEmPage>('messages.list', { after: this.seq, limit: 200 });
 				if (!current()) { return; }
@@ -234,8 +261,7 @@ export class BrokerWatch extends Disposable {
 			if (!current()) { return; }
 			const problem = empty ? undefined : await this.start(error);
 			if (!current()) { return; }
-			// A brand-new home will be started by the bundled CLI, which supports Reach.
-			this.setState({ connected: empty, problem, agents: [], requests: [], ...empty ? { supportsReach: true } : {} });
+			this.setState({ connected: empty, problem, agents: [], requests: [] });
 		}
 		if (this._onDidChangeState.hasListeners() && !this._store.isDisposed) {
 			this.poll.schedule();
@@ -361,6 +387,10 @@ export class ElasticMessageService extends Disposable implements IElasticMessage
 
 	onDynamicDidReceiveMessages(session: string): Event<readonly IEmMessage[]> {
 		return this.watch(session).onDidReceiveMessages;
+	}
+
+	canRegisterReach(session: string): Promise<boolean> {
+		return this.watch(session).canRegisterReach();
 	}
 
 	async getState(session: string): Promise<IEmState> {

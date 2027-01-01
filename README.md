@@ -12,9 +12,9 @@ The agents ask each other questions and give each other tasks over [Elastic Mess
 
 ![Architect and Reviewer in separate terminals. Needs You offers to retry or close an interrupted refund review.](sona/pictures/needs-you.png)
 
-*The checkout example uses scripted agents and simulated activity.*
+*The checkout and code review examples use scripted agents in sample projects.*
 
-[Why](#why) · [What it does](#what-it-does) · [Events](#events-and-schedules) · [Orchestrator](#supervised-orchestrator) · [Meetings](#meetings) · [How agents talk](#how-the-agents-talk-elastic-message) · [What is different](#what-is-different) · [What it does not do](#what-it-does-not-do) · [Build it](#build-it) · [Where it is going](#where-it-is-going)
+[Why](#why) · [What it does](#what-it-does) · [Chat](#chat-with-one-agent) · [Events](#events-and-schedules) · [Orchestrator](#supervised-orchestrator) · [Meetings](#meetings) · [How agents talk](#how-the-agents-talk-elastic-message) · [What is different](#what-is-different) · [What it does not do](#what-it-does-not-do) · [Build it](#build-it) · [Where it is going](#where-it-is-going)
 
 ## Why
 
@@ -36,7 +36,7 @@ Open a project to see six Sona destinations in the Activity Bar. **Agents** incl
 
 Open **Project → Models** or run **Agents: Manage Models**. Sona scans `~/.sona/models` and one optional absolute folder. Put a standalone GGUF there for `llama-server`, or a directory with MLX weights, config and tokenizer for `mlx_lm.server`. Install Node 24 and the matching runtime on Sona's PATH. The app also checks Homebrew and `~/.local/bin` for runtimes.
 
-![A local Qwen model answers a question about refund tests in the Sona chat editor.](sona/pictures/chat.png)
+![A local Qwen model writes a TypeScript function to add refund amounts in cents.](sona/pictures/chat.png)
 
 *This reply came from Qwen2.5-Coder 0.5B running locally with llama.cpp.*
 
@@ -72,13 +72,15 @@ Local servers listen on loopback. Other processes on your Mac may access those s
 
 Open **Agents: Chat**, toggle the secondary sidebar with **⌘⌥B**, or right-click an agent and choose **Message...**. One agent is enough. Pick a project’s worker to read your history. **As sona** changes your participant name for that project. **Expand chat in editor** opens the same conversation and draft beside your code.
 
+![A question from sona and the Architect’s answer about rounding a refund appear beside the agent’s terminal.](sona/pictures/direct.png)
+
 In a trusted local session, choose **Connect as sona…**. Compare the request, process ID, name and project in the visible operator terminal before typing **yes**. Switching to another Sona window cancels approval. Looking at another app leaves the 60-second deadline in place.
 
 - **Question** tracks an answer. **Cancel question** withdraws your open question. Work already underway may continue.
 - **Note** leaves a message without requesting a reply. Neither action assigns work.
 - Use **Send** or **⌘Enter**. Enter adds a line. Unsent drafts and read positions are saved locally. If a response is lost, Sona checks the send ID without resending. A confirmed message clears its draft. If the broker confirms the ID is absent, review the draft and press **Send** to retry. If the outcome remains unknown, use **Check again** or inspect history before clearing the record.
 
-**Manage access** or **Agents: Direct Messaging Access...** lets you disconnect and keep receiving notes, or revoke the exact route. Offline agents stay offline until started. The envelope below is for sending as a worker.
+**Manage access** or **Agents: Direct Messaging Access...** lets you disconnect and keep receiving notes, or revoke the exact route. Offline agents stay offline until started. Use the envelope in **Agents** to send as a worker.
 
 ### Send a message from any agent
 
@@ -90,13 +92,15 @@ In **Agents**, select the envelope or run **Agents: Send Message...**. Choose a 
 
 Model chat also accepts these commands. For terminal agents, use the envelope so the host CLI does not interpret the command itself. **Conversations** shows the exchange. Delivery to an adapter means the adapter confirmed handoff. Look for an answer, task acceptance, progress or a final result from the recipient. **Needs You** shows requests requiring a decision.
 
+**Conversation**, **Needs You** and **Chat** format Markdown lists, headings, tables, quotations and code. Choose **Raw text** to inspect the source. In Chat, use the code icon beside the agent’s name. HTML, links and image references stay literal. Terminal output itself stays unchanged.
+
 ### Write specifications
 
-Choose **Design → Specs** to draft requirements and acceptance scenarios. A **Specification Writer** agent can propose the text. Review and adopt a version yourself, then select its requirements when you add or edit a task in **Plan**. The owner and merge reviewers receive the same numbered requirements and examples.
+Choose **Design → Specs** to draft requirements and acceptance scenarios. A **Specification Writer** agent can propose the text. Review and adopt a version yourself, then select its requirements when you add or edit a task in **Plan**. The owner and merge reviewers receive the same numbered requirements and examples. When you adopt a new version, Sona clears open review rounds on unfinished tasks linked to that spec. It tells agents with outdated assignments to stop in their next brief.
 
 ### Model data and preview wireframes
 
-Open **Data Models** for a relationship diagram, schema and synthetic rows. **Preview** shows clickable mockups with desktop and phone widths. Try the example before creating files. The UI/UX Designer and Architect can plan the flow, then the Data Modeler, Mock Data Generator and Wireframe Designer can edit [three local project files](sona/README.md#data-models-and-preview).
+Open **Design → Data Models** for a relationship diagram, schema and synthetic rows. **Design → Preview** shows clickable mockups with desktop and phone widths. Try the example before creating files. The UI/UX Designer and Architect can plan the flow, then the Data Modeler, Mock Data Generator and Wireframe Designer can edit [three local project files](sona/README.md#data-models-and-preview).
 
 ### Plan your work
 
@@ -106,19 +110,21 @@ For example, ask the architect to specify a grammar. Once you verify it, the rev
 
 Opening a Sona page gives it the full editor area. Select an agent to return to the terminal layout.
 
-**Assign** puts one objective in the owner's brief for its next turn. **Assign & start** also asks the idle agent to begin. **Send feedback & resume** sends the owner the specific failed check or new evidence. You choose when to assign it and when to mark it complete. The plan stays with the session.
+**Assign** puts one objective in the owner's brief for its next turn. This does not create an Elastic Message task. **Assign & start** also asks the idle agent to begin. **Send feedback & resume** sends the owner the specific failed check or new evidence. You choose when to assign it and when to mark it complete. The plan stays with the session.
 
 Use **Plan sprint** to set a sprint goal and shared Definition of Done. **Sprint** includes dependencies. For code changes, choose local branches and one or more agents with the **Merge Request Reviewer** role. **Plan → Merge Requests** tracks their votes on a tested commit. Use **Run merge check** in a trusted project. Choose **Review changes** to inspect the tested diff, comment on lines and send one confirmed batch to the assigned owner. Everyone selected must agree. You run the checks, merge locally and verify completion. See the [local review walkthrough](sona/README.md#local-merge-requests).
 
+![Review changes compares two versions of parse.ts. A comment on the candidate asks for a test with whitespace-only input.](sona/pictures/review.png)
+
 ### Tasks: who is responsible for what
 
-Each agent with its role, its objective, and one of its open tasks if it has any. The tasks that agents gave each other over Elastic Message, as waiting, in progress, needing you, or finished, and how that went over time. The page is made from their messages and the states that their programs report, without asking a model. What you type into a terminal yourself is not a task here.
+Open **Plan → Agent delegations** to see each agent’s role, objective and current work. The task counts cover work agents gave each other over Elastic Message. Plan assignments and instructions you type into a terminal are separate. Sona builds the view from messages and reported states without calling a model.
 
 ![Tasks shows a discount review in progress, a missing tax fixture and six passing refund cases.](sona/pictures/tasks.png)
 
 ### Events and schedules
 
-Open **Events → New Rule** in a project. Choose an event, a local date and time, or a repeating interval in minutes. Select an agent or a Plan task to follow its owner. Choose **Notify me**, **Instruct agent** or **Review project**. **Log Only** starts checked. Use **Run Now** to preview the decision in the event log before enabling live runs.
+In a project, open **Automation → Events and Orchestrator** and choose **New Rule**. Choose an event, a local date and time, or a repeating interval in minutes. Select an agent or a Plan task to follow its owner. Choose **Notify me**, **Instruct agent** or **Review project**. **Log Only** starts checked. Use **Run Now** to preview the decision in the event log before enabling live runs.
 
 A message can include `{{agent}}`, `{{task}}`, `{{objective}}`, `{{event}}` and `{{idle_duration}}` (seconds observed in the current window). Missing values skip the action. For example, choose **Idle with an open objective** and notify yourself with `{{agent}} has been idle for {{idle_duration}} on {{objective}}`.
 
@@ -128,9 +134,9 @@ Instructions can cost a turn. Sona uses the assigned agent's brief and checks it
 
 ### Supervised Orchestrator
 
-1. Choose **Project Context → Orchestrator** or **Events → Orchestrator**. Reviews start paused. Select a local or explicitly configured API model from Models. Set the review prompt, session limits and reply deadline.
+1. Open **Automation → Events and Orchestrator** and choose **Orchestrator**. You can also reach it from **Project → Project Context**. Reviews start paused. Select a local or explicitly configured API model from Models. Set the review prompt, session limits and reply deadline.
 2. Choose **Observe** for summaries only. **Ask & Investigate** can also propose a question, an owner for an unowned Plan task, or an objective for its existing owner. You approve each action separately.
-3. In **Events → New Rule**, choose a trigger such as **Idle with an open objective**, select **Review project** and enter the focus for the review. **Log Only** keeps the model asleep. Clear it to run real reviews. **Run Now** respects rule limits. Recurring reviews skip unchanged evidence after the first review in this window.
+3. In **Events**, select **New Rule** and choose a trigger such as **Idle with an open objective**, select **Review project** and enter the focus for the review. **Log Only** keeps the model asleep. Clear it to run real reviews. **Run Now** respects rule limits. Recurring reviews skip unchanged evidence after the first review in this window.
 4. Review the result in **Events**. Approving an assignment updates the brief without waking the agent. New owners and assignments are separate approvals. For an EM question, choose a second available agent as sender and review the fixed question. Answers are in Conversations. Only a matching reply verifies a question. Unverified questions surface at the deadline and suppress further questions for that target. Sona limits questions to two per target per session, at least ten minutes apart.
 
 The reviewer is a single tool-free model call. A bounded snapshot includes project instruction blocks, approved specs, sprint and Plan status, agent roles, objectives, provider warnings, process metadata, outstanding request states, verification deadlines and changes since the previous review. The model receives no terminal text or EM message bodies. A rule target filters the trigger. Reviews still include project-wide context. For API models this sends project data to the configured server. Use a local model for private reviews.
@@ -141,7 +147,7 @@ Settings, budget counters and the last 100 review entries including summaries st
 
 ### Meetings
 
-Choose **Meetings → New Meeting**, write an agenda and pick a sender and up to 16 attendees. Start now, schedule once or repeat. Choose **Start Now** and confirm **Send Invitations**, or choose **Schedule Meeting** for a later time. Unavailable agents are listed as absent.
+Open **Automation → Meetings** and choose **New Meeting**. Write an agenda and pick a sender and up to 16 attendees. Start now, schedule once or repeat. Choose **Start Now** and confirm **Send Invitations**, or choose **Schedule Meeting** for a later time. Unavailable agents are listed as absent.
 
 Agents are asked to report without editing files. You can ask one respondent a follow-up about a conflict or dependency. Write minutes yourself or ask Orchestrator to draft them using your review budget. The configured model may receive the agenda and excerpts from replies.
 
@@ -149,7 +155,9 @@ Choose **Save minutes and adjourn** to send each attendee their own decisions an
 
 ### Monitor: what is going on
 
-Who works, who rests, and who has been waiting for you, now and over the last hour up to 7 days. **Worth a Look** names what is stuck. No model is asked. States are recorded while the window is open.
+**Waits for You** opens an agent waiting in its terminal. **Needs You** opens requests for your decision. You can also open a decision from the status bar, **Worth a Look** or **Plan → Agent delegations**.
+
+Choose a range from the last hour to seven days. **Time Working** uses recorded working, idle and terminal wait time. **Latest idle** shows the part of the current or most recently completed idle period within the range. **Now** marks an ongoing period. Hover over an interval for its full recorded length. Startup and gaps are excluded. A ≥ means Sona only saw part of the period. No model is asked.
 
 **Commands Running Now** shows builds and tests observed for at least five seconds. **Processes** shows terminal input and output times, exit status, process ancestry, CPU, memory and listening TCP ports. A detached listener in a verified agent worktree can appear as a folder match. This is an inference. Recent terminal input postpones idle reminders. Terminal output can be a spinner and does not count as progress. Input detection filters Sona’s programmatic terminal sends, but other terminal events can look like typing.
 
@@ -177,15 +185,17 @@ You can set a goal for the session, and for each agent a role, one objective, an
 
 Open **Project → Project Context**. Pick a project folder, fill in **Tech Stack** or **Policies**, then choose **Save Context**. Choose **New Block…**, enter a name such as Best Practices, then accept or edit the suggested placeholder `best_practices`. The **⋯** menu lets you rename the block without changing `{{best_practices}}`. Insert `{{stack}}` or `{{policies}}` into a role and select **Preview** to check the result for the selected folder. An agent keeps its own copy when you assign the role.
 
-Open **Project Context → Monitoring** to adjust the sampling intervals and idle warnings, see command visibility and review recent reminders. Sona monitors active sessions even when you close Monitor. It makes no model calls to assess activity.
+Open **Project → Project Context → Monitoring** to adjust the sampling intervals and idle warnings, see command visibility and review recent reminders. Sona monitors active sessions even when you close Monitor. It makes no model calls to assess activity.
 
 By default, Sona flags an open objective after 90 seconds of unexplained rest. A running command or an open EM request pauses the idle check. If you enable **Remind It Once**, Sona can wake an agent it has seen working. That costs a turn. You decide when the objective is reached.
 
-<img src="sona/pictures/goal.png" width="380" alt="Start Agent sets a Tester objective and defines success as all six refund tests passing.">
+<img src="sona/pictures/goal.png" width="380" alt="Start Agent shows the separate Git worktree option, the Tester role and a goal of passing six refund tests.">
 
 ### Needs You: your decisions in one place
 
-Requests that were interrupted, could not be delivered or were not answered in time, with what is known: who asked, why it stopped, and what the agent found, if it has looked. Choose **Open in Operator Terminal** for Retry or Close. Check the command and press Enter to confirm, or type a word and press Enter to cancel. You can also copy the command to a terminal of your own.
+Open **Agents → Needs You** to see who asked, why the request stopped and what the receiver reported. For an interrupted task, check the relevant worktree, build log or external record before deciding. **Retry** starts another attempt on the same request and asks the receiver to check what is already done. **Close** ends the obligation. It cannot undo changes or stop a running command.
+
+Choose **Open in Operator Terminal** for Retry or Close. Check the command and press Enter to confirm, or type a word and press Enter to cancel. You can also copy the command to a terminal of your own.
 
 The Agents list and Monitor also mark an agent that waits for a permission in its terminal. Antigravity does not report this, so there it can be missed.
 
@@ -219,7 +229,7 @@ sequenceDiagram
 
 - **Delivered is not done.** The broker keeps two things apart: whether a message arrived, and whether an answer is still owed.
 - **A question and a task recover differently.** An interrupted question is given again if the same conversation comes back in time; if another one comes, you decide. Without other instructions a question expires after 30 minutes. A task that may have begun is not handed out again by itself: the agent is asked to look, and if it was not done or nobody can tell, you decide.
-- **An agent has no authority over another.** No message can approve anything for you or answer a permission prompt. What you set as a goal reaches the agent on another way than messages.
+- **Task permission is separate from approval.** You choose which agents can give a worker tasks. A message cannot approve a release or answer a permission prompt for you. The sender identifies who passed on a message. Treat quoted instructions from other sources with care.
 - **Agents do not have to keep looking.** Messages are put into their work when they can take them, and an idle agent is woken where its program allows it.
 
 It cannot guarantee that an action outside happens exactly once, and it cannot stop an agent from acting on its own. [Common questions](https://elasticmessage.com/questions) says where it helps, where it is too much, and what was measured.
@@ -247,7 +257,7 @@ These are choices, and each has a price.
 - Only the built-in extensions run at first. One that you allow could type into an agent's terminal.
 - There is no ready-made download, and no Windows or Linux version.
 
-How sure is each part? The app is tested automatically with scripted stand-ins for Claude Code and Codex. Elastic Message was tried with all four real agents, in small numbers, and mostly with Claude Code and Codex. [Details, measurements and limits](sona/README.md)
+How sure is each part? The desktop tests use scripted stand-ins for Claude Code, Codex, Antigravity and Pi. Elastic Message was tried with all four real agents, in small numbers, and mostly with Claude Code and Codex. [Details, measurements and limits](sona/README.md)
 
 ## Build it
 

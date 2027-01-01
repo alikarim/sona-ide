@@ -545,6 +545,15 @@
 	gap: 8px;
 }
 
+.elastic-message-page.sona-live {
+	padding-top: 0;
+	scroll-padding-top: 56px;
+}
+
+.sona-live > h2 {
+	padding-top: 8px;
+}
+
 .sona-live > * {
 	max-width: 1200px;
 }
@@ -560,7 +569,18 @@
 	margin: 10px 0 14px;
 }
 
-.sona-live .filters > div {
+.sona-live .monitor-filters {
+	position: sticky;
+	top: 0;
+	z-index: 5;
+	align-items: center;
+	justify-content: space-between;
+	background: var(--vscode-editor-background);
+	padding: 6px 0;
+	border-bottom: 1px solid var(--vscode-widget-border, transparent);
+}
+
+.sona-live .filters > div:not(.monitor-tabs) {
 	width: 170px;
 }
 
@@ -596,6 +616,23 @@
 	padding: 10px 12px;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-contrastBorder, transparent));
 	border-radius: 6px;
+}
+
+.sona-live .tile > span {
+	display: block;
+}
+
+.sona-live button.tile {
+	font: inherit;
+	color: inherit;
+	text-align: left;
+	background: none;
+	cursor: pointer;
+}
+
+.sona-live button {
+	user-select: none;
+	-webkit-user-select: none;
 }
 
 .sona-live .tile .value {
@@ -841,11 +878,13 @@
 	font-weight: 600;
 }
 
+.sona-live button.tile:hover,
 .sona-live button.look:hover,
 .sona-live button.who:hover {
 	background: var(--vscode-list-hoverBackground);
 }
 
+.sona-live button.tile:focus-visible,
 .sona-live button.look:focus-visible,
 .sona-live button.who:focus-visible {
 	outline: 1px solid var(--vscode-focusBorder);
