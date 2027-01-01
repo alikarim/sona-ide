@@ -1766,6 +1766,11 @@ async function verification() {
 	await until('repair brief', () => brief().includes('Accented name changed'));
 	ok('repair brief cites the failed check and invariant only', brief().includes('V-001') && brief().includes('No missing accents') && !brief().includes('Mismatch') && !brief().includes('source sample'));
 	await verify();
+	await submit('Awaiting sample from operator', '', 'Record attempt');
+	await until('pending repair evidence', () => saved().verification.length === 3);
+	await task(1).getByText('Verify & complete').waitFor();
+	ok('an inconclusive retry keeps the repair brief and assignment active', await task(1).getByText('Verify & complete').isEnabled() && brief().includes('Accented name changed'));
+	await verify();
 	await submit('Need a separate fixture before export', 'planning', 'Review plan');
 	await plan.getByText(/release the planning hold/).waitFor({ timeout: 9000 });
 	ok('planning failure holds until a reviewed edit', saved().planningHold && !record().agents[0].work.planTask);
@@ -1797,7 +1802,7 @@ async function verification() {
 	await plan.getByText('Record results…').click();
 	await confirm('Complete task');
 	await until('task verified', () => saved().done);
-	ok('verification against v2 preserves all v1 attempts', saved().verification.length === 5 && JSON.stringify(attempt) === JSON.stringify(saved().verification[1]) && saved().verification[4].checks[0].check === 'SPEC-001 v2 V-001');
+	ok('verification against v2 preserves all v1 attempts', saved().verification.length === 6 && JSON.stringify(attempt) === JSON.stringify(saved().verification[1]) && saved().verification[5].checks[0].check === 'SPEC-001 v2 V-001');
 	await task(1).locator('.verification-history').nth(1).locator('summary').click();
 	await picture('verification-history');
 }

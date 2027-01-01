@@ -128,6 +128,17 @@ suite('Human verification', () => {
 		assert.throws(() => recordAttempt(p, full, attempt()));
 		assert.throws(() => checkPlan({ ...p, tasks: [prior, { ...full, verification: [...full.verification!, attempt()] }] }), /50/);
 	});
+	test('inconclusive rechecks retain the last repair criteria until a decisive result', () => {
+		const p = fixture(), a = attempt();
+		const repair = recordAttempt(p, p.tasks[1], { ...a, failureStage: 'implementation', checks: [{ ...a.checks[0], status: 'fail', summary: 'Overbooked' }] });
+		const brief = criteria(repair, repair.tasks[1]);
+		const pending = recordAttempt(repair, repair.tasks[1], { ...attempt(), checks: [{ ...a.checks[0], status: 'inconclusive' }] });
+		checkPlan(pending);
+		assert.ok(brief.includes('Overbooked'));
+		assert.strictEqual(criteria(pending, pending.tasks[1]), brief);
+		const passed = recordAttempt(pending, pending.tasks[1], attempt());
+		assert.ok(!criteria(passed, passed.tasks[1]).includes('Overbooked'));
+	});
 	test('specification failures create a linked draft and planning failures hold for an edit', () => {
 		const p = fixture(), a = attempt();
 		const failed = { ...a, checks: [{ ...a.checks[0], status: 'fail' as const }] };

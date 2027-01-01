@@ -173,7 +173,8 @@ export function reopen(plan: IPlan, task: IPlanTask): IPlan {
 }
 
 export function failedBrief(plan: IPlan, t: IPlanTask): string {
-	const last = t.verification?.at(-1);
+	// Inconclusive evidence keeps the current objective and its repair criteria in force.
+	const last = t.verification?.findLast(a => !!a.failureStage || a.checks.every(c => c.status === 'pass'));
 	if (!last || last.failureStage !== 'implementation') { return ''; }
 	const failed = last.checks.filter(c => c.status === 'fail');
 	const keys = failed.map(c => c.check);

@@ -26,7 +26,7 @@ export function scopeSummary(a: IScopeAudit): string {
 	const source = a.source === 'candidate' ? 'Candidate compared with its first parent' : a.source === 'worktree' ?
 		'Isolated worktree · changes in the assigned checkout' : 'Shared checkout · observed changes, authorship unknown';
 	return source + ' · ' + (a.status === 'unavailable' ? 'Audit unavailable' :
-		a.total + ' paths · ' + (a.status === 'undeclared' ? 'No declared scope' : a.status === 'outside' ?
+		a.total + (a.total === 1 ? ' path · ' : ' paths · ') + (a.status === 'undeclared' ? 'No declared scope' : a.status === 'outside' ?
 			'Outside write scope · ' + a.outside.slice(0, 5).join(', ').slice(0, 400) + (a.outside.length > 5 || a.outside.join(', ').length > 400 ? '…' : '') : 'Within declared scope') + (a.truncated ? ' · showing up to 200 paths' : ''));
 }
 
