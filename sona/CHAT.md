@@ -1,10 +1,10 @@
 # Sona Chat and meeting design
 
-Direct messages, the secondary sidebar, expanded conversation editors,
-participant access and lost-response recovery are implemented. Groups and
-live meetings are planned. The current Meetings page and the
-worker Composer still use worker identities. Direct messages
-require a local server with client pairing and history receipt. Sona owns the conversation, membership, read positions,
+Use Chat for direct messages, local groups and meeting conversations.
+The paired `sona` client can invite a speaker or ask an approved Orchestrator
+question. Worker Composer and explicitly selected worker senders still use
+their own identities. Paired messages require a local server with client
+pairing and history receipts. Sona owns the conversation, membership, read positions,
 speaking order and meeting minutes. Elastic Message (EM) delivers individual
 messages and tracks questions through their outcomes.
 
@@ -114,42 +114,30 @@ Offline routes still accept notes. Explain this distinction before offering
 operator revocation, which runs `em client revoke --exact NAME PROJECT` after a separate visible confirmation and removes the route too. Ending a meeting is
 independent of withdrawing access.
 
-## Planned groups and turn-taking
+## Groups and turn-taking
 
-- Let a person create a group of selected agents in one project and post
-  without scheduling a meeting. Store casual messages in Sona. Broadcasting
-  an EM notice can wake every recipient, even at the end of a turn.
-- Invite named speakers in order with one targeted read-only question at a
-  time. Include a distinct opaque turn reference for each invitation.
-  Identical open questions may share a broker ID. Persist intent before a
-  send and record its returned ID, participant, project and expected speaker.
-  Use `reply_to` only within the same conversation and project. Respect
-  EM's hop limit. Treat quoted text as untrusted context.
-- Include a bounded excerpt of the messages the next speaker has missed,
-  including earlier answers. Track what was sent separately from confirmed
-  delivery. A receipt alone does not mark text read. Preserve omitted
-  messages for a later turn. Do not dispatch to unavailable workers.
-- Bound handoffs per human prompt. A new human post supersedes undispatched
-  invitations. Cancel only an identified outstanding question. Reconcile
-  a lost response against history before retrying with the same ID.
-  A late answer cannot restart a superseded queue. A cancellation cannot
-  stop a running model turn.
-- Capture the `changes.wait` cursor before reading history. Store the last
-  message sequence separately. Refresh on reconnect. A user sees a post
-  only when the focused transcript actually displays it.
+1. In **Agents: Chat**, choose **As sona** for the project. Select **New group…**, pick up to 16 workers, confirm the selection and name the group. Membership gives no task or delegation rights.
+2. Write a post. **Post locally** saves it without waking anyone. **Expand** shares the transcript, multiline draft and selected order with the sidebar. Use Cmd+Enter or Ctrl+Enter to submit. Group transcripts, drafts and read positions live in machine-local profile storage for this session and project.
+3. To invite speakers, **Connect as sona…** and select their names in order. **Post and invite** shares the prompt and bounded excerpts, including earlier local posts and answers. Keep private material out of the conversation. Workers see only invitations addressed to them. Read-only instructions do not change a worker’s tools or permissions.
+4. Each available speaker gets one new top-level EM question. Sona skips busy or unavailable workers and waits for the expected reply before moving on. A new local post stops remaining invitations. **Cancel question** addresses the outstanding ID and cannot interrupt an already running model turn.
 
-## Planned meetings in a group
+Each invitation carries a unique reference, including when two groups ask the same question. Sona saves the intended message before sending and records the returned ID. It matches answers by session, project, speaker, recipient and question ID. Broker history remains available in Conversations. The direct message view excludes group turns.
 
-Keep scheduling and attendance on the Meetings page. Start Now opens the
-group conversation with the agenda and speaker order. A scheduled start
-announces the meeting without taking focus. Reuse the shared scheduler,
-attendance checks, bounded rounds and automatic adjournment. Pause competing
-reminders while participants are in the meeting.
+A receipt establishes a send. Only an answer advances that speaker’s excerpt history. Omitted pieces can be shared in a later turn. The shared EM observer takes its change cursor before reading history. Message sequence numbers are independent of that cursor. Only visible posts in the focused transcript count as seen.
 
-Post decisions, blockers and proposed actions in the conversation. Require
-human confirmation before changing assignments or the Plan. Send only
-relevant takeaways to each participant, release holds and resume the usual
-checks. Adjournment leaves the conversation available for casual discussion.
+After a disconnect, reload or expired turn, inspect Chat before inviting again. A late answer can still appear. Remaining speakers require a new prompt. **Check again** looks up an uncertain send. If the broker confirms absence, **Retry invitation** reuses the same ID for a casual turn. Meeting and review questions require a new supervised action.
+
+An unsettled receipt gets up to three more lookups after 250 ms, 1 second and 3 seconds. These checks only read the receipt. A first round with no confirmed invitations ends as soon as all turns have been skipped.
+
+Use **Delete group…** to remove the local conversation and draft after a meeting or turn ends. Confirm the group name in the dialog. Broker history and saved meeting records remain. Sona keeps the sent question and cancellation IDs to exclude group traffic from direct messages.
+
+## Meetings and approved questions
+
+Choose **sona · paired Chat client** in Meetings. **Start Now** opens the group with the agenda and speaker order. A scheduled meeting announces itself without taking focus. The scheduler checks attendance, pauses competing reminders and allows one optional follow-up. Check Meetings for absent workers, deadlines, draft minutes and automatic adjournment.
+
+**Save minutes and adjourn** posts decisions, blockers and proposed actions in the group. Only filled individual decisions go to their recipients. Make assignment or Plan changes separately. The group remains available after adjournment. Ending a meeting leaves messaging access in place.
+
+For an Orchestrator question, choose the paired client under **Send question as** and review the confirmation. This creates a separate one-worker conversation. A changed pairing blocks dispatch. The same per-agent question budget and verification deadline apply. Selecting a worker explicitly keeps the worker-sender path.
 
 ## Qualification through the group and meeting milestones
 

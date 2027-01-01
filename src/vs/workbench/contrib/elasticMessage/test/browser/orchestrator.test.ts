@@ -13,6 +13,7 @@ import { IWorkspaceTrustManagementService } from '../../../../../platform/worksp
 import { IAgentGoals } from '../../browser/agentGoals.js';
 import { IAgentRoles } from '../../browser/agentRoles.js';
 import { IAgentSessions, ISessionRecord } from '../../browser/agentSessions.js';
+import { GroupChats } from '../../browser/groupChats.js';
 import { initialReview, recommendation, reviewPrompt } from '../../browser/orchestration.js';
 import { Orchestrator } from '../../browser/orchestrator.js';
 import { IProjectSnapshot, IProjectState } from '../../browser/projectState.js';
@@ -26,7 +27,7 @@ suite('Supervised Orchestrator', () => {
 	const record: ISessionRecord = { used: 0, folders: ['file:///shop'], removed: [], running: [], goal: 'Reliable parser',
 		agents: agents.map(a => ({ ...a, folder: 'file:///shop', tasksFrom: [], work: { role: 'Developer', objective: 'Check parser', doneWhen: 'Pass', remind: false } })) };
 
-	async function fixture() {
+	async function fixture(groups = {} as GroupChats) {
 		const changed = store.add(new Emitter<string>());
 		const messages: IEmMessage[] = [];
 		const project = { snapshot: snap, refresh: sinon.spy(), model: { threads: [{ messages }] } };
@@ -40,7 +41,7 @@ suite('Supervised Orchestrator', () => {
 			{ sendDraft, reviewProject } as unknown as IElasticMessageService, store.add(new InMemoryStorageService()),
 			{ info: sinon.spy(), warn } as unknown as INotificationService,
 			{ stat: sinon.stub().resolves({}), writeFile: sinon.stub().resolves() } as unknown as IFileService,
-			{ isWorkspaceTrusted: () => true } as IWorkspaceTrustManagementService, { confirm } as unknown as IDialogService));
+			{ isWorkspaceTrusted: () => true } as IWorkspaceTrustManagementService, { confirm } as unknown as IDialogService, groups));
 		controller.check(snap);
 		await controller.configure(config);
 		const run = () => controller.review('idle', { kind: 'agent.idle', agent: 'dev' }, 'check', () => undefined, () => true);
@@ -105,6 +106,32 @@ suite('Supervised Orchestrator', () => {
 		});
 		await controller.approve(controller.pending!, 'tester');
 		assert.strictEqual(sendDraft.callCount, 0);
+	});
+
+	test('a paired approval is bound to the confirmed ticket and exact group reply with no worker fallback', async () => {
+		for (const changed of [true, false]) {
+			const scope = { project: '/shop', folder: '/shop' };
+			let ticket = 'approved';
+			const turn = { agent: 'dev', sent: 'msg_a', answer: '' };
+			const group = { id: 'review', turns: [turn] };
+			const post = sinon.spy();
+			const { controller, run, sendDraft, confirm, messages } = await fixture({
+				access: () => ({ scope, ticket }), create: () => group, post, find: () => group
+			} as unknown as GroupChats);
+			await run();
+			if (changed) { confirm.callsFake(async () => { ticket = 'new'; return { confirmed: true }; }); }
+			await controller.approve(controller.pending!, '@sona');
+			assert.strictEqual(sendDraft.callCount, 0);
+			assert.strictEqual(post.callCount, changed ? 0 : 1);
+			assert.strictEqual(controller.ledger.asks.length, changed ? 0 : 1);
+			if (changed) { continue; }
+			messages.push({ from: 'dev', reply_to: turn.sent, kind: 'reply' } as IEmMessage);
+			controller.check(snap);
+			assert.strictEqual(controller.ledger.history[0].status, 'Awaiting reply');
+			turn.answer = 'msg_b';
+			controller.check(snap);
+			assert.strictEqual(controller.ledger.history[0].status, 'Verified · reply received');
+		}
 	});
 
 	test('approval permits an idle Pi target and Antigravity sender but rechecks commands', async () => {

@@ -268,20 +268,29 @@ export class DirectMessages extends Disposable {
 		return state;
 	}
 
+	// Group turn envelopes stay in their own conversation, including after reload.
+	private grouped = new Set<string>();
+	setGroupMessages(ids: Set<string>) {
+		if (ids.size === this.grouped.size && Array.from(ids).every(id => this.grouped.has(id))) { return; }
+		this.grouped = ids;
+		this.history.clear();
+		queueMicrotask(() => this.changed.fire());
+	}
+
 	thread(room: Room): readonly IEmMessage[] {
 		if (!this.agent(room) || this.model.allAgents.some(a => a.name === room.name)) { return []; }
 		const key = roomKey(room);
 		let list = this.history.get(key);
-		if (!list) { this.history.set(key, list = directHistory(room, this.messages)); }
+		if (!list) { this.history.set(key, list = directHistory(room, this.messages).filter(m => !this.grouped.has(m.id) && !(m.reply_to && this.grouped.has(m.reply_to)))); }
 		return list;
 	}
 
 	questions(room: Room): readonly IEmRequest[] {
-		return this.agent(room) ? directQuestions(room, this.model.open) : [];
+		return this.agent(room) ? directQuestions(room, this.model.open).filter(q => !this.grouped.has(q.id)) : [];
 	}
 
 	decisions(room: Room): readonly IEmRequest[] {
-		return this.agent(room) ? directQuestions(room, this.model.needsYou) : [];
+		return this.agent(room) ? directQuestions(room, this.model.needsYou).filter(q => !this.grouped.has(q.id)) : [];
 	}
 
 	edit(room: Room, patch: Partial<Omit<Draft, 'id'>>): void {

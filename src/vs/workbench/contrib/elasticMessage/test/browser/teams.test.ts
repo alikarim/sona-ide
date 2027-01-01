@@ -168,7 +168,7 @@ suite('Teams', () => {
 		assert.throws(() => validateTemplate(team, 'orchestration'), /worker slot/);
 	});
 
-	test('legacy optional fields and unbound senders survive save, with a worker required to start', () => {
+	test('legacy optional fields and unbound senders survive save, with an explicit sender required to start', () => {
 		const [, team] = starterTeams();
 		const m = team.orchestration.meetings[0];
 		delete team.members[0].remind;
@@ -176,6 +176,9 @@ suite('Teams', () => {
 		validateTemplate(team);
 		assert.deepStrictEqual(revisedLibrary(empty, team).teams[0], team);
 		assert.throws(() => prepareTeam(team, env), /worker sender/);
+		m.sender = '@sona';
+		validateTemplate(team);
+		assert.strictEqual(prepareTeam(team, env).rules[0].meeting?.sender, '@sona');
 		m.sender = '@lead';
 		m.when = 'once';
 		m.minutes = 0;

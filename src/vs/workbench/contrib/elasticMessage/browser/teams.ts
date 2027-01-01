@@ -174,10 +174,10 @@ export function coordination(team: Team, resolve = slotName, stageId?: (key: str
 		if (m.when !== 'manual' && (!Number.isSafeInteger(m.minutes) || m.minutes < 1 || m.minutes > 525600)) {
 			throw new Error((m.when === 'once' ? 'Delay' : 'Interval') + ' must be 1–525,600 whole minutes.');
 		}
-		if (launching && !m.sender) { throw new Error('Choose a worker sender for ' + m.name + ' before launch.'); }
+		if (launching && !m.sender) { throw new Error('Choose a worker sender or paired @sona for ' + m.name + ' before launch.'); }
 		const rule: Rule = {
 			id: 'meeting-' + rules.length, name: m.name, when: m.when, text: m.agenda, minutes: m.minutes,
-			meeting: { sender: m.sender ? resolve(m.sender) : 'sona', attendees: m.attendees.map(resolve), rounds: m.rounds, facilitator: m.facilitator ?? 'human' },
+			meeting: { sender: m.sender === '@sona' ? '@sona' : m.sender ? resolve(m.sender) : 'sona', attendees: m.attendees.map(resolve), rounds: m.rounds, facilitator: m.facilitator ?? 'human' },
 			action: 'start_meeting', max: m.when === 'interval' ? 10 : 1, cooldown: 1, enabled: false, logOnly: true
 		};
 		// Validate relative schedules without saving a live wall-clock deadline.

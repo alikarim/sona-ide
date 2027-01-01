@@ -215,7 +215,8 @@ export class EventsEditor extends FormPane<EventsEdit> {
 				sender = append(actions, $<HTMLSelectElement>('select', { 'aria-label': 'Send question as' }));
 				append(sender, $('option', { value: '' }, 'Select an idle sender'));
 				for (const a of service.senders) { append(sender, $('option', { value: a.name }, a.name)); }
-				if (!service.senders.length) { append(actions, $('span', undefined, 'An EM question requires a second available agent.')); }
+				if (service.paired) { append(sender, $('option', { value: '@sona' }, 'sona · paired Chat client')); }
+				else { append(actions, $('span', undefined, 'Connect as sona in Chat to ask without a second worker.')); }
 				button(actions, 'Refresh senders', () => this.renderOrchestrator());
 			}
 			const approve = button(actions, 'Review and approve', () => service.approve(p, sender?.value), true);
