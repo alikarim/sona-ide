@@ -249,7 +249,7 @@ These are choices, and each has a price.
 | **The agents stay themselves.** Sona starts the programs of their makers, in terminals, with your own accounts | The terminal interface that you know. You can mix makers | Sona sees only what these programs report, and some features depend on the program |
 | **A protocol between the agents, not a chat window or a shared file** | A request survives a restart, and it is known who owes an answer | Messages use tokens. In a small job without interruptions this can cost more than it brings |
 | **Uncertain is a state of its own** | Work that may be half done is not blindly repeated, and not called failed | You may be asked to decide |
-| **You lead.** There is no agent in charge that starts others or sets goals | Every agent in the list was started by you | You plan the work yourself, for now. An agent may still start subagents of its own, which Sona does not show |
+| **You lead.** An agent can propose a [plan](#plan-your-work) | You set the goals and choose which agents to start | You review and approve each proposed change to the plan. An agent may still start subagents of its own, which Sona does not show |
 | **What is shown is observed.** States come from the programs, tasks from the messages. There is no percentage, because nobody knows one | No tokens for reports | Sona sees that an agent works, not whether the work is good |
 | **Local.** No Sona account or outbound Sona telemetry | Messages and history stay on your Mac. Optional local OpenTelemetry (OTLP) collection is off by default | One computer, one person. The files are not encrypted. Agents can send messages and the content of files to the companies that run their models |
 
