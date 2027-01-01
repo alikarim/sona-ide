@@ -210,7 +210,7 @@ export class Orchestrator extends Disposable {
 			entry.target = decision.agent;
 			const pid = snapshot.state.agents.find(a => a.name === decision.agent)?.pid;
 			if (!pid || !this.freshTarget(decision, record, pid)) {
-				const reason = unavailable(this.project.snapshot, decision.agent) ?? 'stale or unavailable target';
+				const reason = unavailable(this.project.snapshot, decision.agent, decision.action === 'ask' ? 'message' : 'instruction') ?? 'stale or unavailable target';
 				return entry.status = 'Skipped · ' + reason;
 			}
 			this.proposal = { decision, entry, record, pid };
@@ -228,7 +228,7 @@ export class Orchestrator extends Disposable {
 		}
 	}
 
-	private available(name: string) { return !unavailable(this.project.snapshot, name); }
+	private available(name: string) { return !unavailable(this.project.snapshot, name, 'message'); }
 
 	private freshTarget(p: Proposal['decision'], record: ISessionRecord, pid: number) {
 		const now = this.sessions.record;

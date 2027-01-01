@@ -2,8 +2,8 @@
 import * as assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import type { IEmRequest } from '../../../../../platform/elasticMessage/common/elasticMessage.js';
-import { due, guard, Schedule, signals, transitions, validate } from '../../browser/eventRules.js';
-import type { IProjectSnapshot } from '../../browser/projectState.js';
+import { due, guard, Schedule, signals, transitions, unavailable, validate } from '../../browser/eventRules.js';
+import { IProjectSnapshot, observed, Observation } from '../../browser/projectState.js';
 
 suite('Events and schedules', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -47,6 +47,23 @@ suite('Events and schedules', () => {
 		assert.ok(check({ terminals: new Map([['dev', { pid: 3, inputAt: s.at }]]) }));
 		assert.ok(guard(s, a.name, { ...work, reached: true }));
 		assert.ok(guard(s, a.name, work, 42));
+	});
+
+	test('only broker messages tolerate limited command visibility on Antigravity and Pi', () => {
+		for (const host of ['agy', 'pi']) {
+			const agent = { ...a, host };
+			const sample = { pid: agent.pid, commands: [] };
+			const snapshot: IProjectSnapshot = { ...s, state: { ...s.state, agents: [agent] }, observations: new Map([[a.name, observed(agent, sample, 90)]]) };
+			assert.strictEqual(snapshot.observations.get(a.name), 'unsupported');
+			assert.strictEqual(unavailable(snapshot, a.name, 'message'), undefined);
+			assert.ok(guard(snapshot, a.name, work));
+			for (const obs of ['executing', 'long-running', 'unknown'] as const) {
+				assert.ok(unavailable({ ...snapshot, observations: new Map<string, Observation>([[a.name, obs]]) }, a.name, 'message'));
+			}
+			assert.ok(unavailable({ ...snapshot, state: { ...snapshot.state, agents: [{ ...agent, state: 'working' }] } }, a.name, 'message'));
+			assert.ok(unavailable({ ...snapshot, state: { ...snapshot.state, requests: [{ state: 'uncertain', to: a.name } as IEmRequest] } }, a.name, 'message'));
+			assert.ok(unavailable({ ...snapshot, state: { ...snapshot.state, agents: [a] } }, a.name, 'message'));
+		}
 	});
 
 	test('reset is advisory and provider warnings suppress idle instructions', () => {
