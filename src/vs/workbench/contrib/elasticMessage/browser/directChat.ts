@@ -36,6 +36,9 @@ import { revealAgent } from './agentTerminals.js';
 import { manageAccess } from './clientAccess.js';
 import { showDecision } from './conversationViews.js';
 import { DirectMessages, DirectProject, IDirectMessages, Room, roomKey } from './directMessages.js';
+import { GroupChats, IGroupChats } from './groupChats.js';
+import { createGroup, GroupPane } from './groupPane.js';
+import { Group } from './groupTurns.js';
 import { peerText } from './peerText.js';
 import { agentStateLabel, displayName, firstLine, kindLabel } from './elasticMessageModel.js';
 import { PageInput } from './pages.js';
@@ -58,6 +61,10 @@ function roomOf(p: DirectProject, agent: string): Room {
 
 function stateLabel(state: string): string {
 	return state === 'gone' ? 'Offline' : agentStateLabel(state);
+}
+
+function groupRoom(g: Group): Room {
+	return { session: g.session, project: g.project, name: 'sona', agent: '#' + g.id };
 }
 
 class Controls extends DisposableStore {
@@ -89,7 +96,7 @@ async function chooseName(accessor: ServicesAccessor, scope: DirectProject): Pro
 export class DirectChatView extends ViewPane {
 	static readonly ID = 'workbench.view.sona.directMessages';
 	private root!: HTMLElement;
-	private readonly pane = this._register(new MutableDisposable<ThreadPane>());
+	private readonly pane = this._register(new MutableDisposable<ThreadPane | GroupPane>());
 	private readonly list = this._register(new DisposableStore());
 	private previous = 0;
 	private contacts?: HTMLElement;
@@ -107,6 +114,8 @@ export class DirectChatView extends ViewPane {
 		@IOpenerService opener: IOpenerService,
 		@IThemeService theme: IThemeService,
 		@IHoverService hover: IHoverService,
+		@IGroupChats private readonly groups: GroupChats,
+		@IQuickInputService private readonly quick: IQuickInputService,
 		@IDirectMessages private readonly chat: DirectMessages,
 		@INotificationService private readonly notify: INotificationService,
 	) {
@@ -116,6 +125,7 @@ export class DirectChatView extends ViewPane {
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
 		this.root = append(container, $('.sona-dm', { tabIndex: -1 }));
+		this._register(this.groups.onDidChange(() => { if (!this.selected) { this.showList(); } }));
 		this._register(this.chat.onDidChange(() => {
 			if (!this.selected) { this.showList(); }
 			else if (!this.chat.project(this.selected)) { this.back(); }
@@ -149,7 +159,11 @@ export class DirectChatView extends ViewPane {
 		this.previousContact?.focus({ preventScroll: true });
 	}
 
-	private open(room: Room): void {
+	openGroup(g: Group): void {
+		if (this.groups.scope(g)) { this.open(groupRoom(g), g); }
+	}
+
+	private open(room: Room, group?: Group): void {
 		this.selected = room;
 		this.last = roomKey(room);
 		this.previous = this.contacts?.scrollTop ?? this.previous;
@@ -157,7 +171,9 @@ export class DirectChatView extends ViewPane {
 		this.list.clear();
 		this.pane.clear();
 		clearNode(this.root);
-		this.pane.value = this.instantiationService.createInstance(ThreadPane, this.root, room, () => this.back());
+		this.pane.value = group ? this.instantiationService.createInstance(GroupPane, this.root, group, () => this.back(),
+			() => this.instantiationService.invokeFunction(a => a.get(IEditorService).openEditor(new RoomInput(room, group.title), { pinned: true, revealIfOpened: true })))
+			: this.instantiationService.createInstance(ThreadPane, this.root, room, () => this.back());
 		this.pane.value.focus();
 	}
 
@@ -171,7 +187,7 @@ export class DirectChatView extends ViewPane {
 		clearNode(this.root);
 		const actions = this.list.add(new Controls(this.notify));
 		const list = this.contacts = append(this.root, $('.dm-list'));
-		append(list, $('h3', undefined, 'Direct messages'));
+		append(list, $('h3', undefined, 'Conversations'));
 		const { state } = this.chat.model;
 		if (this.chat.problem || state.problem) { append(list, $('p.dm-info', undefined, this.chat.problem || state.problem || '')); }
 		for (const project of this.chat.projects) {
@@ -181,6 +197,29 @@ export class DirectChatView extends ViewPane {
 			append(list, $('.dm-project', undefined, $('strong', { title: project.project }, label), choose));
 			const agents = this.chat.agents(project);
 			if (!agents.length) { append(list, $('p.dm-info', undefined, state.connected ? 'Start an agent to begin a conversation.' : 'Connecting to the broker…')); }
+			if (project.name === 'sona') {
+				const create = actions.button('New group…', async () => {
+					const group = await createGroup(this.groups, project, this.quick);
+					if (group) { this.openGroup(group); }
+				});
+				create.disabled = !agents.length || !this.chat.trusted;
+				append(list, $('.dm-line.group-heading', undefined, $('strong', undefined, 'Groups'), create));
+				for (const g of this.groups.list(project)) {
+					const button = actions.button('Open group ' + g.title, () => this.openGroup(g));
+					button.className = 'dm-contact';
+					button.replaceChildren($('.dm-line', undefined, $('strong', undefined, g.title), $('span.dm-muted', undefined, g.members.length + ' members')),
+						$('.dm-preview', undefined, g.draft ? 'Draft · ' + g.draft : g.posts.at(-1)?.text || g.members.join(', ')));
+					const unread = g.posts.filter(p => !p.seen).length;
+					if (unread) { append(button, $('span.dm-unread', { 'aria-label': unread + ' unread' }, String(unread))); }
+					if (this.last === roomKey(groupRoom(g))) {
+						this.previousContact = button;
+						button.setAttribute('aria-current', 'true');
+					}
+					append(list, button);
+					if (button.getAttribute('aria-label') === focused) { button.focus({ preventScroll: true }); }
+				}
+			} else { append(list, $('p.dm-info', undefined, 'Switch to sona for groups and meetings.')); }
+			append(list, $('.group-heading', undefined, 'Direct messages'));
 			for (const agent of agents) {
 				const room = roomOf(project, agent.name);
 				const thread = this.chat.thread(room);
@@ -210,17 +249,17 @@ export class DirectChatView extends ViewPane {
 export class RoomInput extends PageInput {
 	override get typeId(): string { return 'sona.input.directRoom'; }
 	override get resource(): URI { return URI.from({ scheme: 'sona-room', path: '/' + this.room.agent, query: roomKey(this.room) }); }
-	override getName(): string { return 'Chat · ' + displayName(this.room.agent); }
+	override getName(): string { return 'Chat · ' + (this.groupTitle ?? displayName(this.room.agent)); }
 	override getDescription(): string { return this.room.name + ' · ' + this.room.project; }
 	override getIcon() { return Codicon.commentDiscussion; }
 	override matches(other: EditorInput | IUntypedEditorInput): boolean { return other instanceof RoomInput && roomKey(this.room) === roomKey(other.room); }
-	constructor(readonly room: Room) { super(); }
+	constructor(readonly room: Room, readonly groupTitle?: string) { super(); }
 }
 
 export class RoomEditor extends EditorPane {
 	static readonly ID = 'sona.editor.directRoom';
 	private root!: HTMLElement;
-	private readonly pane = this._register(new MutableDisposable<ThreadPane>());
+	private readonly pane = this._register(new MutableDisposable<ThreadPane | GroupPane>());
 	constructor(group: IEditorGroup,
 		@ITelemetryService telemetry: ITelemetryService,
 		@IThemeService theme: IThemeService,
@@ -240,7 +279,11 @@ export class RoomEditor extends EditorPane {
 		if (token.isCancellationRequested || this.input !== input) { return; }
 		this.pane.clear();
 		clearNode(this.root);
-		this.pane.value = this.services.createInstance(ThreadPane, this.root, input.room, undefined);
+		if (input.groupTitle) {
+			const group = this.services.invokeFunction(a => a.get(IGroupChats).find(input.room.agent.slice(1)));
+			if (!group || roomKey(groupRoom(group)) !== roomKey(input.room)) { this.root.textContent = 'Group unavailable in this session.'; return; }
+			this.pane.value = this.services.createInstance(GroupPane, this.root, group, undefined, undefined);
+		} else { this.pane.value = this.services.createInstance(ThreadPane, this.root, input.room, undefined); }
 	}
 }
 

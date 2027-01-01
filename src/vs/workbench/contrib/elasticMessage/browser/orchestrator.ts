@@ -16,6 +16,7 @@ import { initialAutomation } from './teamSession.js';
 import { IAgentSessions, ISessionRecord, writeSessionFile } from './agentSessions.js';
 import { ProjectEvent, unavailable } from './eventRules.js';
 import { eligible, fits, initialReview, questions, recommendation, Recommendation, ReviewSettings, reviewPrompt, Spend, validReview } from './orchestration.js';
+import { GroupChats, IGroupChats } from './groupChats.js';
 import { criteria, objective } from './plan.js';
 import { IProjectSnapshot, IProjectState } from './projectState.js';
 
@@ -26,6 +27,7 @@ interface Intervention {
 	summary?: string;
 	target?: string;
 	message?: string;
+	groupId?: string;
 	deadline?: number;
 	issued?: number;
 	tokens?: number;
@@ -63,6 +65,10 @@ export class Orchestrator extends Disposable {
 	get busy() { return this.running; }
 	get ledger(): Readonly<Ledger> { return this.data; }
 	get pending() { return this.proposal; }
+	get paired() {
+		const target = this.pending?.decision.agent;
+		return target && this.groups.access([target]);
+	}
 	get senders() {
 		return this.project.snapshot.state.agents.filter(a => a.name !== this.pending?.decision.agent && a.pid && this.available(a.name));
 	}
@@ -76,7 +82,8 @@ export class Orchestrator extends Disposable {
 		@INotificationService private readonly notifications: INotificationService,
 		@IFileService private readonly files: IFileService,
 		@IWorkspaceTrustManagementService private readonly trust: IWorkspaceTrustManagementService,
-		@IDialogService private readonly dialogs: IDialogService
+		@IDialogService private readonly dialogs: IDialogService,
+		@IGroupChats readonly groups: GroupChats
 	) {
 		super();
 		this._register(roles.onDidChangeContext(() => { this.contextVersion++; this.previous = undefined; this.dismiss(); }));
@@ -140,7 +147,18 @@ export class Orchestrator extends Disposable {
 		for (const row of this.data.history) {
 			if (!row.deadline) { continue; }
 			// A coalesced update can arrive after the timer was due. Check visible replies first.
-			const reply = row.message && this.project.model.threads.some(t => t.messages.some(m => m.reply_to === row.message && m.kind === 'reply' && m.from === row.target));
+			const turn = row.groupId && this.groups.find(row.groupId)?.turns[0];
+			if (turn && (turn.status === 'skipped' || turn.status === 'absent' || turn.status === 'cancelled')) {
+				row.status = 'Question ' + turn.status + ' · check Chat';
+				row.deadline = undefined;
+				changed = true;
+				continue;
+			}
+			if (turn && turn.agent === row.target && turn.sent && !row.message) {
+				row.message = turn.sent;
+				changed = true;
+			}
+			const reply = row.groupId ? turn && turn.agent === row.target && turn.sent === row.message && turn.answer : row.message && this.project.model.threads.some(t => t.messages.some(m => m.reply_to === row.message && m.kind === 'reply' && m.from === row.target));
 			if (reply || snapshot.at >= row.deadline) {
 				row.status = reply ? 'Verified · reply received' : 'Deadline passed · check Conversations';
 				row.deadline = undefined;
@@ -271,10 +289,12 @@ export class Orchestrator extends Disposable {
 		if (this.project.meeting || this.running || p !== this.proposal) { return; }
 		const { decision: d, entry, record, pid } = p;
 		const sender = this.senders.find(a => a.name === from);
-		if (d.action === 'ask' && !sender) { return; }
+		const paired = d.action === 'ask' && from === '@sona';
+		const access = paired && this.paired;
+		if (d.action === 'ask' && !sender && !access) { return; }
 		const confirmation = await this.dialogs.confirm({
 			message: d.action === 'ask' ? 'Ask ' + d.agent + ' as ' + from + '?' : 'Apply this change?',
-			detail: this.detail(p), primaryButton: d.action === 'ask' ? 'Send question' : 'Apply'
+			detail: this.detail(p) + (paired ? '\nSend one read-only invitation in a new group as the paired sona client.' : ''), primaryButton: d.action === 'ask' ? 'Send question' : 'Apply'
 		});
 		if (this.project.meeting || !confirmation.confirmed || this.running || p !== this.proposal) { return; }
 		this.running = true;
@@ -289,12 +309,30 @@ export class Orchestrator extends Disposable {
 			await this.storage.flush();
 			if (!valid()) { entry.status = 'Superseded'; return; }
 			if (d.action === 'ask') {
-				if (!this.senders.some(a => a.name === from && a.pid === sender?.pid) || from === d.agent) { entry.status = 'Sender unavailable'; return; }
-				entry.message = await this.service.sendDraft(this.session, from!, sender!.pid!, { to: d.agent, kind: 'ask', text: questions[d.topic] });
-				entry.issued = Date.now();
-				data.asks.push({ target: d.agent, issued: entry.issued });
-				entry.deadline = entry.issued + config.verify * 60000;
-				entry.status = 'Awaiting reply';
+				const reserve = () => {
+					entry.issued = Date.now();
+					data.asks.push({ target: d.agent, issued: entry.issued });
+					entry.deadline = entry.issued + config.verify * 60000;
+					entry.status = 'Awaiting reply';
+				};
+				if (paired) {
+					const current = this.groups.access([d.agent]);
+					if (!current || !access || access.ticket !== current.ticket || access.scope.project !== current.scope.project || access.scope.folder !== current.scope.folder) {
+						entry.status = 'Pairing changed · review again';
+						return;
+					}
+					const group = this.groups.create(current.scope, 'Review · ' + d.agent, [d.agent]);
+					entry.groupId = group.id;
+					// Persist the approved budget reservation with the group before dispatch.
+					reserve();
+					this.save();
+					this.groups.post(group, questions[d.topic], [d.agent], false, () =>
+						this.data === data && config === data.config && this.contextVersion === version && this.sessions.record === record && !this.project.meeting);
+				} else {
+					if (!this.senders.some(a => a.name === from && a.pid === sender?.pid) || from === d.agent) { entry.status = 'Sender unavailable'; return; }
+					entry.message = await this.service.sendDraft(this.session, from!, sender!.pid!, { to: d.agent, kind: 'ask', text: questions[d.topic] });
+					reserve();
+				}
 			} else {
 				const plan = record.plan!;
 				const t = plan.tasks.find(t => t.id === d.task)!;

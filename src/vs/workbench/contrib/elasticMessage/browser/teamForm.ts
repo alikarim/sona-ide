@@ -116,12 +116,12 @@ export class TeamForm extends DisposableStore {
 		} else {
 			const { meetings, alerts } = orchestration;
 			const schedules = [{ id: 'manual', label: 'Manual' }, { id: 'once', label: 'Once after start' }, { id: 'interval', label: 'Recurring' }];
-			append(parent, $('p.detail', undefined, 'Choose a worker to send questions. Orchestrator minutes require a configured review model. Schedules are relative to session start.'));
+			append(parent, $('p.detail', undefined, 'Choose a worker or pair sona in Chat to send questions. Orchestrator minutes require a configured review model. Schedules are relative to session start.'));
 			meetings.forEach((m, i) => {
 				const item = this.entry(parent, 'Meeting ' + (i + 1), meetings, i);
 				const row = append(item, $('.team-grid'));
 				this.text(row, 'Meeting name', m.name, s => m.name = s);
-				field(row, 'Sender', m.sender ?? '', slots, s => m.sender = s);
+				field(row, 'Sender', m.sender ?? '', ['@sona', ...slots], s => m.sender = s);
 				this.select(row, 'Facilitator', m.facilitator ?? 'human', [{ id: 'human', label: 'Human' }, { id: 'orchestrator', label: 'Orchestrator' }], s => {
 					m.facilitator = s === 'human' ? 'human' : 'orchestrator';
 					this.changed(false);

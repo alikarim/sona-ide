@@ -73,3 +73,10 @@
 .sona-dm textarea { display: block; width: 100%; min-height: 55px; max-height: 240px; resize: vertical; padding: 8px; border-radius: 4px; font: inherit; line-height: 1.45; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); }
 .sona-dm textarea::placeholder { color: var(--vscode-input-placeholderForeground); }
 .sona-dm .dm-controls { justify-content: space-between; margin-top: 8px; }
+
+.sona-dm .group-heading { justify-content: space-between; margin: 10px 8px 4px; color: var(--dm-muted); font-weight: 600; }
+.sona-dm .group-room .dm-mode { margin: 8px 0; }
+.sona-dm .group-room .dm-mode button { border: var(--dm-rule); overflow-wrap: anywhere; }
+.sona-dm .group-room .dm-questions:not(:empty) { padding: 8px 12px; }
+.sona-dm .group-room .dm-compose > button { display: block; margin: 6px 0 0 auto; }
+.sona-dm .group-room .dm-compose { max-height: 47%; overflow-y: auto; }

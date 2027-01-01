@@ -11,11 +11,12 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 if (!process.env.PART) {
-	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28').split(',');
+	const requested = (process.env.PARTS ?? '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30').split(',');
 	const run = part => new Promise(done => { let out = ''; const p = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: part } }); p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d); p.on('close', code => { console.log(`part ${part}\n${out.trim()}`); done(code); }); });
-	const parts = await Promise.all(requested.filter(p => p !== '23' && p !== '24').map(run));
+	const foreground = ['23', '24', '29', '30'];
+	const parts = await Promise.all(requested.filter(p => !foreground.includes(p)).map(run));
 	// Keep visible operator terminal scenarios in the foreground.
-	for (const part of ['23', '24']) { if (requested.includes(part)) { parts.push(await run(part)); } }
+	for (const part of foreground) { if (requested.includes(part)) { parts.push(await run(part)); } }
 	process.exit(parts.every(code => code === 0) ? 0 : 1);
 }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), { chromium } = createRequire(join(root, 'package.json'))('playwright-core');
@@ -25,7 +26,7 @@ const H = realpathSync(mkdtempSync('/tmp/sona-t')), shop = join(H, 'shop'), home
 // Cases 9 and 15 click Activity Bar buttons that overflow on short displays.
 // Case 11 needs the review toolbar and feedback visible above the merge check terminal.
 // Case 24 keeps the sidebar and the expanded conversation visible together.
-const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '11', '15', '24'].includes(process.env.PART);
+const wide = process.env.GITHUB_ACTIONS === 'true' && ['1', '9', '11', '15', '24', '29', '30'].includes(process.env.PART);
 writeFileSync(join(shop, 'README.md'), '# shop\n'); writeFileSync(join(H, 'data/User/settings.json'), JSON.stringify({ ...wide ? { 'window.zoomLevel': -3, 'window.newWindowDimensions': 'maximized' } : {}, 'files.simpleDialog.enable': process.env.PART === '15', 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom' }));
 // Stands in for Claude Code: notes how it was started, reports its conversation, then runs what the test writes into its file.
 writeFileSync(join(H, 'bin/claude'), `#!/bin/sh
@@ -209,6 +210,7 @@ async function twoSessionsOfOneProject() {
 }
 // What an agent is there for: it is told at the start, when it changes, and once if it stops before. Takes 100 seconds, because that is how long it may rest.
 async function orchestrator() {
+	const paired = process.env.PART === '30';
 	const calls = [];
 	const server = createServer(async (req, res) => {
 		let body = '';
@@ -228,6 +230,14 @@ async function orchestrator() {
 		await start('Architect');
 		await start('Reviewer');
 		const session = sessions()[0];
+		if (paired) {
+			await command('Agents: Direct Messaging Access');
+			const input = page.locator('.quick-input-widget input:visible').first();
+			await until('participant prompt', async () => await input.inputValue() === 'sona', 8);
+			await input.press('Enter');
+			await page.locator('.quick-input-list .monaco-list-row:visible').filter({ hasText: 'Connect as sona' }).first().click();
+			await operatorReply(session, 'allow pair_', 'yes');
+		}
 		const read = () => JSON.parse(readFileSync(join(session, 'sona.json'), 'utf8'));
 		const assigned = () => read().agents.find(a => a.name === 'architect').work?.planTask;
 		await command('Agents: Plan');
@@ -342,7 +352,7 @@ async function orchestrator() {
 		await until('assignment', () => assigned() === 1);
 		ok('approval assigns the planned objective', readFileSync(join(session, 'briefs/architect'), 'utf8').includes('Specify the grammar'));
 		await rule('Third', false);
-		await view.getByLabel('Send question as').selectOption('reviewer', { timeout: 12000 });
+		await view.getByLabel('Send question as').selectOption(paired ? '@sona' : 'reviewer', { timeout: 12000 });
 		ok('no question before approval', !status().requests.length);
 		await click(view, 'Review and approve');
 		await confirm('Send question');
@@ -350,7 +360,7 @@ async function orchestrator() {
 		await view.getByText(/architect · 1\/2 questions/).waitFor({ timeout: 5000 });
 		ok('per-agent question budget is visible', true);
 		const question = status().requests[0];
-		ok('question is bound to approved participants and topic', question.from === 'reviewer' && question.to === 'architect' && question.kind === 'ask');
+		ok('question is bound to approved participants and topic', question.from === (paired ? 'sona' : 'reviewer') && question.to === 'architect' && question.kind === 'ask');
 		await view.getByText(/Verify by/).waitFor({ timeout: 5000 });
 		hook('architect', 'tool');
 		await sleep(1500);
@@ -1677,6 +1687,115 @@ async function messagingAccess() {
 	ok('operator revokes the exact route', !client());
 }
 
+async function groups() {
+	await open();
+	await start('Architect');
+	await start('Reviewer');
+	await command('Agents: Chat');
+	const sidebar = page.locator('.part.auxiliarybar .sona-dm:visible');
+	const editor = page.locator('.part.editor .sona-dm:visible');
+	const button = (name, area = sidebar) => area.getByRole('button', { name, exact: true });
+	await button('New group…').click();
+	const picker = page.locator('.quick-input-list .monaco-list-row:visible');
+	for (const name of ['architect', 'reviewer']) {
+		await picker.filter({ hasText: name }).locator('.monaco-checkbox').click();
+	}
+	await page.locator('.quick-input-widget .monaco-button:text-is("OK")').click({ timeout: 5000 });
+	await page.getByText('Group name', { exact: false }).first().waitFor({ timeout: 5000 });
+	const input = page.locator('.quick-input-widget input:visible').first();
+	await input.fill('Grammar');
+	await input.press('Enter');
+	const draft = sidebar.getByLabel('Group post');
+	await draft.fill('Local examples\nCover blanks');
+	await button('Expand').click();
+	const other = editor.getByLabel('Group post');
+	await other.waitFor();
+	ok('group shares its multiline draft across views', await other.inputValue() === await draft.inputValue());
+	await other.press('Meta+Enter');
+	await sidebar.locator('article').waitFor();
+	ok('local group post reaches both views without pairing or waking anyone', !status().requests.length && !status().clients?.length && !await draft.inputValue());
+	await button('Connect as sona…').click();
+	await operatorReply(sessions()[0], 'allow pair_', 'yes');
+	await until('paired', async () => await button('architect').isEnabled());
+	await button('architect').click();
+	await button('reviewer').click();
+	await draft.fill('Which tests?');
+	await button('Post and invite 2', editor).click();
+	const first = await until('first turn', () => status().requests[0]);
+	ok('ordered group starts with one targeted question and prior local context', first.from === 'sona' && first.to === 'architect' && first.parts[0].text.includes('Cover blanks') && status().requests.length === 1);
+	await picture('group-turn');
+	const reply = (q, text) => {
+		hook(q.to, 'tool');
+		tool(q.to, 'answer', { id: q.id, outcome: 'reply', text });
+		hook(q.to, 'stop');
+	};
+	reply(first, 'Try **empty** first');
+	const second = await until('second turn', () => status().requests.find(r => r.to === 'reviewer'));
+	ok('second speaker receives the first answer with a distinct turn reference', second.from === 'sona' && second.parts[0].text.includes('Try **empty** first') && second.id !== first.id && second.parts[0].text.includes(second.id));
+	await button('Cancel question').click();
+	await until('cancelled', () => status().requests.some(r => r.id === second.id && r.state === 'cancelled'));
+	ok('cancel is limited to the identified question', status().requests.find(r => r.id === first.id).state === 'answered');
+	await button('Back').click();
+	await until('workers idle', () => ['architect', 'reviewer'].every(n => agent(n).state === 'idle'));
+	await command('Agents: Meetings');
+	const panel = page.locator('.sona-meetings:visible');
+	await button('New Meeting', panel).click();
+	await panel.getByLabel('Meeting name').fill('Scope');
+	await panel.getByLabel('Agenda').fill('Grammar risks');
+	ok('paired client is available as meeting sender', await panel.getByLabel('Send as').inputValue() === '@sona');
+	await button('Start Now', panel).click();
+	ok('meeting waits for confirmation', status().requests.length === 2);
+	await page.locator('.monaco-dialog-box .monaco-button:has-text("Send Invitations")').click();
+	await sidebar.locator('article').filter({ hasText: 'Grammar risks' }).waitFor({ timeout: 10000 });
+	const check = await until('meeting invitation', () => status().requests.find(r => r.parts[0].text.includes('Grammar risks')));
+	ok('Start Now opens the group and invites one attendee', check.from === 'sona' && status().requests.length === 3);
+	reply(check, 'One blocker');
+	const next = await until('next attendee', () => status().requests.find(r => r.to !== check.to && r.parts[0].text.includes('Grammar risks')));
+	ok('meeting attendees share only the meeting context', next.parts[0].text.includes('One blocker') && !next.parts[0].text.includes('Cover blanks'));
+	reply(next, 'Ready');
+	await panel.getByLabel('Decisions', { exact: true }).fill('Prioritize tests');
+	await panel.getByLabel('Blockers', { exact: true }).fill('Missing cases');
+	await panel.getByLabel('Proposed action items', { exact: true }).fill('Add samples');
+	await button('Save minutes and adjourn', panel).click();
+	await panel.getByText(/Round 1 · Ended/).waitFor({ timeout: 12000 });
+	await sidebar.locator('article').filter({ hasText: 'Prioritize tests' }).waitFor();
+	ok('minutes appear in the group and release the speaker controls', await button('architect').isEnabled() && status().requests.length === 4);
+	await draft.fill('Afterwards');
+	await button('Post locally').click();
+	await picture('group-minutes');
+	// Restart only the broker belonging to this disposable profile. A late
+	// answer should still land in this group without advancing the queue.
+	await until('ready for a final prompt', () => ['architect', 'reviewer'].every(n => agent(n).state === 'idle'));
+	await button('architect').click();
+	await button('reviewer').click();
+	await draft.fill('Before restart');
+	await button('Post and invite 2').click();
+	const last = await until('last prompt', () => status().requests.find(r => r.parts[0].text.includes('Before restart')));
+	await button('Cancel question').waitFor({ timeout: 6000 });
+	const own = sessions()[0];
+	const broker = () => Number(readFileSync(join(own, 'broker.pid'), 'utf8'));
+	const pid = broker();
+	if (!realpathSync(own).startsWith(home + '/') || !(pid > 1) ||
+		execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).trim() !== realpathSync(EM) + ' --home ' + own + ' broker') {
+		throw new Error('Disposable broker identity changed');
+	}
+	process.kill(pid, 'SIGTERM');
+	await until('broker recovery', () => broker() > 1 && broker() !== pid && status().requests.some(q => q.id === last.id), 15);
+	reply(last, 'Recovered reply');
+	await sidebar.locator('article').filter({ hasText: 'Recovered reply' }).waitFor({ timeout: 12000 });
+	await button('Connect as sona…').waitFor({ timeout: 6000 });
+	await button('Back').click();
+	await button('Open group Grammar').click();
+	ok('restarted broker routes the exact late answer without replaying the queue', status().requests.length === 5 && !(await sidebar.innerText()).includes('Recovered reply'));
+	await command('Developer: Reload Window');
+	await sleep(3000);
+	await window();
+	await command('Agents: Chat');
+	await button('Open group Scope').click();
+	await sidebar.locator('article').filter({ hasText: 'Afterwards' }).waitFor();
+	ok('adjourned group remains available after reload with no replay', status().requests.length === 5 && (await sidebar.innerText()).includes('Missing cases'));
+}
+
 async function directMessages() {
 	execFileSync('git', ['init', '-q', shop]);
 	const sub = join(shop, 'src');
@@ -2030,6 +2149,6 @@ exit 1
 
 const answerDone = () => tool('reviewer', 'answer', { id: status().requests[0].id, outcome: 'done', text: 'No faults.' });
 try {
-	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages, 25: teams, 26: mixedMeeting, 27: launchTeam, 28: personalTeams })[process.env.PART](); console.log(`${checks} checks passed`);
+	await ({ 1: startingAndReopening, 2: conversationsAndSizes, 3: projectsAndRemoving, 4: twoSessionsOfOneProject, 5: goals, 6: roles, 7: tasks, 8: monitor, 9: navigation, 10: coordination, 11: reviews, 12: design, 13: fullPages, 14: isolatedCheckout, 15: inference, 16: composer, 17: noProject, 18: backgroundMonitoring, 19: localTelemetry, 20: eventRules, 21: orchestrator, 22: orchestrator, 23: messagingAccess, 24: directMessages, 25: teams, 26: mixedMeeting, 27: launchTeam, 28: personalTeams, 29: groups, 30: orchestrator })[process.env.PART](); console.log(`${checks} checks passed`);
 } catch (e) { console.error(`FAILED ${e.message}`); await page?.screenshot({ path: join(pictures ?? H, `failed-${process.env.PART}.png`) }).catch(() => { }); console.error(existsSync(join(H, 'starts')) ? starts().join('\n') : 'no agent was started'); process.exitCode = 1; }
 finally { await browser?.close().catch(() => { }); sona?.kill('SIGKILL'); for (const s of existsSync(join(H, 'homes')) ? new Set(sessions()) : []) { try { const pid = +readFileSync(join(s, 'broker.pid'), 'utf8'); if (pid > 1) { process.kill(pid); } } catch { } } await sleep(1000); if (!process.exitCode && process.env.KEEP_TMP !== '1') { rmSync(H, { recursive: true, force: true }); } else { console.error(`kept: ${H}`); } process.exit(process.exitCode ?? 0); }

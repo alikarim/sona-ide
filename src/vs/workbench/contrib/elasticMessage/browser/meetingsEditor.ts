@@ -13,6 +13,9 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { DraftInput, FormDraft, FormPane } from './formDraft.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
+import { IViewsService } from '../../../services/views/common/viewsService.js';
+import { DirectChatView } from './directChat.js';
+import { GroupChats, IGroupChats } from './groupChats.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { pageHeight, sectionBar } from './pages.js';
 import { Rule, Schedule, validate } from './eventRules.js';
@@ -58,6 +61,8 @@ export class MeetingsEditor extends FormPane<MeetingsEdit> {
 		@ICommandService private readonly commands: ICommandService,
 		@IStorageService storage: IStorageService,
 		@IProjectEvents private readonly events: ProjectEvents,
+		@IViewsService private readonly views: IViewsService,
+		@IGroupChats private readonly groups: GroupChats,
 		@IDialogService private readonly dialogs: IDialogService
 	) {
 		super(MeetingsEditor.ID, group, telemetry, theme, storage);
@@ -82,6 +87,17 @@ export class MeetingsEditor extends FormPane<MeetingsEdit> {
 		this._register(this.events.meetings.onDidChange(() => { this.minutes(); this.schedule(); }));
 		refresh();
 		this.minutes();
+	}
+
+	private async openGroup(id: string) {
+		const g = this.groups.find(id);
+		if (g) { (await this.views.openView<DirectChatView>(DirectChatView.ID, true))?.openGroup(g); }
+	}
+
+	private start(rule: Schedule) {
+		this.events.run(rule);
+		const live = this.events.meetings.active;
+		if (live?.groupId) { void this.openGroup(live.groupId); }
 	}
 
 	private keepDraft(): boolean {
@@ -122,7 +138,7 @@ export class MeetingsEditor extends FormPane<MeetingsEdit> {
 			append(info, $('p', undefined, [r.meeting!.attendees.join(', '), r.when === 'interval' ? 'Every ' + r.minutes + ' min' : r.when === 'once' ? 'Once' : 'On demand',
 				r.enabled && r.next && new Date(r.next).toLocaleString(), r.logOnly ? 'Draft · No invitations scheduled' : !r.enabled && 'Paused'].filter(Boolean).join(' · ')));
 			if (!r.logOnly) {
-				button(row, 'Start Now', () => this.events.run(r), true).disabled = !r.enabled || !!this.events.meetings.active;
+				button(row, 'Start Now', () => this.start(r), true).disabled = !r.enabled || !!this.events.meetings.active;
 				button(row, r.enabled ? 'Pause' : 'Resume', () => {
 					if (!r.enabled && r.next && r.next <= Date.now()) { this.edit(r); }
 					else { void this.events.save({ ...r, enabled: !r.enabled }); }
@@ -160,7 +176,7 @@ export class MeetingsEditor extends FormPane<MeetingsEdit> {
 		const agenda = append(label('Agenda'), $('textarea', { maxlength: 1200 })) as HTMLTextAreaElement;
 		agenda.value = old?.text ?? '';
 		const names = this.events.targets.map(a => a.name);
-		const sender = select('Send as', names.map(n => [n, n]), old?.meeting?.sender ?? names[0]);
+		const sender = select('Send as', [['@sona', 'sona · paired Chat client'], ...names.map((n): [string, string] => [n, n])], old?.meeting?.sender ?? '@sona');
 		const facilitator = select('Facilitator', [['human', 'Human'], ['orchestrator', 'Orchestrator']], old?.meeting?.facilitator ?? 'human');
 		const rounds = select('Rounds', [['1', 'One check-in'], ['2', 'Check-in + optional follow-up']], String(old?.meeting?.rounds ?? 1));
 		const expired = old?.when === 'once' && old.next !== undefined && old.next <= Date.now();
@@ -186,7 +202,7 @@ export class MeetingsEditor extends FormPane<MeetingsEdit> {
 			checks.forEach(b => b.checked = !b.disabled);
 			group.dispatchEvent(new Event('input', { bubbles: true }));
 		});
-		append(this.form, $('p', undefined, 'Invitations ask attendees to report progress without editing files. Orchestrator drafts use the configured review model, including external endpoints, and share its budget.'));
+		append(this.form, $('p', undefined, 'Pair sona in Chat for ordered turns and a shared transcript. A worker sender uses individual invitations. Invitations ask attendees to report progress without editing files. Orchestrator drafts use the configured review model, including external endpoints, and share its budget.'));
 		const error = append(this.form, $('.error'));
 		const row = append(this.form, $('.event-row'));
 		const submit = button(row, 'Start Now', async () => {
@@ -198,17 +214,29 @@ export class MeetingsEditor extends FormPane<MeetingsEdit> {
 			const issue = validate(r);
 			if (issue || r.next && r.next <= Date.now()) { error.textContent = issue ?? 'Choose a future start time.'; return; }
 			const now = r.when === 'manual';
+			const paired = now && sender.value === '@sona';
+			const binding = () => this.groups.meetingBinding(r.meeting!.attendees);
+			const original = paired && binding();
+			if (paired && !original) {
+				error.textContent = 'Connect as sona in Chat and select attendees from one project.';
+				return;
+			}
 			if (!(await this.dialogs.confirm({ message: now ? 'Send invitations now?' : 'Schedule this meeting?',
 				detail: ['From ' + sender.value + ' to ' + r.meeting!.attendees.join(', '), r.text,
+					sender.value === '@sona' ? 'Speakers receive excerpts from earlier answers in this group. Pairing must be active at start.' : '',
 					now ? '' : 'First invitations at ' + new Date(r.next!).toLocaleString() + (r.when === 'interval' ? ', then every ' + r.minutes + ' minutes' : ''),
 					r.meeting!.facilitator === 'orchestrator' ? 'Sends agenda and replies to the configured review model.' : 'Human minutes'].filter(Boolean).join('\n'),
 				primaryButton: now ? 'Send Invitations' : 'Schedule Meeting' })).confirmed) { return; }
 			if (!this.form.contains(name) || session !== this.session || old && !this.events.rules.includes(old)) { return; }
+			const changed = () => paired && binding() !== original;
+			const message = 'The project, pairing or attendees changed. Review before starting.';
+			if (changed()) { error.textContent = message; return; }
 			try {
 				const saved = await this.submit(this.form, () => this.events.save(r, reset?.checked));
 				if (session !== this.session || !this.form.contains(name)) { return; }
 				this.clearForm();
-				if (now) { this.events.run(saved); }
+				if (changed()) { append(this.form, $('p.error', undefined, message)); return; }
+				if (now) { this.start(saved); }
 			} catch (e) { error.textContent = String(e); }
 		}, true);
 		const update = () => { submit.textContent = when.value === 'manual' ? 'Start Now' : 'Schedule Meeting'; };
@@ -227,6 +255,7 @@ export class MeetingsEditor extends FormPane<MeetingsEdit> {
 			const box = append(this.log, $(live ? '.event-form' : 'details.entry'));
 			append(box, $(live ? 'h3' : 'summary', undefined, [m.name, new Date(m.at).toLocaleString(), 'Round ' + m.round, m.stage].join(' · ') + (!live && m.unsaved ? ' · Unsent edits' : '')));
 			append(box, $('p', undefined, m.agenda + ' · via ' + m.spec.sender + ' · ' + m.spec.facilitator));
+			if (m.groupId) { button(box, 'Open group chat', () => this.openGroup(m.groupId!)); }
 			if (m.note) { append(box, $('p', undefined, m.note)); }
 			for (const s of m.seats) {
 				append(box, $('p', undefined, s.name + ' · ' + (s.absent ? 'Absent · ' + s.absent : [s.notice, s.decision, ...(live ? s.answers : []), s.received !== undefined && s.received + '/' + s.questions.length + ' replies'].filter(Boolean).join(' · ') || 'Awaiting reply')));
@@ -282,7 +311,7 @@ export class MeetingsEditor extends FormPane<MeetingsEdit> {
 			const decisions = field('Decisions', 'decisions');
 			const blockers = field('Blockers', 'blockers');
 			const actions = field('Proposed action items', 'actions');
-			append(box, $('p', undefined, 'Only the individual decision below accompanies each return-to-work message.'));
+			append(box, $('p', undefined, m.groupId ? 'Minutes stay in the group. Only filled-in individual decisions are sent to workers.' : 'Only the individual decision below accompanies each return-to-work message.'));
 			const recipients = append(box, $('.fields'));
 			const scoped = new Map(m.seats.filter(s => s.questions.length).map(s => [s.name, field('Decision for ' + s.name, 'scoped', s.name)]));
 			button(box, 'Save minutes and adjourn', () => service.end(m, { decisions: decisions.value, blockers: blockers.value, actions: actions.value },

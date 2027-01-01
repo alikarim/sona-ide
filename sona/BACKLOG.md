@@ -31,7 +31,7 @@ Ideas for Sona that are not decided or designed yet.
 
 [Project → Teams](TEAMS.md) supports personal components, reviewed launches, explicit recovery of pending members and session capture. Before sharing Teams through a repository, define a portable format and require a trusted workspace and a visible review of imported instructions, permissions and automation.
 
-Keep group membership separate from delegation rights. Move meeting questions and approved Orchestrator asks to the paired client before removing the worker sender. Compare Teams against the same external evaluation cases before recommending configurations.
+Group Chat, Meetings and approved Orchestrator questions support the paired `sona` client. Evaluate migration of older worker-sender schedules before removing that option. Compare Teams against the same external evaluation cases before recommending configurations.
 
 ## Goals for agents
 

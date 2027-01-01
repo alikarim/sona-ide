@@ -65,7 +65,7 @@ export function captureTeam(record: ISessionRecord, rules: readonly Rule[], revi
 			// An elapsed one-off can be convened again only by hand.
 			const when = r.when === 'once' && (!r.next || r.next <= now) ? 'manual' : r.when;
 			team.orchestration.meetings.push({
-				name: r.name, agenda: r.text, sender: ref(m.sender), attendees: m.attendees.map(ref), facilitator: m.facilitator,
+				name: r.name, agenda: r.text, sender: m.sender === '@sona' ? '@sona' : ref(m.sender), attendees: m.attendees.map(ref), facilitator: m.facilitator,
 				rounds: m.rounds, when, minutes: when === 'once' ? Math.ceil((r.next! - now) / 60000) : r.when === 'interval' ? r.minutes : 30
 			});
 		} else if (r.action === 'notify' && ((r.agent && (r.when === 'agent.idle' || r.when === 'agent.rate_limited')) ||

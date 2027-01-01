@@ -9,6 +9,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { IAgentSessions, writeSessionFile } from './agentSessions.js';
 import { MeetingSpec, Schedule, unavailable } from './eventRules.js';
+import { addPost } from './groupTurns.js';
 import { Orchestrator } from './orchestrator.js';
 import { IProjectState } from './projectState.js';
 
@@ -24,6 +25,8 @@ interface Seat {
 }
 export interface Minutes { decisions: string; blockers: string; actions: string }
 interface Meeting extends Minutes {
+	groupId?: string;
+	prompt?: string;
 	// Human edits live in profile storage only, separate from approved minutes and the model draft.
 	unsaved?: Partial<Minutes> & { scoped?: Record<string, string> };
 	name: string;
@@ -115,7 +118,23 @@ export class Meetings extends Disposable {
 		if (!m) { return Infinity; }
 		if (m.stage === 'Waiting') {
 			let changed = false;
+			const group = m.groupId ? this.reviewer.groups?.find(m.groupId) : undefined;
+			if (group) {
+				for (const turn of group.turns.filter(t => t.prompt === m.prompt)) {
+					const seat = m.seats.find(s => s.name === turn.agent);
+					if (!seat) { continue; }
+					if (turn.sent && !seat.questions.includes(turn.sent)) { seat.questions.push(turn.sent); changed = true; }
+					const answer = group.posts.find(p => p.id === turn.answer);
+					if (answer && seat.answers.length < m.round) {
+						seat.answers.push(answer.text.slice(0, 600));
+						seat.received = seat.answers.length;
+						changed = true;
+					}
+					if (turn.note !== seat.notice) { seat.notice = turn.note; changed = true; }
+				}
+			}
 			for (const seat of m.seats) {
+				if (m.groupId) { continue; }
 				const id = seat.questions[m.round - 1];
 				if (!id || seat.answers.length >= m.round) { continue; }
 				for (const thread of this.project.model.threads) {
@@ -127,8 +146,11 @@ export class Meetings extends Disposable {
 					break;
 				}
 			}
-			if (changed) { this.changed.fire(); }
-			if (at >= m.deadline || m.seats.every(s => s.questions.length < m.round || s.answers.length >= m.round)) {
+			if (changed) { this.remember(); this.changed.fire(); }
+			const finished = m.groupId ? group && !group.queue.length && !this.reviewer.groups?.active(group)
+				: m.seats.every(s => s.questions.length < m.round || s.answers.length >= m.round);
+			if (at >= m.deadline || finished) {
+				if (group) { this.reviewer.groups?.stop(group); }
 				m.stage = 'Review';
 				m.deadline = at + 180000;
 				this.notifications.info('Meeting check-in complete. Review minutes in Meetings within three minutes.');
@@ -161,7 +183,14 @@ export class Meetings extends Disposable {
 		const pid = (name: string) => this.project.snapshot.state.agents.find(a => a.name === name)?.pid ?? undefined;
 		const m: Meeting = { name: rule.name, agenda: rule.text, spec, pid: pid(spec.sender) ?? 0, at, round: 1,
 			stage: 'Sending', deadline: 0, ...empty, seats: spec.attendees.map(name => ({ name, pid: pid(name), questions: [], answers: [] })) };
-		const reason = this.reason(m, spec.sender, m.pid);
+		const groups = this.reviewer.groups;
+		const paired = spec.sender === '@sona';
+		const members = spec.attendees.filter(name => this.project.snapshot.state.agents.some(a => a.name === name));
+		const scope = paired && groups?.access(members)?.scope;
+		if (paired && (!scope || spec.attendees.includes('sona'))) {
+			return 'Connect as sona in Chat for the attendees’ project. No invitations sent.';
+		}
+		const reason = paired ? undefined : this.reason(m, spec.sender, m.pid);
 		for (const seat of m.seats) { seat.absent = this.reason(m, seat.name, seat.pid) ?? (reason && 'Sender unavailable'); }
 		this.rows.unshift(m);
 		this.rows.length = Math.min(this.rows.length, 30);
@@ -171,8 +200,18 @@ export class Meetings extends Disposable {
 			this.save();
 			return m.note;
 		}
+		if (scope && groups) {
+			const group = groups.create(scope, rule.name, members);
+			m.groupId = group.id;
+			group.meeting = true;
+			addPost(group, 'Sona', 'Speaker order · ' + m.seats.filter(s => !s.absent).map(s => s.name).join(' → '), 'notice');
+			for (const seat of m.seats) {
+				if (seat.absent) { addPost(group, 'Sona', '@' + seat.name + ' absent · ' + seat.absent, 'notice'); }
+			}
+			if (rule.when !== 'manual') { this.notifications.info('Meeting started in Chat · ' + rule.name); }
+		}
 		this.live = m;
-		this.project.meeting = new Set([spec.sender, ...m.seats.filter(s => !s.absent).map(s => s.name)]);
+		this.project.meeting = new Set([...(paired ? [] : [spec.sender]), ...m.seats.filter(s => !s.absent).map(s => s.name)]);
 		persist();
 		void this.ask(m, m.seats.filter(s => !s.absent), 'Report progress, blockers and dependencies relevant to this agenda.');
 		return undefined;
@@ -181,7 +220,9 @@ export class Meetings extends Disposable {
 	followUp(m: Meeting, name: string, question: string) {
 		const seat = m.seats.find(s => s.name === name);
 		if (!this.current(m) || m.stage !== 'Review' || m.round !== 1 || m.spec.rounds !== 2 || !seat?.answers.length || !question.trim() || question.length > 500) { return 'Choose a respondent and enter a question.'; }
-		const reason = this.reason(m, m.spec.sender, m.pid) || this.reason(m, seat.name, seat.pid);
+		const group = m.groupId ? this.reviewer.groups?.find(m.groupId) : undefined;
+		const senderProblem = m.groupId ? (!group || !this.reviewer.groups?.connected(group) || this.reviewer.groups.active(group) ? 'Check Chat access and pending questions.' : undefined) : this.reason(m, m.spec.sender, m.pid);
+		const reason = senderProblem || this.reason(m, seat.name, seat.pid);
 		if (reason) { return 'Follow-up unavailable · ' + reason; }
 		m.followUp = question;
 		m.round++;
@@ -192,6 +233,23 @@ export class Meetings extends Disposable {
 	private async ask(m: Meeting, seats: Seat[], focus: string) {
 		m.stage = 'Sending';
 		this.save();
+		if (m.groupId) {
+			const groups = this.reviewer.groups;
+			const group = groups?.find(m.groupId);
+			try {
+				if (!groups || !group) { throw new Error('Check paired Chat access.'); }
+				const prompt = m.round === 1 ? 'Agenda: ' + m.agenda + '\n' + focus : focus;
+				m.prompt = groups.post(group, prompt, seats.map(s => s.name), true).id;
+				m.stage = 'Waiting';
+				m.deadline = Date.now() + 120000;
+				this.save();
+				this.project.refresh();
+			} catch (error) {
+				m.note = String(error);
+				this.finish(m);
+			}
+			return;
+		}
 		try {
 			await this.storage.flush();
 			for (const seat of seats) {
@@ -249,12 +307,32 @@ export class Meetings extends Disposable {
 		if (!automatic && m.stage === 'Review') { delete m.unsaved; }
 		m.stage = 'Closing';
 		Object.assign(m, minutes);
+		const groups = this.reviewer.groups;
+		const group = m.groupId ? groups?.find(m.groupId) : undefined;
+		if (group && groups) {
+			groups.stop(group);
+			const result = automatic ? 'Auto-adjourned · draft minutes remain unapproved.' :
+				['Meeting adjourned', 'Decisions · ' + minutes.decisions, 'Blockers · ' + minutes.blockers, 'Proposed actions · ' + minutes.actions].join('\n');
+			addPost(group, 'Sona', result, 'minutes');
+			groups.save(group);
+		}
 		this.save();
 		try {
 			await this.storage.flush();
 			for (const seat of m.seats) {
 				if (!this.current(m)) { return; }
 				if (!seat.questions.length) { continue; }
+				if (m.groupId) {
+					const decision = scoped.get(seat.name)?.trim().slice(0, 500);
+					if (!decision) { continue; }
+					if (!group || !groups || this.reason(m, seat.name, seat.pid)) { seat.notice = 'Takeaway skipped · worker or project unavailable'; continue; }
+					try {
+						await groups.takeaway(group, seat.name, seat.pid!, decision);
+						seat.decision = decision;
+						seat.notice = 'Takeaway sent';
+					} catch { seat.notice = 'Takeaway unconfirmed'; }
+					continue;
+				}
 				const reason = this.reason(m, m.spec.sender, m.pid) || this.reason(m, seat.name, seat.pid);
 				if (reason) { seat.notice = 'Closing skipped · ' + reason; continue; }
 				const decision = scoped.get(seat.name)?.trim().slice(0, 500);
@@ -273,6 +351,7 @@ export class Meetings extends Disposable {
 
 	private finish(m: Meeting) {
 		m.stage = 'Ended';
+		if (m.groupId) { this.reviewer.groups?.closeMeeting(m.groupId); }
 		for (const seat of m.seats) { seat.answers = []; }
 		this.live = this.project.meeting = undefined;
 		this.save();
